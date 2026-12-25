@@ -1,0 +1,5 @@
+CAHIER_DES_CHARGES.md
+node_modules/
+dist/
+.angular/
+coverage/

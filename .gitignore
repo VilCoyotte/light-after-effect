@@ -1,0 +1,13 @@
+node_modules/
+dist/
+out-tsc/
+coverage/
+.angular/
+.cache/
+tmp/
+temp/
+*.log
+*.tmp
+*.lae
+exports/
+.DS_Store

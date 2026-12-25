@@ -1,0 +1,68 @@
+<aside class="layers panel">
+  <div class="panel-title">
+    CALQUES
+    <details #addMenu class="layer-add-menu">
+      <summary class="tiny" title="Ajouter un objet">＋</summary>
+      <div class="layer-add-options">
+        <button (click)="chooseObject('empty')"><span aria-hidden="true">▱</span> Calque vide</button>
+        <button (click)="chooseObject('image')"><span aria-hidden="true">▧</span> Image…</button>
+        <button (click)="chooseObject('text')"><span aria-hidden="true">T</span> Texte</button>
+        <button (click)="chooseObject('rect')"><span aria-hidden="true">▰</span> Rectangle</button>
+        <button (click)="chooseObject('circle')"><span aria-hidden="true">◯</span> Cercle</button>
+        <button (click)="chooseObject('line')"><span aria-hidden="true">╱</span> Ligne</button>
+      </div>
+    </details>
+  </div>
+  <div class="layer-list">
+    <div
+      *ngFor="let object of orderedObjects"
+      class="layer"
+      [class.selected]="selectedId === object.id"
+      (click)="selectObject.emit(object.id)"
+    >
+      <button class="icon-btn" (click)="$event.stopPropagation(); toggleVisibility.emit(object)">
+        {{ object.visible ? '◉' : '○' }}
+      </button>
+      <span class="kind">{{
+        object.kind === 'text'
+          ? 'T'
+          : object.kind === 'circle'
+            ? '◯'
+            : object.kind === 'line'
+              ? '╱'
+              : object.kind === 'image'
+                ? '▧'
+                : object.kind === 'empty'
+                  ? '▱'
+                  : '▰'
+      }}</span>
+      <span class="layer-name">{{ object.name }}</span>
+      <button
+        class="icon-btn"
+        title="Monter le calque"
+        (click)="$event.stopPropagation(); moveObject.emit({ id: object.id, direction: 1 })"
+      >
+        ↑
+      </button>
+      <button
+        class="icon-btn"
+        title="Descendre le calque"
+        (click)="$event.stopPropagation(); moveObject.emit({ id: object.id, direction: -1 })"
+      >
+        ↓
+      </button>
+      <button
+        class="icon-btn"
+        title="Dupliquer le calque"
+        (click)="$event.stopPropagation(); duplicateObject.emit(object.id)"
+      >
+        ⧉
+      </button>
+      <button class="icon-btn" (click)="$event.stopPropagation(); toggleLock.emit(object)">
+        {{ object.locked ? '▣' : '◇' }}
+      </button>
+      <button class="icon-btn" (click)="$event.stopPropagation(); removeObject.emit(object.id)">×</button>
+    </div>
+  </div>
+  <div class="layers-foot">{{ objects.length }} objets</div>
+</aside>

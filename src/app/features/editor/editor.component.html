@@ -1,0 +1,114 @@
+<div class="app-shell" [style.--timeline-height.px]="timelineHeight">
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">✳</div>
+      <b>light<span> after effect</span></b>
+    </div>
+    <div class="project-name">{{ project.name }}{{ dirty ? ' •' : '' }}</div>
+    <div class="toolbar">
+      <button title="Nouveau projet" (click)="newProject()">＋ Nouveau</button>
+      <button title="Ouvrir un projet JSON" (click)="open()">↗ Ouvrir</button>
+      <button class="primary" title="Enregistrer le projet" (click)="save()">⇩ Enregistrer</button>
+      <button title="Enregistrer sous" (click)="saveAs()">Enregistrer sous…</button>
+      <button title="Importer une image" (click)="openImagePickerFromToolbar()">＋ Image</button>
+      <button (click)="addText()">T Texte</button><button (click)="addShape()">◧ Forme</button>
+      <button class="export" (click)="exportPng()">Exporter PNG</button>
+      <button title="Annuler" [disabled]="!canUndo" (click)="undo()">↶</button>
+      <button title="Rétablir" [disabled]="!canRedo" (click)="redo()">↷</button>
+      <button title="Dupliquer le calque sélectionné" [disabled]="!selected" (click)="duplicateSelected()">
+        Dupliquer
+      </button>
+    </div>
+  </header>
+  <main class="workspace">
+    <lae-layers-panel
+      [objects]="project.objects"
+      [selectedId]="selectedId"
+      (selectObject)="select($event)"
+      (toggleVisibility)="toggleVisible($event)"
+      (toggleLock)="toggleLock($event)"
+      (removeObject)="remove($event)"
+      (addObject)="addObject($event)"
+      (moveObject)="moveObject($event.id, $event.direction)"
+      (duplicateObject)="duplicateObject($event)"
+    />
+    <section class="stage-area">
+      <div class="stage-head">
+        <span>SCÈNE · {{ project.width }} × {{ project.height }}</span>
+        <div>
+          <button (click)="fit()">Ajuster</button><span class="zoom">{{ Math.round(zoom * 100) }}%</span>
+        </div>
+      </div>
+      <div class="stage-holder">
+        <div class="checker">
+          <canvas #canvas></canvas>
+          <div class="empty-hint" *ngIf="!hasRenderableObjects">
+            Ajoutez un texte, une forme ou une image pour commencer.
+          </div>
+        </div>
+      </div>
+      <div class="stage-foot">
+        <span>Fond transparent</span><span>Glisser pour déplacer · Maj pour conserver les proportions</span>
+      </div>
+    </section>
+    <lae-inspector-panel
+      [project]="project"
+      [selected]="selected"
+      [selectedActions]="selectedActions"
+      [positionX]="positionX"
+      [positionY]="positionY"
+      [currentTime]="time"
+      [selectedKeyframeId]="selectedKeyframeId"
+      (changed)="changed()"
+      (positionChanged)="updatePosition($event)"
+      (removeObject)="remove($event)"
+      (loadDemo)="loadDemo()"
+      (addAction)="addAction()"
+      (addKeyframe)="addPositionKeyframe($event)"
+      (changeActionKind)="changeActionKind($event.actionId, $event.kind)"
+      (removeAction)="removeAction($event)"
+      (duplicateAction)="duplicateAction($event)"
+      (assignContent)="assignContent($event)"
+    />
+  </main>
+  <div
+    #timelineResizer
+    class="timeline-resizer"
+    role="separator"
+    tabindex="0"
+    aria-label="Redimensionner la timeline"
+    aria-orientation="horizontal"
+    [attr.aria-valuenow]="timelineHeight"
+    [attr.aria-valuemin]="minimumTimelineHeight"
+    [attr.aria-valuemax]="maximumTimelineHeight"
+    title="Faire glisser pour redimensionner la timeline"
+    (keydown)="adjustTimelineHeight($event)"
+  ></div>
+  <lae-timeline-panel
+    [project]="project"
+    [time]="time"
+    [playing]="playing"
+    [loop]="loop"
+    [selectedKeyframeId]="selectedKeyframeId"
+    (seekTime)="seek($event)"
+    (togglePlayback)="playing = !playing"
+    (loopChange)="loop = $event"
+    (selectObject)="select($event)"
+    (actionChanged)="changed()"
+    (beginActionEdit)="beginHistoryTransaction()"
+    (endActionEdit)="endHistoryTransaction()"
+    (selectKeyframe)="selectKeyframe($event.actionId, $event.keyframeId)"
+    (moveKeyframe)="movePositionKeyframe($event.actionId, $event.keyframeId, $event.time)"
+    (toggleActionLock)="togglePositionLock($event)"
+  />
+  <input
+    #imageInput
+    class="visually-hidden"
+    type="file"
+    accept="image/png,image/jpeg,image/svg+xml"
+    tabindex="-1"
+    aria-hidden="true"
+    (change)="importImage($event)"
+    (cancel)="cancelImageImport()"
+  />
+</div>

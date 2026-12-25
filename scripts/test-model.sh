@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+TEMP_OUTPUT="$(mktemp -d "${TMPDIR:-/tmp}/light-after-effect-tests.XXXXXX")"
+trap 'rm -rf "$TEMP_OUTPUT"' EXIT
+./node_modules/.bin/tsc src/app/engine/animation/animation-evaluator.test.ts \
+  --target ES2022 \
+  --module commonjs \
+  --moduleResolution node \
+  --esModuleInterop \
+  --skipLibCheck \
+  --outDir "$TEMP_OUTPUT"
+node "$TEMP_OUTPUT/engine/animation/animation-evaluator.test.js"

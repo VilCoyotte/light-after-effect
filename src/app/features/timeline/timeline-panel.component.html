@@ -1,0 +1,114 @@
+<footer class="timeline">
+  <div class="transport">
+    <button title="Retour au début" (click)="seekTime.emit(0)">|◀</button>
+    <button title="Image précédente" (click)="seekTime.emit(time - 1 / project.fps)">◂</button>
+    <button class="play" (click)="togglePlayback.emit()">{{ playing ? 'Ⅱ' : '▶' }}</button>
+    <button title="Image suivante" (click)="seekTime.emit(time + 1 / project.fps)">▸</button>
+    <button title="Fin" (click)="seekTime.emit(project.duration)">▶|</button>
+    <label><input type="checkbox" [ngModel]="loop" (ngModelChange)="loopChange.emit($event)" /> Boucle</label>
+    <span class="timecode">{{ time.toFixed(2) }} s</span
+    ><span class="muted">/ {{ project.duration.toFixed(1) }} s</span>
+  </div>
+  <div class="timeline-scroll">
+    <div class="timeline-content">
+      <div class="ruler">
+        <div class="ruler-label-spacer"></div>
+        <div class="ruler-axis">
+          <span
+            *ngFor="let tick of ticks"
+            class="ruler-tick"
+            [class.first]="tick === 0"
+            [class.last]="tick === project.duration"
+            [style.left.%]="(tick / durationScale) * 100"
+          >
+            {{ tick }}s
+          </span>
+        </div>
+      </div>
+      <div class="scrubber-row">
+        <div class="scrubber-label-spacer"></div>
+        <div class="scrubber-axis">
+          <input
+            class="scrubber"
+            type="range"
+            min="0"
+            [max]="project.duration"
+            [step]="1 / project.fps"
+            [ngModel]="time"
+            (ngModelChange)="seekTime.emit($event)"
+          />
+        </div>
+      </div>
+      <div class="tracks">
+        <div
+          class="track"
+          *ngFor="let object of project.objects"
+          [style.--lane-count]="laneCount(object.id)"
+          (click)="selectObject.emit(object.id)"
+        >
+          <div class="track-label">
+            <span class="track-name">{{ object.name }}</span>
+            <span class="track-locks">
+              <ng-container *ngFor="let action of positionActionsFor(object.id)">
+                <button
+                  class="track-lock"
+                  type="button"
+                  [class.is-locked]="action.locked"
+                  [attr.aria-label]="
+                    action.locked ? 'Déverrouiller l\'animation' : 'Verrouiller l\'animation'
+                  "
+                  [title]="action.locked ? 'Déverrouiller l\'animation' : 'Verrouiller l\'animation'"
+                  (click)="toggleTrackLock($event, action)"
+                >
+                  {{ action.locked ? '🔒' : '🔓' }}
+                </button>
+              </ng-container>
+            </span>
+          </div>
+          <div class="blocks">
+            <span
+              *ngFor="let tick of ticks"
+              class="gridline"
+              [style.left.%]="(tick / durationScale) * 100"
+              aria-hidden="true"
+            ></span>
+            <div
+              class="block"
+              [class.position-block]="action.kind === 'move'"
+              [class.position-locked]="action.kind === 'move' && action.locked"
+              *ngFor="let action of actionsFor(object.id); let lane = index"
+              [style.--action-lane]="lane"
+              [style.left.%]="(action.start / durationScale) * 100"
+              [style.width.%]="(action.duration / durationScale) * 100"
+              (pointerdown)="startActionEdit($event, action)"
+              (click)="$event.stopPropagation(); selectObject.emit(object.id)"
+            >
+              {{ actionName(action.kind) }}
+              <span
+                *ngIf="action.kind !== 'move'"
+                class="block-resize-grip"
+                title="Redimensionner l’animation"
+              ></span>
+            </div>
+            <ng-container *ngFor="let action of actionsFor(object.id); let lane = index">
+              <ng-container *ngIf="action.kind === 'move'">
+                <button
+                  *ngFor="let keyframe of action.keyframes"
+                  class="timeline-keyframe"
+                  [class.selected]="selectedKeyframeId === keyframe.id"
+                  [class.locked]="action.locked"
+                  [style.left.%]="(keyframe.time / durationScale) * 100"
+                  [style.top.px]="lane * 17 + 3"
+                  [attr.aria-label]="'Image clé à ' + keyframe.time.toFixed(2) + ' secondes'"
+                  [title]="keyframe.time.toFixed(2) + ' s'"
+                  (pointerdown)="startKeyframeEdit($event, action, keyframe)"
+                  (click)="activateKeyframeFromKeyboard($event, action, keyframe)"
+                ></button>
+              </ng-container>
+            </ng-container>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</footer>
