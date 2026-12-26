@@ -19,14 +19,14 @@
         >Position X<input
           type="number"
           [ngModel]="positionX"
-          [disabled]="positionLocked"
+          [disabled]="positionLocked || propertyLocked('position')"
           (ngModelChange)="positionChanged.emit({ x: $event })"
       /></label>
       <label
         >Position Y<input
           type="number"
           [ngModel]="positionY"
-          [disabled]="positionLocked"
+          [disabled]="positionLocked || propertyLocked('position')"
           (ngModelChange)="positionChanged.emit({ y: $event })"
       /></label>
       <label
@@ -39,18 +39,24 @@
         >Échelle X<input
           type="number"
           step="0.1"
-          [(ngModel)]="object.scaleX"
-          (ngModelChange)="changed.emit()"
+          [disabled]="propertyLocked('scale')"
+          [ngModel]="scaleXValue"
+          (ngModelChange)="updateProperty.emit({ property: 'scaleX', value: $event })"
       /></label>
       <label
         >Échelle Y<input
           type="number"
           step="0.1"
-          [(ngModel)]="object.scaleY"
-          (ngModelChange)="changed.emit()"
+          [disabled]="propertyLocked('scale')"
+          [ngModel]="scaleYValue"
+          (ngModelChange)="updateProperty.emit({ property: 'scaleY', value: $event })"
       /></label>
       <label
-        >Rotation<input type="number" [(ngModel)]="object.rotation" (ngModelChange)="changed.emit()"
+        >Rotation<input
+          type="number"
+          [disabled]="propertyLocked('rotation')"
+          [ngModel]="rotationValue"
+          (ngModelChange)="updateProperty.emit({ property: 'rotation', value: $event })"
       /></label>
       <label
         >Opacité<input
@@ -58,8 +64,9 @@
           min="0"
           max="1"
           step="0.05"
-          [(ngModel)]="object.opacity"
-          (ngModelChange)="changed.emit()"
+          [disabled]="propertyLocked('opacity')"
+          [ngModel]="opacityValue"
+          (ngModelChange)="updateProperty.emit({ property: 'opacity', value: $event })"
       /></label>
     </div>
     <div class="property-section" *ngIf="object.kind === 'text'">
@@ -87,13 +94,6 @@
       <label
         >Images / s<input type="number" [(ngModel)]="project.fps" (ngModelChange)="changed.emit()"
       /></label>
-      <label
-        >Durée (s)<input
-          type="number"
-          step="0.5"
-          [(ngModel)]="project.duration"
-          (ngModelChange)="changed.emit()"
-      /></label>
     </div>
     <div class="property-section">
       <button class="wide" (click)="loadDemo.emit()">Charger la scène de démonstration</button>
@@ -103,13 +103,40 @@
     </div>
   </ng-template>
   <div class="anim-title">
-    ANIMATIONS <button class="tiny" (click)="addAction.emit()" [disabled]="!selected">＋</button>
+    ANIMATIONS
+    <select aria-label="Type de la nouvelle animation" [(ngModel)]="newActionKind">
+      <option value="move">Déplacement</option>
+      <option value="rotate">Rotation</option>
+      <option value="scale">Échelle</option>
+      <option value="fade">Apparition / disparition</option>
+      <option value="bounce">Rebond</option>
+      <option value="pulse">Pulsation</option>
+      <option value="shake">Tremblement</option>
+      <option value="typewriter">Machine à écrire</option>
+    </select>
+    <button
+      class="tiny"
+      title="Ajouter une nouvelle animation"
+      (click)="addAction.emit(newActionKind)"
+      [disabled]="!selected"
+    >
+      ＋
+    </button>
   </div>
-  <div *ngFor="let action of selectedActions" class="anim-card">
+  <p *ngIf="animationMessage" class="animation-message" role="alert">{{ animationMessage }}</p>
+  <div
+    *ngFor="let action of selectedActions"
+    class="anim-card"
+    [class.selected]="selectedActionId === action.id"
+    tabindex="0"
+    [attr.aria-label]="'Animation ' + action.kind + ' sur ' + selected?.name"
+    (click)="selectAction.emit(action.id)"
+    (keydown.enter)="selectAction.emit(action.id)"
+  >
     <div class="anim-row">
       <select
         [ngModel]="action.kind"
-        [disabled]="action.kind === 'move' && action.locked"
+        [disabled]="!!action.locked"
         (ngModelChange)="configureAction(action, $event)"
       >
         <option value="move">Déplacement</option>
@@ -124,15 +151,22 @@
       <button
         class="icon-btn"
         title="Dupliquer l’animation"
-        [disabled]="action.kind === 'move'"
-        (click)="duplicateAction.emit(action.id)"
+        (click)="$event.stopPropagation(); duplicateAction.emit(action.id)"
       >
         ⧉
       </button>
       <button
         class="icon-btn"
-        [disabled]="action.kind === 'move' && action.locked"
-        (click)="removeAction.emit(action.id)"
+        [title]="action.locked ? 'Déverrouiller l’animation' : 'Verrouiller l’animation'"
+        [attr.aria-label]="action.locked ? 'Déverrouiller l’animation' : 'Verrouiller l’animation'"
+        (click)="$event.stopPropagation(); toggleActionLock.emit(action.id)"
+      >
+        {{ action.locked ? '🔒' : '🔓' }}
+      </button>
+      <button
+        class="icon-btn"
+        [disabled]="!!action.locked"
+        (click)="$event.stopPropagation(); removeAction.emit(action.id)"
       >
         ×
       </button>
@@ -143,25 +177,29 @@
           type="number"
           step="0.1"
           min="0"
-          [(ngModel)]="action.start"
-          (ngModelChange)="changed.emit()"
+          [disabled]="!!action.locked"
+          [ngModel]="action.start"
+          (ngModelChange)="updateTiming(action, 'start', $event)"
       /></label>
       <label
         >Durée<input
           type="number"
           step="0.1"
           min="0.1"
-          [(ngModel)]="action.duration"
-          (ngModelChange)="changed.emit()"
+          [disabled]="!!action.locked"
+          [ngModel]="action.duration"
+          (ngModelChange)="updateTiming(action, 'duration', $event)"
       /></label>
     </div>
-    <div class="property-section" *ngIf="action.kind === 'move'">
-      <div class="grid2 compact">
+    <div class="property-section" *ngIf="isKeyframedAction(action)">
+      <div class="grid2 compact" *ngIf="action.kind === 'move'">
         <label>Début<input type="number" [ngModel]="action.start" readonly /></label>
         <label>Durée<input type="number" [ngModel]="action.duration" readonly /></label>
       </div>
-      <p *ngIf="selectedKeyframeId" class="muted">Image clé sélectionnée à {{ currentTime.toFixed(2) }} s</p>
-      <button class="wide" [disabled]="action.locked" (click)="addKeyframe.emit(action.id)">
+      <p *ngIf="selectedActionId === action.id && selectedKeyframeId" class="muted">
+        Image clé sélectionnée à {{ currentTime.toFixed(2) }} s
+      </p>
+      <button class="wide" [disabled]="!!action.locked" (click)="addKeyframe.emit(action.id)">
         ＋ Image clé à {{ currentTime.toFixed(2) }} s
       </button>
     </div>
@@ -169,6 +207,7 @@
       <label *ngFor="let value of parameterValues(action, 'from'); let index = index"
         >{{ parameterName(action.kind, index) }} départ<input
           type="number"
+          [disabled]="!!action.locked"
           [ngModel]="value"
           (ngModelChange)="updateParameter(action, 'from', index, $event)"
       /></label>
@@ -177,6 +216,7 @@
       <label *ngFor="let value of parameterValues(action, 'to'); let index = index"
         >{{ parameterName(action.kind, index) }} arrivée<input
           type="number"
+          [disabled]="!!action.locked"
           [ngModel]="value"
           (ngModelChange)="updateParameter(action, 'to', index, $event)"
       /></label>
@@ -195,6 +235,7 @@
         >Valeur initiale<input
           type="number"
           step="0.1"
+          [disabled]="!!action.locked"
           [(ngModel)]="action.from[0]"
           (ngModelChange)="changed.emit()"
       /></label>
@@ -202,13 +243,14 @@
         >Valeur finale<input
           type="number"
           step="0.1"
+          [disabled]="!!action.locked"
           [(ngModel)]="action.to[0]"
           (ngModelChange)="changed.emit()"
       /></label>
     </div>
     <div class="anim-row" *ngIf="action.kind !== 'move'">
       <span class="muted">Interpolation</span>
-      <select [(ngModel)]="action.ease" (ngModelChange)="changed.emit()">
+      <select [disabled]="!!action.locked" [(ngModel)]="action.ease" (ngModelChange)="changed.emit()">
         <option value="linear">Linéaire</option>
         <option value="easeIn">Accélération</option>
         <option value="easeOut">Décélération</option>

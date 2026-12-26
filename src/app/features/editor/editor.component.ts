@@ -3,7 +3,9 @@ import { ChangeDetectorRef, Component, ElementRef, inject, NgZone, ViewChild } f
 import { CommonModule } from '@angular/common';
 import type {
   AnimationAction,
+  AnimationKeyframe,
   AnimationKind,
+  KeyframedAnimationAction,
   PositionAnimationAction,
   Project,
   SceneObject,
@@ -13,6 +15,15 @@ import type {
 import { createDemoProject } from '../../core/models/demo-project';
 import { ProjectFileService } from '../../core/services/project-file.service';
 import { evaluateScene } from '../../engine/animation/animation-evaluator';
+import {
+  createAnimationKeyframe,
+  createAnimationKeyframePair,
+} from '../../engine/animation/animation-keyframes';
+import {
+  findAnimationConflict,
+  findAnimationConflicts,
+  type AnimationInterval,
+} from '../../engine/animation/animation-conflicts';
 import type { SelectionHandle } from '../../engine/rendering/pixi-scene-renderer';
 import { PixiSceneRenderer } from '../../engine/rendering/pixi-scene-renderer';
 import { LayersPanelComponent } from '../layers/layers-panel.component';
@@ -28,7 +39,17 @@ type CanvasInteraction =
       keyframeTime?: number;
       keyframeId?: string;
     }
-  | { type: 'rotate'; id: string; centerX: number; centerY: number; startAngle: number; rotation: number }
+  | {
+      type: 'rotate';
+      id: string;
+      centerX: number;
+      centerY: number;
+      previousAngle: number;
+      accumulatedAngle: number;
+      rotation: number;
+      actionId?: string;
+      keyframeId?: string;
+    }
   | {
       type: 'resize';
       id: string;
@@ -38,6 +59,8 @@ type CanvasInteraction =
       anchorY: number;
       positionTime?: number;
       positionKeyframeId?: string;
+      scaleActionId?: string;
+      scaleKeyframeId?: string;
     };
 
 @Component({
@@ -54,7 +77,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   @ViewChild(TimelinePanelComponent) timelinePanel?: TimelinePanelComponent;
   project: Project = createDemoProject();
   selectedId: string | null = 'title';
+  selectedActionId: string | null = null;
   selectedKeyframeId: string | null = null;
+  animationMessage: string | null = null;
   time = 0;
   playing = false;
   loop = true;
@@ -99,6 +124,18 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
   get positionY(): number {
     return this.evaluatedSelected?.y ?? 0;
+  }
+  get rotationValue(): number {
+    return this.evaluatedSelected?.rotation ?? 0;
+  }
+  get scaleXValue(): number {
+    return this.evaluatedSelected?.scaleX ?? 1;
+  }
+  get scaleYValue(): number {
+    return this.evaluatedSelected?.scaleY ?? 1;
+  }
+  get opacityValue(): number {
+    return this.evaluatedSelected?.opacity ?? 1;
   }
   get hasRenderableObjects(): boolean {
     return this.project.objects.some((object) => object.kind !== 'empty' && object.visible);
@@ -157,10 +194,16 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'y') {
           event.preventDefault();
           this.redo();
-        } else if (event.key === 'Delete' && this.selectedKeyframeId) {
-          this.removeSelectedKeyframe();
-        } else if (event.key === 'Delete' && this.selectedId) {
-          this.remove(this.selectedId);
+        } else if (event.key === 'Delete') {
+          event.preventDefault();
+          event.stopPropagation();
+          if (this.findSelectedKeyframe()) {
+            this.removeSelectedKeyframe();
+          } else if (this.selectedActionId) {
+            this.removeAction(this.selectedActionId);
+          } else if (this.selectedId) {
+            this.remove(this.selectedId);
+          }
         }
       },
       { signal: this.listenerController.signal },
@@ -204,8 +247,16 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       ? this.selectedId
       : null;
     const selectedKeyframe = this.findSelectedKeyframe();
-    if (selectedKeyframe) this.time = selectedKeyframe.keyframe.time;
-    else this.selectedKeyframeId = null;
+    if (selectedKeyframe) {
+      this.time = selectedKeyframe.keyframe.time;
+      this.selectedActionId = selectedKeyframe.action.id;
+    } else {
+      this.selectedKeyframeId = null;
+      if (!this.project.actions.some((action) => action.id === this.selectedActionId)) {
+        this.selectedActionId = null;
+      }
+    }
+    this.time = Math.min(this.time, this.project.duration);
     this.historySnapshot = snapshot;
     this.playing = false;
     this.dirty = true;
@@ -268,25 +319,47 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         const y = e.clientY - r.top;
         const selected = this.selected;
         const selectedPositionAction = selected ? this.positionAction(selected.id) : undefined;
+        const selectedRotationAction = selected
+          ? this.keyframedActionForProperty(selected.id, 'rotate')
+          : undefined;
+        const selectedScaleAction = selected
+          ? this.keyframedActionForProperty(selected.id, 'scale')
+          : undefined;
         const handle = selected
           ? this.renderer.selectionHandleAt(this.project, this.time, selected.id, x, y)
           : undefined;
 
         if (handle && selected && !selected.locked) {
+          if (
+            (handle === 'rotate' && selectedRotationAction?.locked) ||
+            (handle !== 'rotate' && selectedScaleAction?.locked)
+          ) {
+            return;
+          }
           if (handle === 'rotate') {
             const current = evaluateScene(this.project, this.time).find((item) => item.id === selected.id);
             if (current) {
+              const selectedRotationKeyframe = selectedRotationAction
+                ? this.keyframeAtActionTime(selectedRotationAction, this.time)
+                : undefined;
               this.beginHistoryTransaction();
               this.interaction = {
                 type: 'rotate',
                 id: selected.id,
                 centerX: current.x,
                 centerY: current.y,
-                startAngle: Math.atan2(
+                previousAngle: Math.atan2(
                   y - (this.renderer.viewOffset.y + current.y * this.zoom),
                   x - (this.renderer.viewOffset.x + current.x * this.zoom),
                 ),
-                rotation: selected.rotation,
+                accumulatedAngle: 0,
+                rotation: current.rotation,
+                ...(selectedRotationAction
+                  ? {
+                      actionId: selectedRotationAction.id,
+                      keyframeId: selectedRotationKeyframe?.id,
+                    }
+                  : {}),
               };
             }
           } else {
@@ -315,6 +388,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
                     positionKeyframeId: this.keyframeAtTime(selectedPositionAction, this.time)?.id,
                   }
                 : {}),
+              ...(selectedScaleAction
+                ? {
+                    scaleActionId: selectedScaleAction.id,
+                    scaleKeyframeId: this.keyframeAtActionTime(selectedScaleAction, this.time)?.id,
+                  }
+                : {}),
             };
           }
           el.setPointerCapture(e.pointerId);
@@ -324,8 +403,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         const hit = this.renderer.pickObject(this.project, this.time, x, y);
         this.zone.run(() => {
           if (hit) {
-            this.select(hit.id);
+            const activeAction = this.project.actions.find(
+              (action) => action.id === this.selectedActionId && action.target === hit.id,
+            );
             const positionAction = this.positionAction(hit.id);
+            this.select(hit.id);
+            this.selectedActionId = activeAction?.id ?? positionAction?.id ?? null;
             if (!hit.locked && !positionAction?.locked) {
               this.beginHistoryTransaction();
               const world = this.screenToComposition(x, y);
@@ -369,6 +452,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
             if (positionAction) {
               if (positionAction.locked) return;
               const time = interaction.keyframeTime ?? this.time;
+              const start = Math.min(positionAction.start, time);
+              const end = Math.max(positionAction.start + positionAction.duration, time);
+              if (this.reportAnimationConflict({ ...positionAction, start, duration: end - start })) return;
               const keyframe = this.writePositionKeyframe(
                 positionAction,
                 time,
@@ -378,6 +464,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
               );
               interaction.keyframeId = keyframe.id;
               this.selectedKeyframeId = keyframe.id;
+              this.selectedActionId = positionAction.id;
             } else {
               o.x = nextX;
               o.y = nextY;
@@ -385,16 +472,69 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           } else if (interaction.type === 'rotate') {
             const world = this.screenToComposition(x, y);
             const angle = Math.atan2(world.y - interaction.centerY, world.x - interaction.centerX);
-            o.rotation = interaction.rotation + ((angle - interaction.startAngle) * 180) / Math.PI;
+            let angleDelta = angle - interaction.previousAngle;
+            if (angleDelta > Math.PI) angleDelta -= Math.PI * 2;
+            else if (angleDelta < -Math.PI) angleDelta += Math.PI * 2;
+            interaction.previousAngle = angle;
+            interaction.accumulatedAngle += angleDelta;
+            const rotation = interaction.rotation + (interaction.accumulatedAngle * 180) / Math.PI;
+            const action = interaction.actionId
+              ? this.project.actions.find((item) => item.id === interaction.actionId)
+              : undefined;
+            if (action && action.kind === 'rotate' && action.keyframes) {
+              const start = Math.min(action.start, this.time);
+              const end = Math.max(action.start + action.duration, this.time);
+              if (this.reportAnimationConflict({ ...action, start, duration: end - start })) return;
+              const keyframe = this.writeTweenKeyframe(
+                action as TweenAnimationAction & {
+                  kind: 'rotate' | 'scale' | 'fade';
+                  keyframes: AnimationKeyframe<number[]>[];
+                },
+                this.time,
+                [rotation],
+                interaction.keyframeId,
+              );
+              interaction.keyframeId = keyframe.id;
+              this.selectedActionId = action.id;
+              this.selectedKeyframeId = keyframe.id;
+            } else {
+              o.rotation = rotation;
+            }
           } else {
             const preview = evaluateScene(this.project, this.time).find((item) => item.id === o.id);
             if (!preview) return;
             this.resizeObject(preview, interaction, x, y, e.shiftKey);
             o.width = preview.width;
             o.height = preview.height;
+            const scaleAction = interaction.scaleActionId
+              ? this.project.actions.find((item) => item.id === interaction.scaleActionId)
+              : undefined;
+            if (scaleAction && scaleAction.kind === 'scale' && scaleAction.keyframes) {
+              const start = Math.min(scaleAction.start, this.time);
+              const end = Math.max(scaleAction.start + scaleAction.duration, this.time);
+              if (this.reportAnimationConflict({ ...scaleAction, start, duration: end - start })) return;
+              const keyframe = this.writeTweenKeyframe(
+                scaleAction as TweenAnimationAction & {
+                  kind: 'rotate' | 'scale' | 'fade';
+                  keyframes: AnimationKeyframe<number[]>[];
+                },
+                this.time,
+                [preview.scaleX, preview.scaleY],
+                interaction.scaleKeyframeId,
+              );
+              interaction.scaleKeyframeId = keyframe.id;
+              this.selectedActionId = scaleAction.id;
+              this.selectedKeyframeId = keyframe.id;
+            }
             const positionAction = this.positionAction(o.id);
             if (!positionAction?.locked) {
               if (positionAction) {
+                const start = Math.min(positionAction.start, interaction.positionTime ?? this.time);
+                const end = Math.max(
+                  positionAction.start + positionAction.duration,
+                  interaction.positionTime ?? this.time,
+                );
+                if (this.reportAnimationConflict({ ...positionAction, start, duration: end - start })) return;
                 const keyframe = this.writePositionKeyframe(
                   positionAction,
                   interaction.positionTime ?? this.time,
@@ -404,6 +544,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
                 );
                 interaction.positionKeyframeId = keyframe.id;
                 this.selectedKeyframeId = keyframe.id;
+                this.selectedActionId = positionAction.id;
               } else {
                 o.x = preview.x;
                 o.y = preview.y;
@@ -463,8 +604,15 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const centerOffsetY = signs[1] === 0 ? 0 : (pointY + interaction.anchorY) / 2;
     object.x = base.x + centerOffsetX * Math.cos(radians) - centerOffsetY * Math.sin(radians);
     object.y = base.y + centerOffsetX * Math.sin(radians) + centerOffsetY * Math.cos(radians);
-    object.width = width / Math.max(0.001, Math.abs(base.scaleX));
-    object.height = height / Math.max(0.001, Math.abs(base.scaleY));
+    if (interaction.scaleActionId) {
+      object.width = base.width;
+      object.height = base.height;
+      object.scaleX = Math.sign(base.scaleX || 1) * (width / Math.max(0.001, base.width));
+      object.scaleY = Math.sign(base.scaleY || 1) * (height / Math.max(0.001, base.height));
+    } else {
+      object.width = width / Math.max(0.001, Math.abs(base.scaleX));
+      object.height = height / Math.max(0.001, Math.abs(base.scaleY));
+    }
   }
 
   private resizeHandleSigns(handle: Exclude<SelectionHandle, 'rotate'>): [number, number] {
@@ -534,9 +682,25 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
   select(id: string) {
     this.selectedId = id || null;
+    this.selectedActionId = null;
     this.selectedKeyframeId = null;
     this.render();
     this.changeDetector.detectChanges();
+  }
+  selectAnimation(actionId: string): void {
+    const action = this.project.actions.find((item) => item.id === actionId);
+    if (!action) return;
+    this.selectedId = action.target;
+    this.selectedActionId = action.id;
+    this.selectedKeyframeId = null;
+    this.render();
+    this.changeDetector.detectChanges();
+  }
+
+  selectTimelineAnimation(objectId: string, actionId: string): void {
+    const action = this.project.actions.find((item) => item.id === actionId && item.target === objectId);
+    if (!action) return;
+    this.selectAnimation(action.id);
   }
   changed() {
     this.dirty = true;
@@ -565,6 +729,15 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.render();
     this.timelinePanel?.syncProjectState(this.project, this.time);
     this.changeDetector.detectChanges();
+  }
+  changeProjectDuration(duration: number): void {
+    if (!Number.isFinite(duration) || duration <= 0 || duration === this.project.duration) return;
+    this.project.duration = duration;
+    if (this.time > duration) {
+      this.time = duration;
+      this.clearSelectedKeyframeIfTimeChanged(this.time);
+    }
+    this.changed();
   }
   addShape() {
     this.addObject('rect');
@@ -638,6 +811,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.project.actions = this.project.actions.filter((a) => a.target !== id);
     if (this.selectedId === id) {
       this.selectedId = null;
+      this.selectedActionId = null;
       this.selectedKeyframeId = null;
     }
     this.changed();
@@ -671,6 +845,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
             time: keyframe.time,
             value: [keyframe.value[0] + offset.x, keyframe.value[1] + offset.y],
           }));
+        } else if (copy.keyframes) {
+          copy.keyframes = copy.keyframes.map((keyframe) => ({ ...keyframe, id: crypto.randomUUID() }));
         }
         return copy;
       });
@@ -691,78 +867,75 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.project.objects.splice(target, 0, object);
     this.changed();
   }
-  addAction() {
+  addAction(kind: AnimationKind): void {
     const object = this.selected;
     if (!object) return;
-    if (object.kind !== 'text') {
-      const existing = this.positionAction(object.id);
-      if (existing) {
-        const keyframe = existing.keyframes[0];
-        if (keyframe) this.selectKeyframe(existing.id, keyframe.id);
-        return;
-      }
+    if (kind === 'typewriter' && object.kind !== 'text') {
+      this.animationMessage = 'L’animation Machine à écrire ne s’applique qu’aux objets texte.';
+      return;
     }
-    const evaluated = this.evaluatedSelected ?? object;
-    const id = crypto.randomUUID();
-    if (object.kind === 'text') {
-      const duration = Math.min(1, this.project.duration);
-      const start = Math.min(this.time, this.project.duration - duration);
-      this.project.actions.push({
-        id,
-        target: object.id,
-        kind: 'typewriter',
-        start,
-        duration,
-        from: [0],
-        to: [1],
-        ease: 'easeInOut',
-      });
-    } else {
-      const duration = Math.min(1, this.project.duration);
-      const start = Math.min(this.time, this.project.duration - duration);
-      const end = start + duration;
-      const value: [number, number] = [evaluated.x, evaluated.y];
-      const action: PositionAnimationAction = {
-        id,
-        target: object.id,
-        kind: 'move',
-        start,
-        duration,
-        locked: false,
-        keyframes: [
-          { id: crypto.randomUUID(), time: start, value: [...value] },
-          { id: crypto.randomUUID(), time: end, value: [...value] },
-        ],
-      };
-      this.project.actions.push(action);
-      this.time = start;
-      this.selectedKeyframeId = action.keyframes[0]?.id ?? null;
-    }
+    const duration = Math.min(1, this.project.duration);
+    const start = Math.max(0, Math.min(this.time, this.project.duration - duration));
+    const action = this.createAnimation(object.id, kind, start, duration);
+    if (this.reportAnimationConflict(action)) return;
+    this.project.actions.push(action);
+    this.selectedActionId = action.id;
+    this.selectedKeyframeId = this.isKeyframedAction(action) ? (action.keyframes[0]?.id ?? null) : null;
+    if (action.kind === 'move') this.time = action.start;
+    this.animationMessage = null;
     this.changed();
   }
   removeAction(id: string) {
     const action = this.project.actions.find((item) => item.id === id);
-    if (action?.kind === 'move' && action.locked) return;
+    if (action?.locked) return;
     this.project.actions = this.project.actions.filter((action) => action.id !== id);
-    if (action?.kind === 'move') this.selectedKeyframeId = null;
+    if (this.selectedActionId === id) {
+      this.selectedActionId = null;
+      this.selectedKeyframeId = null;
+    }
+    this.animationMessage = null;
     this.changed();
   }
   duplicateAction(id: string): void {
     const action = this.project.actions.find((item) => item.id === id);
-    if (!action || action.kind === 'move') return;
-    const duplicate: TweenAnimationAction = structuredClone(action);
+    if (!action) return;
+    const start = this.findAvailableAnimationStart(action, action.start + action.duration);
+    if (start === undefined) {
+      this.animationMessage = 'Aucun intervalle libre ne permet de dupliquer cette animation.';
+      return;
+    }
+    const duplicate: AnimationAction = structuredClone(action);
     duplicate.id = crypto.randomUUID();
-    duplicate.start = Math.min(this.project.duration - duplicate.duration, action.start + action.duration);
+    const offset = start - action.start;
+    duplicate.start = start;
+    if (duplicate.kind === 'move') {
+      duplicate.keyframes = duplicate.keyframes.map((keyframe) => ({
+        id: crypto.randomUUID(),
+        time: keyframe.time + offset,
+        value: [...keyframe.value],
+      }));
+    } else if (duplicate.keyframes) {
+      duplicate.keyframes = duplicate.keyframes.map((keyframe) => ({
+        id: crypto.randomUUID(),
+        time: keyframe.time + offset,
+        value: [...keyframe.value],
+      }));
+    }
+    if (this.reportAnimationConflict(duplicate)) return;
     this.project.actions.push(duplicate);
+    this.selectedActionId = duplicate.id;
+    this.selectedKeyframeId = this.isKeyframedAction(duplicate) ? (duplicate.keyframes[0]?.id ?? null) : null;
+    this.animationMessage = null;
     this.changed();
   }
 
   selectKeyframe(actionId: string, keyframeId: string): void {
     const action = this.project.actions.find((item) => item.id === actionId);
-    if (action?.kind !== 'move') return;
+    if (!action || !this.isKeyframedAction(action)) return;
     const keyframe = action.keyframes.find((item) => item.id === keyframeId);
     if (!keyframe) return;
     this.selectedId = action.target;
+    this.selectedActionId = action.id;
     this.selectedKeyframeId = keyframe.id;
     this.time = keyframe.time;
     this.render();
@@ -779,8 +952,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const action = this.positionAction(object.id);
     if (action?.locked) return;
     if (action) {
+      const start = Math.min(action.start, this.time);
+      const end = Math.max(action.start + action.duration, this.time);
+      if (this.reportAnimationConflict({ ...action, start, duration: end - start })) return;
       const keyframe = this.writePositionKeyframe(action, this.time, x, y);
       this.selectedKeyframeId = keyframe.id;
+      this.selectedActionId = action.id;
     } else {
       object.x = x;
       object.y = y;
@@ -788,21 +965,101 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.changed();
   }
 
-  addPositionKeyframe(actionId: string): void {
-    const action = this.project.actions.find((item) => item.id === actionId);
-    if (action?.kind !== 'move' || action.locked) return;
-    const current = this.evaluatedSelected;
-    const target = this.project.objects.find((object) => object.id === action.target);
-    if (!target) return;
-    const state =
-      current?.id === target.id
-        ? current
-        : evaluateScene(this.project, this.time).find((item) => item.id === target.id);
-    if (!state) return;
-    const existing = this.keyframeAtTime(action, this.time);
-    const keyframe = this.writePositionKeyframe(action, this.time, state.x, state.y);
-    this.selectedId = action.target;
+  updateAnimatedProperty(property: 'rotation' | 'scaleX' | 'scaleY' | 'opacity', value: number): void {
+    const object = this.selected;
+    if (!object || !Number.isFinite(value)) return;
+    const state = this.evaluatedSelected ?? object;
+    const kind = property === 'rotation' ? 'rotate' : property === 'opacity' ? 'fade' : 'scale';
+    const action = this.keyframedActionForProperty(object.id, kind);
+    if (action?.locked) return;
+    const hasAction = this.project.actions.some((item) => item.target === object.id && item.kind === kind);
+    const selectedAction = this.project.actions.find((item) => item.id === this.selectedActionId);
+    const selectedDifferentProperty = selectedAction?.target === object.id && selectedAction.kind !== kind;
+    if (!action && hasAction && !selectedDifferentProperty) {
+      this.animationMessage = 'Sélectionnez l’animation à modifier dans la timeline ou l’inspecteur.';
+      return;
+    }
+    if (!action) {
+      object[property] = value;
+      this.animationMessage = null;
+      this.changed();
+      return;
+    }
+    const values = this.tweenValuesAtState(action.kind, state);
+    const index = property === 'scaleY' ? 1 : 0;
+    values[index] = value;
+    const start = Math.min(action.start, this.time);
+    const end = Math.max(action.start + action.duration, this.time);
+    if (this.reportAnimationConflict({ ...action, start, duration: end - start })) return;
+    const keyframe = this.writeTweenKeyframe(action, this.time, values, this.selectedKeyframeId ?? undefined);
+    this.selectedActionId = action.id;
     this.selectedKeyframeId = keyframe.id;
+    this.animationMessage = null;
+    this.changed();
+  }
+
+  changeActionTiming(actionId: string, start: number, duration: number): void {
+    const action = this.project.actions.find((item) => item.id === actionId);
+    if (!action || action.kind === 'move' || action.locked) return;
+    if (
+      !Number.isFinite(start) ||
+      !Number.isFinite(duration) ||
+      start < 0 ||
+      duration <= 0 ||
+      start + duration > this.project.duration
+    ) {
+      this.animationMessage = 'La plage temporelle doit rester dans les limites du projet.';
+      return;
+    }
+    if (this.reportAnimationConflict({ ...action, start, duration })) return;
+    if (action.keyframes?.length) {
+      const previousStart = action.start;
+      const previousDuration = action.duration;
+      action.keyframes = action.keyframes.map((keyframe) => ({
+        ...keyframe,
+        time:
+          previousDuration > 0
+            ? start + ((keyframe.time - previousStart) / previousDuration) * duration
+            : start,
+      }));
+      action.keyframes.sort((first, second) => first.time - second.time);
+      this.updateTweenActionRange(action);
+    } else {
+      action.start = start;
+      action.duration = duration;
+    }
+    this.selectedActionId = action.id;
+    this.animationMessage = null;
+    this.changed();
+  }
+
+  addAnimationKeyframe(actionId: string): void {
+    const action = this.project.actions.find((item) => item.id === actionId);
+    if (!action || !this.isKeyframedAction(action) || action.locked) return;
+    const state = evaluateScene(this.project, this.time).find((object) => object.id === action.target);
+    if (!state) return;
+    const existing = action.keyframes.find((keyframe) => Math.abs(keyframe.time - this.time) < 1e-8);
+    if (action.kind === 'move') {
+      const start = Math.min(action.start, this.time);
+      const end = Math.max(action.start + action.duration, this.time);
+      const candidate = { ...action, start, duration: end - start };
+      if (this.reportAnimationConflict(candidate)) return;
+      const keyframe = this.writePositionKeyframe(action, this.time, state.x, state.y);
+      this.selectedId = action.target;
+      this.selectedActionId = action.id;
+      this.selectedKeyframeId = keyframe.id;
+    } else {
+      const values = this.tweenValuesAtState(action.kind, state);
+      const start = Math.min(action.start, this.time);
+      const end = Math.max(action.start + action.duration, this.time);
+      const candidate = { ...action, start, duration: end - start };
+      if (this.reportAnimationConflict(candidate)) return;
+      const keyframe = this.writeTweenKeyframe(action, this.time, values);
+      this.selectedId = action.target;
+      this.selectedActionId = action.id;
+      this.selectedKeyframeId = keyframe.id;
+    }
+    this.animationMessage = null;
     if (!existing) this.changed();
     else {
       this.render();
@@ -810,9 +1067,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     }
   }
 
-  movePositionKeyframe(actionId: string, keyframeId: string, requestedTime: number): void {
+  moveAnimationKeyframe(actionId: string, keyframeId: string, requestedTime: number): void {
     const action = this.project.actions.find((item) => item.id === actionId);
-    if (action?.kind !== 'move' || action.locked) return;
+    if (!action || !this.isKeyframedAction(action) || action.locked) return;
     const keyframe = action.keyframes.find((item) => item.id === keyframeId);
     if (!keyframe) return;
     const time = Math.max(
@@ -821,18 +1078,26 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     );
     if (action.keyframes.some((item) => item.id !== keyframeId && Math.abs(item.time - time) < 1e-8)) return;
     if (Math.abs(keyframe.time - time) < 1e-8) return;
+    const nextTimes = action.keyframes.map((item) => (item.id === keyframeId ? time : item.time));
+    const start = Math.min(...nextTimes);
+    const end = Math.max(...nextTimes);
+    const candidate: AnimationInterval = { ...action, start, duration: end - start };
+    if (this.reportAnimationConflict(candidate)) return;
     keyframe.time = time;
     action.keyframes.sort((first, second) => first.time - second.time);
-    this.updatePositionActionRange(action);
+    if (action.kind === 'move') this.updatePositionActionRange(action);
+    else this.updateTweenActionRange(action);
     this.selectedId = action.target;
+    this.selectedActionId = action.id;
     this.selectedKeyframeId = keyframeId;
     this.time = time;
+    this.animationMessage = null;
     this.changed();
   }
 
   togglePositionLock(actionId: string): void {
     const action = this.project.actions.find((item) => item.id === actionId);
-    if (action?.kind !== 'move') return;
+    if (!action) return;
     action.locked = !action.locked;
     this.changed();
   }
@@ -841,35 +1106,30 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const index = this.project.actions.findIndex((item) => item.id === actionId);
     const existing = this.project.actions[index];
     if (!existing || existing.kind === kind || (existing.kind === 'move' && existing.locked)) return;
-    if (kind === 'move') {
-      if (this.positionAction(existing.target)) return;
-      const state = evaluateScene(this.project, this.time).find((object) => object.id === existing.target);
-      if (!state) return;
-      const duration = Math.min(1, this.project.duration);
-      const start = Math.min(this.time, this.project.duration - duration);
-      const position: [number, number] = [state.x, state.y];
-      this.project.actions[index] = {
-        id: existing.id,
-        target: existing.target,
-        kind: 'move',
-        start,
-        duration,
-        locked: false,
-        keyframes: [
-          { id: crypto.randomUUID(), time: start, value: [...position] },
-          { id: crypto.randomUUID(), time: start + duration, value: [...position] },
-        ],
-      };
-      const action = this.project.actions[index];
-      if (action?.kind === 'move') {
-        this.selectedId = action.target;
-        this.selectedKeyframeId = action.keyframes[0]?.id ?? null;
-        this.time = start;
-      }
-    } else {
-      if (existing.kind === 'move') this.selectedKeyframeId = null;
-      this.project.actions[index] = this.createTweenAction(existing, kind);
+    if (
+      kind === 'typewriter' &&
+      this.project.objects.find((object) => object.id === existing.target)?.kind !== 'text'
+    ) {
+      this.animationMessage = 'L’animation Machine à écrire ne s’applique qu’aux objets texte.';
+      return;
     }
+    const candidate =
+      kind === 'move'
+        ? this.createAnimation(
+            existing.target,
+            kind,
+            existing.start,
+            Math.max(existing.duration, 1 / this.project.fps),
+            existing.id,
+          )
+        : this.createTweenAction(existing, kind);
+    if (this.reportAnimationConflict(candidate)) return;
+    this.project.actions[index] = candidate;
+    this.selectedId = candidate.target;
+    this.selectedActionId = candidate.id;
+    this.selectedKeyframeId = this.isKeyframedAction(candidate) ? (candidate.keyframes[0]?.id ?? null) : null;
+    if (this.selectedKeyframeId) this.time = candidate.start;
+    this.animationMessage = null;
     this.changed();
   }
 
@@ -882,32 +1142,59 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     if (action.keyframes.length === 1) {
       const current = evaluateScene(this.project, this.time).find((item) => item.id === object.id);
       if (current) {
-        object.x = current.x;
-        object.y = current.y;
+        if (action.kind === 'move') {
+          object.x = current.x;
+          object.y = current.y;
+        } else if (action.kind === 'rotate') object.rotation = current.rotation;
+        else if (action.kind === 'scale') {
+          object.scaleX = current.scaleX;
+          object.scaleY = current.scaleY;
+        } else if (action.kind === 'fade') object.opacity = current.opacity;
       }
       this.project.actions = this.project.actions.filter((item) => item.id !== action.id);
     } else {
       action.keyframes = action.keyframes.filter((item) => item.id !== keyframe.id);
-      this.updatePositionActionRange(action);
+      if (action.kind === 'move') this.updatePositionActionRange(action);
+      else this.updateTweenActionRange(action);
     }
     this.selectedKeyframeId = null;
+    this.animationMessage = null;
     this.changed();
   }
 
   private positionAction(targetId: string): PositionAnimationAction | undefined {
+    const explicitlySelected = this.project.actions.find(
+      (action): action is PositionAnimationAction =>
+        action.id === this.selectedActionId && action.target === targetId && action.kind === 'move',
+    );
+    if (explicitlySelected) return explicitlySelected;
     const selected = this.findSelectedKeyframe();
-    if (selected?.action.target === targetId) return selected.action;
-    return [...this.project.actions]
-      .reverse()
-      .find(
-        (action): action is PositionAnimationAction => action.target === targetId && action.kind === 'move',
-      );
+    if (selected?.action.target === targetId && selected.action.kind === 'move') return selected.action;
+    const actions = this.project.actions.filter(
+      (action): action is PositionAnimationAction => action.target === targetId && action.kind === 'move',
+    );
+    const active = actions.filter(
+      (action) => this.time >= action.start && this.time <= action.start + action.duration,
+    );
+    if (active.length === 1) return active[0];
+    return (
+      [...actions]
+        .filter((action) => action.start <= this.time)
+        .sort((first, second) => second.start - first.start)[0] ?? actions[0]
+    );
   }
 
   private keyframeAtTime(
     action: PositionAnimationAction,
     time: number,
   ): PositionAnimationAction['keyframes'][number] | undefined {
+    return action.keyframes.find((keyframe) => Math.abs(keyframe.time - time) < 1e-8);
+  }
+
+  private keyframeAtActionTime(
+    action: KeyframedAnimationAction,
+    time: number,
+  ): KeyframedAnimationAction['keyframes'][number] | undefined {
     return action.keyframes.find((keyframe) => Math.abs(keyframe.time - time) < 1e-8);
   }
 
@@ -924,7 +1211,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       keyframe.value = [x, y];
       return keyframe;
     }
-    const created = { id: crypto.randomUUID(), time, value: [x, y] as [number, number] };
+    const created = createAnimationKeyframe(time, [x, y] as [number, number]);
     action.keyframes.push(created);
     action.keyframes.sort((first, second) => first.time - second.time);
     this.updatePositionActionRange(action);
@@ -939,11 +1226,45 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     action.duration = last.time - first.time;
   }
 
+  private updateTweenActionRange(action: TweenAnimationAction): void {
+    const first = action.keyframes?.[0];
+    const last = action.keyframes?.at(-1);
+    if (!first || !last) return;
+    action.start = first.time;
+    action.duration = last.time - first.time;
+    action.from = [...first.value];
+    action.to = [...last.value];
+  }
+
+  private writeTweenKeyframe(
+    action: TweenAnimationAction & {
+      kind: 'rotate' | 'scale' | 'fade';
+      keyframes: AnimationKeyframe<number[]>[];
+    },
+    time: number,
+    value: number[],
+    preferredId?: string,
+  ): AnimationKeyframe<number[]> {
+    const keyframe =
+      action.keyframes.find((item) => item.id === preferredId) ??
+      action.keyframes.find((item) => Math.abs(item.time - time) < 1e-8);
+    if (keyframe) {
+      keyframe.value = [...value];
+      this.updateTweenActionRange(action);
+      return keyframe;
+    }
+    const created = createAnimationKeyframe(time, value);
+    action.keyframes.push(created);
+    action.keyframes.sort((first, second) => first.time - second.time);
+    this.updateTweenActionRange(action);
+    return created;
+  }
+
   private findSelectedKeyframe():
-    { action: PositionAnimationAction; keyframe: PositionAnimationAction['keyframes'][number] } | undefined {
+    { action: KeyframedAnimationAction; keyframe: AnimationKeyframe<readonly number[]> } | undefined {
     if (!this.selectedKeyframeId) return undefined;
     for (const action of this.project.actions) {
-      if (action.kind !== 'move') continue;
+      if (!this.isKeyframedAction(action)) continue;
       const keyframe = action.keyframes.find((item) => item.id === this.selectedKeyframeId);
       if (keyframe) return { action, keyframe };
     }
@@ -955,39 +1276,182 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     if (selected && Math.abs(selected.keyframe.time - time) >= 1e-8) this.selectedKeyframeId = null;
   }
 
+  private isKeyframedAction(action: AnimationAction): action is KeyframedAnimationAction {
+    return (
+      action.kind === 'move' ||
+      ((action.kind === 'rotate' || action.kind === 'scale' || action.kind === 'fade') &&
+        Array.isArray(action.keyframes))
+    );
+  }
+
+  private keyframedActionForProperty(
+    targetId: string,
+    kind: 'rotate' | 'scale' | 'fade',
+  ):
+    | (TweenAnimationAction & { kind: 'rotate' | 'scale' | 'fade'; keyframes: AnimationKeyframe<number[]>[] })
+    | undefined {
+    const explicitlySelected = this.project.actions.find((action) => action.id === this.selectedActionId);
+    if (explicitlySelected?.target === targetId) {
+      if (explicitlySelected.kind === kind && explicitlySelected.keyframes) {
+        return explicitlySelected as typeof explicitlySelected & {
+          kind: 'rotate' | 'scale' | 'fade';
+          keyframes: AnimationKeyframe<number[]>[];
+        };
+      }
+      return undefined;
+    }
+    const selectedKeyframe = this.findSelectedKeyframe();
+    if (selectedKeyframe?.action.target === targetId && selectedKeyframe.action.kind === kind) {
+      return selectedKeyframe.action as typeof selectedKeyframe.action & {
+        kind: 'rotate' | 'scale' | 'fade';
+        keyframes: AnimationKeyframe<number[]>[];
+      };
+    }
+    const candidates = this.project.actions.filter(
+      (action) => action.target === targetId && action.kind === kind,
+    );
+    const active = candidates.filter(
+      (action) => this.time >= action.start && this.time <= action.start + action.duration,
+    );
+    const found = active.length
+      ? active.sort((first, second) => second.start - first.start)[0]
+      : (candidates
+          .filter((action) => action.start <= this.time)
+          .sort((first, second) => second.start - first.start)[0] ??
+        (candidates.length === 1 ? candidates[0] : undefined));
+    if (!found || found.kind === 'move' || !found.keyframes) return undefined;
+    return found as typeof found & {
+      kind: 'rotate' | 'scale' | 'fade';
+      keyframes: AnimationKeyframe<number[]>[];
+    };
+  }
+
+  private tweenValuesAtState(kind: 'rotate' | 'scale' | 'fade', state: SceneObject): number[] {
+    switch (kind) {
+      case 'rotate':
+        return [state.rotation];
+      case 'scale':
+        return [state.scaleX, state.scaleY];
+      case 'fade':
+        return [state.opacity];
+    }
+  }
+
+  private reportAnimationConflict(candidate: AnimationInterval): boolean {
+    const conflict = findAnimationConflict(this.project.actions, candidate);
+    if (!conflict) return false;
+    this.animationMessage =
+      `${this.animationKindName(candidate.kind)} chevauche ${this.animationKindName(conflict.kind)} ` +
+      'sur une même propriété. Modifiez la plage temporelle pour supprimer ce chevauchement.';
+    return true;
+  }
+
+  private animationKindName(kind: AnimationKind): string {
+    return {
+      move: 'Le déplacement',
+      rotate: 'La rotation',
+      scale: 'L’échelle',
+      fade: 'L’opacité',
+      bounce: 'Le rebond',
+      pulse: 'La pulsation',
+      shake: 'Le tremblement',
+      typewriter: 'L’écriture',
+    }[kind];
+  }
+
+  private findAvailableAnimationStart(action: AnimationAction, preferredStart: number): number | undefined {
+    const duration = Math.max(action.duration, 1 / this.project.fps);
+    const conflicts = findAnimationConflicts(this.project.actions, {
+      id: action.id,
+      target: action.target,
+      kind: action.kind,
+      start: 0,
+      duration: this.project.duration,
+    }).sort((first, second) => first.start - second.start);
+
+    const search = (requestedStart: number): number | undefined => {
+      let start = Math.max(0, Math.min(requestedStart, this.project.duration - duration));
+      for (const conflict of conflicts) {
+        if (conflict.start + conflict.duration <= start) continue;
+        if (conflict.start >= start + duration) return start;
+        start = conflict.start + conflict.duration;
+      }
+      return start + duration <= this.project.duration ? start : undefined;
+    };
+    return search(preferredStart) ?? search(0);
+  }
+
+  private createAnimation(
+    targetId: string,
+    kind: AnimationKind,
+    requestedStart: number,
+    requestedDuration: number,
+    id: string = crypto.randomUUID(),
+  ): AnimationAction {
+    const duration = Math.min(this.project.duration, Math.max(1 / this.project.fps, requestedDuration));
+    const start = Math.max(0, Math.min(requestedStart, this.project.duration - duration));
+    if (kind !== 'move') {
+      return this.createTweenAction({ id, target: targetId, start, duration }, kind);
+    }
+    const state = evaluateScene(this.project, start).find((object) => object.id === targetId);
+    const position: [number, number] = [state?.x ?? 0, state?.y ?? 0];
+    return {
+      id,
+      target: targetId,
+      kind: 'move',
+      start,
+      duration,
+      locked: false,
+      keyframes: createAnimationKeyframePair(start, start + duration, position, position),
+    };
+  }
+
   private createTweenAction(
-    existing: AnimationAction,
+    existing: { id: string; target: string; start: number; duration: number; locked?: boolean },
     kind: Exclude<AnimationKind, 'move'>,
   ): TweenAnimationAction {
-    const object = this.project.objects.find((item) => item.id === existing.target);
+    const intervalDuration = Math.min(
+      this.project.duration,
+      Math.max(1 / this.project.fps, existing.duration),
+    );
+    const start = Math.max(0, Math.min(existing.start, this.project.duration - intervalDuration));
+    const duration = Math.min(intervalDuration, this.project.duration - start);
+    const object = evaluateScene(this.project, start).find((item) => item.id === existing.target);
     const values: Record<Exclude<AnimationKind, 'move'>, { from: number[]; to: number[] }> = {
-      rotate: { from: [object?.rotation ?? 0], to: [(object?.rotation ?? 0) + 360] },
+      rotate: { from: [object?.rotation ?? 0], to: [object?.rotation ?? 0] },
       scale: {
         from: [object?.scaleX ?? 1, object?.scaleY ?? 1],
         to: [(object?.scaleX ?? 1) * 1.3, (object?.scaleY ?? 1) * 1.3],
       },
-      fade: { from: [0], to: [1] },
+      fade: { from: [object?.opacity ?? 1], to: [1] },
       bounce: { from: [0], to: [65] },
       pulse: { from: [0], to: [0.2] },
       shake: { from: [3, 2], to: [10, 5] },
       typewriter: { from: [0], to: [1] },
     };
-    return {
+    const action: TweenAnimationAction = {
       id: existing.id,
       target: existing.target,
       kind,
-      start: existing.start,
-      duration: Math.max(1 / this.project.fps, existing.duration),
+      start,
+      duration,
       ...values[kind],
       ease: 'easeInOut',
+      locked: existing.locked ?? false,
     };
+    if (kind === 'rotate' || kind === 'scale' || kind === 'fade') {
+      action.keyframes = createAnimationKeyframePair(start, start + duration, action.from, action.to);
+    }
+    return action;
   }
 
   newProject() {
     if (this.dirty && !confirm('Les modifications ne sont pas enregistrées. Continuer ?')) return;
     this.project = { ...createDemoProject(), name: 'Nouveau projet', objects: [], actions: [] };
     this.selectedId = null;
+    this.selectedActionId = null;
     this.selectedKeyframeId = null;
+    this.animationMessage = null;
     this.time = 0;
     this.playing = false;
     this.changed();
@@ -997,6 +1461,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.project = createDemoProject();
     this.selectedId = this.project.objects[0]?.id ?? null;
     this.selectedKeyframeId = null;
+    this.selectedActionId = null;
+    this.animationMessage = null;
     this.time = 0;
     this.changed();
   }
@@ -1007,8 +1473,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       if (!project) return;
       await this.renderer.prepareImages(project);
       this.project = project;
+      this.time = Math.min(this.time, project.duration);
       this.selectedId = this.project.objects[0]?.id || null;
       this.selectedKeyframeId = null;
+      this.selectedActionId = null;
+      this.animationMessage = null;
       this.dirty = false;
       this.undoHistory.length = 0;
       this.redoHistory.length = 0;

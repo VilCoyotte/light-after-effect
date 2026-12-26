@@ -1,4 +1,5 @@
 import type {
+  AnimationKeyframe,
   AnimationAction,
   PositionAnimationAction,
   Project,
@@ -54,7 +55,9 @@ export function parseProjectData(value: unknown): Project {
     throw new Error('Project contains duplicate animation identifiers.');
   }
   const keyframeIds = parsedActions.flatMap((action) =>
-    action.kind === 'move' ? action.keyframes.map((keyframe) => keyframe.id) : [],
+    action.kind === 'move'
+      ? action.keyframes.map((keyframe) => keyframe.id)
+      : (action.keyframes ?? []).map((keyframe) => keyframe.id),
   );
   if (new Set(keyframeIds).size !== keyframeIds.length) {
     throw new Error('Project contains duplicate keyframe identifiers.');
@@ -144,7 +147,7 @@ function parseCurrentAction(value: unknown, projectDuration: number): AnimationA
     typeof value['kind'] !== 'string' ||
     !animationKinds.has(value['kind'] as AnimationAction['kind']) ||
     !isFiniteNumber(value['duration']) ||
-    value['duration'] <= 0 ||
+    value['duration'] < 0 ||
     !Array.isArray(value['from']) ||
     !value['from'].every(isFiniteNumber) ||
     !Array.isArray(value['to']) ||
@@ -153,7 +156,58 @@ function parseCurrentAction(value: unknown, projectDuration: number): AnimationA
   )
     return undefined;
   if (value['kind'] === 'move') return undefined;
-  return value as unknown as TweenAnimationAction;
+  const action = value as unknown as TweenAnimationAction;
+  if (action.kind !== 'rotate' && action.kind !== 'scale' && action.kind !== 'fade') {
+    return {
+      id: action.id,
+      target: action.target,
+      kind: action.kind,
+      start: action.start,
+      duration: action.duration,
+      from: [...action.from],
+      to: [...action.to],
+      ease: action.ease,
+      locked: typeof value['locked'] === 'boolean' ? value['locked'] : false,
+    };
+  }
+  if (action.duration <= 0 && action.keyframes === undefined) return undefined;
+  if (action.keyframes !== undefined && !Array.isArray(action.keyframes)) return undefined;
+
+  const keyframes: (AnimationKeyframe<number[]> | undefined)[] = action.keyframes
+    ? action.keyframes.map(parseNumericKeyframe)
+    : [
+        { id: `${action.id}-start`, time: action.start, value: [...action.from] },
+        {
+          id: `${action.id}-end`,
+          time: action.start + action.duration,
+          value: [...action.to],
+        },
+      ];
+  if (keyframes.some((keyframe) => !keyframe)) return undefined;
+  const ordered = (keyframes as AnimationKeyframe<number[]>[]).sort(
+    (first, second) => first.time - second.time,
+  );
+  if (
+    ordered.some(
+      (keyframe) => keyframe.time > projectDuration || keyframe.value.length !== action.from.length,
+    ) ||
+    ordered.some((keyframe, index) => index > 0 && keyframe.time - ordered[index - 1]!.time < 1e-8) ||
+    new Set(ordered.map((keyframe) => keyframe.id)).size !== ordered.length
+  )
+    return undefined;
+  const first = ordered[0];
+  const last = ordered.at(-1);
+  if (!first || !last) return undefined;
+  if (ordered.length > 1 && last.time <= first.time) return undefined;
+  return {
+    ...action,
+    locked: typeof value['locked'] === 'boolean' ? value['locked'] : false,
+    start: first.time,
+    duration: last.time - first.time,
+    from: [...first.value],
+    to: [...last.value],
+    keyframes: ordered,
+  };
 }
 
 function parsePositionKeyframe(value: unknown): PositionAnimationAction['keyframes'][number] | undefined {
@@ -172,6 +226,20 @@ function parsePositionKeyframe(value: unknown): PositionAnimationAction['keyfram
     time: value['time'],
     value: [value['value'][0], value['value'][1]] as [number, number],
   };
+}
+
+function parseNumericKeyframe(value: unknown): AnimationKeyframe<number[]> | undefined {
+  if (
+    !isRecord(value) ||
+    typeof value['id'] !== 'string' ||
+    !isFiniteNumber(value['time']) ||
+    value['time'] < 0 ||
+    !Array.isArray(value['value']) ||
+    value['value'].length === 0 ||
+    !value['value'].every(isFiniteNumber)
+  )
+    return undefined;
+  return { id: value['id'], time: value['time'], value: [...value['value']] };
 }
 
 function migrateLegacyActions(values: unknown[], duration: number): (AnimationAction | undefined)[] {

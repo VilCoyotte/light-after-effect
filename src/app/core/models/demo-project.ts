@@ -110,6 +110,10 @@ export function createDemoProject(): Project {
         from: [0],
         to: [360],
         ease: 'linear',
+        keyframes: [
+          { id: 'a3-start', time: 0.5, value: [0] },
+          { id: 'a3-end', time: 5.5, value: [360] },
+        ],
       },
       {
         id: 'a4',
@@ -120,6 +124,10 @@ export function createDemoProject(): Project {
         from: [0.5, 0.5],
         to: [1.35, 1.35],
         ease: 'easeInOut',
+        keyframes: [
+          { id: 'a4-start', time: 0.5, value: [0.5, 0.5] },
+          { id: 'a4-end', time: 3, value: [1.35, 1.35] },
+        ],
       },
       {
         id: 'a5',
@@ -130,6 +138,10 @@ export function createDemoProject(): Project {
         from: [0],
         to: [1],
         ease: 'easeOut',
+        keyframes: [
+          { id: 'a5-start', time: 2, value: [0] },
+          { id: 'a5-end', time: 3.2, value: [1] },
+        ],
       },
       {
         id: 'a6',

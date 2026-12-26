@@ -34,6 +34,7 @@ interface AnimationActionBase {
   target: string;
   start: number;
   duration: number;
+  locked?: boolean;
 }
 
 export interface PositionAnimationAction extends AnimationActionBase {
@@ -47,7 +48,16 @@ export interface TweenAnimationAction extends AnimationActionBase {
   from: number[];
   to: number[];
   ease: EasingKind;
+  /** Rotate, scale and fade actions use explicit timeline keyframes when this is present. */
+  keyframes?: AnimationKeyframe<number[]>[];
 }
+
+export type KeyframedAnimationAction =
+  | PositionAnimationAction
+  | (TweenAnimationAction & {
+      kind: 'rotate' | 'scale' | 'fade';
+      keyframes: AnimationKeyframe<number[]>[];
+    });
 
 export type AnimationAction = PositionAnimationAction | TweenAnimationAction;
 

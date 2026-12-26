@@ -418,6 +418,19 @@ lae-timeline-panel {
   letter-spacing: 1px;
   color: #a6a7b3;
 }
+.anim-title select {
+  flex: 1 1 auto;
+  min-width: 0;
+  max-width: 160px;
+  margin-left: auto;
+  padding: 4px;
+  border: 1px solid #30313b;
+  border-radius: 4px;
+  background: #111217;
+  color: #d7d6df;
+  font-size: 10px;
+  letter-spacing: normal;
+}
 .anim-card {
   margin: 0 9px 8px;
   border: 1px solid #30313a;
@@ -425,6 +438,16 @@ lae-timeline-panel {
   padding: 8px;
   display: grid;
   gap: 7px;
+}
+.anim-card.selected {
+  border-color: #7969c4;
+  box-shadow: inset 0 0 0 1px #7969c455;
+}
+.animation-message {
+  margin: 0 12px 8px;
+  color: #f08a8a;
+  font-size: 11px;
+  line-height: 1.4;
 }
 .anim-row {
   display: flex;
@@ -483,14 +506,17 @@ lae-timeline-panel {
   outline: none;
 }
 .timeline-scroll {
+  --timeline-label-width: 208px;
+  --timeline-horizontal-padding: 12px;
   min-width: 0;
   min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
+  scrollbar-gutter: stable;
 }
 .timeline-content {
-  min-width: max(100%, 960px);
+  min-width: 100%;
   min-height: 100%;
   display: grid;
   grid-template-rows: 25px 20px minmax(0, 1fr);
@@ -521,6 +547,54 @@ lae-timeline-panel {
   color: #a3a4ae;
   font-size: 11px;
 }
+.transport .duration-control {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 12px;
+}
+.duration-control input {
+  width: 68px;
+  min-width: 0;
+  padding: 4px 5px;
+  border: 1px solid #383944;
+  border-radius: 4px;
+  background: #111217;
+  color: #e9e9ef;
+  font-variant-numeric: tabular-nums;
+}
+.duration-control input[aria-invalid='true'] {
+  border-color: #e87979;
+}
+.duration-error {
+  flex: 0 0 auto;
+  color: #f08a8a;
+  font-size: 10px;
+}
+.time-zoom {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 8px;
+}
+.time-zoom button {
+  min-width: 27px;
+  padding: 4px 7px;
+}
+.time-zoom input[type='range'] {
+  width: 84px;
+  margin: 0;
+  accent-color: #a18dff;
+}
+.zoom-value {
+  min-width: 42px;
+  color: #a3a4ae;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
 .transport .timecode {
   margin-left: auto;
   color: #e6e5ec;
@@ -529,13 +603,17 @@ lae-timeline-panel {
 .ruler {
   min-width: 0;
   display: grid;
-  grid-template-columns: 208px minmax(0, 1fr);
-  padding: 5px 12px 0;
+  grid-template-columns: var(--timeline-label-width) minmax(0, 1fr);
+  padding: 5px var(--timeline-horizontal-padding) 0;
   color: #83848e;
   font-size: 10px;
 }
 .ruler-label-spacer {
+  position: sticky;
+  left: var(--timeline-horizontal-padding);
+  z-index: 5;
   min-width: 0;
+  background: #18191f;
 }
 .ruler-axis {
   min-width: 0;
@@ -555,11 +633,15 @@ lae-timeline-panel {
 .scrubber-row {
   min-width: 0;
   display: grid;
-  grid-template-columns: 208px minmax(0, 1fr);
-  padding: 0 12px;
+  grid-template-columns: var(--timeline-label-width) minmax(0, 1fr);
+  padding: 0 var(--timeline-horizontal-padding);
 }
 .scrubber-label-spacer {
+  position: sticky;
+  left: var(--timeline-horizontal-padding);
+  z-index: 5;
   min-width: 0;
+  background: #18191f;
 }
 .scrubber-axis {
   min-width: 0;
@@ -603,23 +685,45 @@ lae-timeline-panel {
 .tracks {
   min-width: 0;
   min-height: 0;
-  padding: 3px 12px 8px;
+  padding: 3px var(--timeline-horizontal-padding) 8px;
 }
 .track {
-  min-height: 29px;
-  display: grid;
-  grid-template-columns: 208px minmax(0, 1fr);
-  align-items: center;
+  display: block;
   color: #a8a8b2;
   font-size: 11px;
   border-top: 1px solid #25262e;
 }
+.track-object-row,
+.track-action-row {
+  display: grid;
+  grid-template-columns: var(--timeline-label-width) minmax(0, 1fr);
+  align-items: center;
+  min-height: 30px;
+}
+.track-object-row {
+  background: #1d1e25;
+  font-weight: 600;
+}
+.track-action-row {
+  border-top: 1px solid #25262e;
+}
 .track-label {
+  position: sticky;
+  left: var(--timeline-horizontal-padding);
+  z-index: 5;
   min-width: 0;
   display: flex;
   align-items: center;
   gap: 6px;
   padding: 0 6px;
+  background: #18191f;
+}
+.track-object-label {
+  cursor: pointer;
+}
+.track-action-label {
+  padding-left: 14px;
+  cursor: pointer;
 }
 .track-name {
   flex: 1 1 auto;
@@ -628,16 +732,13 @@ lae-timeline-panel {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.track-locks {
-  flex: 0 0 auto;
-  display: flex;
-  align-items: center;
-  gap: 3px;
-}
 .blocks {
-  min-height: 20px;
-  height: calc(var(--lane-count, 1) * 17px + 6px);
+  min-height: 29px;
+  height: 29px;
   position: relative;
+}
+.track-object-spacer {
+  border-bottom: 1px solid #25262e;
 }
 .gridline {
   position: absolute;
@@ -650,7 +751,7 @@ lae-timeline-panel {
 }
 .block {
   position: absolute;
-  top: calc(3px + var(--action-lane, 0) * 17px);
+  top: 7px;
   z-index: 1;
   height: 14px;
   overflow: hidden;
@@ -675,11 +776,14 @@ lae-timeline-panel {
 }
 .block.position-block {
   background: #435d68;
-  cursor: default;
-  pointer-events: none;
+  cursor: pointer;
 }
 .block.position-block.position-locked {
   background: #4a4654;
+}
+.block.selected-action {
+  outline: 1px solid #b6a7ff;
+  outline-offset: 1px;
 }
 .track-lock {
   width: 30px;
@@ -707,6 +811,7 @@ lae-timeline-panel {
 .timeline-keyframe {
   position: absolute;
   z-index: 4;
+  top: 9px;
   width: 10px;
   height: 10px;
   padding: 0;

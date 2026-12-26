@@ -21,12 +21,13 @@ Pour le développement de l’interface : `npm start`, puis ouvrir l’adresse l
 
 ```bash
 npm test
+npm run test:regression
 npm run lint
 npm run format:check
 npm run build
 ```
 
-Les tests du moteur sont compilés dans le répertoire temporaire du système puis exécutés avec `node --test`.
+Les tests du moteur sont compilés dans le répertoire temporaire du système puis exécutés avec `node --test`. `npm run test:regression` lance aussi les interactions de bout en bout dans Chromium ; définir `CHROMIUM_PATH` si le navigateur n’est pas installé à `/usr/bin/chromium`.
 
 ## Fonctions actuellement disponibles
 

@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import type {
   AnimationAction,
   AnimationKind,
+  KeyframedAnimationAction,
   Project,
   SceneObject,
   SceneObjectKind,
@@ -23,25 +24,64 @@ export class InspectorPanelComponent {
   @Input() positionY = 0;
   @Input() currentTime = 0;
   @Input() selectedKeyframeId: string | null = null;
+  @Input() selectedActionId: string | null = null;
+  @Input() animationMessage: string | null = null;
+  @Input() rotationValue = 0;
+  @Input() scaleXValue = 1;
+  @Input() scaleYValue = 1;
+  @Input() opacityValue = 1;
   @Output() changed = new EventEmitter<void>();
   @Output() removeObject = new EventEmitter<string>();
   @Output() loadDemo = new EventEmitter<void>();
-  @Output() addAction = new EventEmitter<void>();
+  @Output() addAction = new EventEmitter<AnimationKind>();
   @Output() removeAction = new EventEmitter<string>();
   @Output() duplicateAction = new EventEmitter<string>();
+  @Output() toggleActionLock = new EventEmitter<string>();
   @Output() assignContent = new EventEmitter<SceneObjectKind>();
   @Output() positionChanged = new EventEmitter<{ x?: number; y?: number }>();
-  @Output() addKeyframe = new EventEmitter<string>();
   @Output() changeActionKind = new EventEmitter<{ actionId: string; kind: AnimationKind }>();
+  @Output() selectAction = new EventEmitter<string>();
+  @Output() addKeyframe = new EventEmitter<string>();
+  @Output() moveKeyframe = new EventEmitter<{ actionId: string; keyframeId: string; time: number }>();
+  @Output() actionTimingChange = new EventEmitter<{
+    actionId: string;
+    start: number;
+    duration: number;
+  }>();
+  @Output() updateProperty = new EventEmitter<{
+    property: 'rotation' | 'scaleX' | 'scaleY' | 'opacity';
+    value: number;
+  }>();
+  newActionKind: AnimationKind = 'move';
 
   get positionLocked(): boolean {
+    const selectedAction = this.selectedActions.find((action) => action.id === this.selectedActionId);
     const selected = this.selectedActions.find(
       (action) =>
         action.kind === 'move' &&
         action.keyframes.some((keyframe) => keyframe.id === this.selectedKeyframeId),
     );
-    const active = selected ?? [...this.selectedActions].reverse().find((action) => action.kind === 'move');
-    return active?.kind === 'move' && active.locked;
+    const active =
+      (selectedAction?.kind === 'move' ? selectedAction : undefined) ??
+      selected ??
+      [...this.selectedActions].reverse().find((action) => action.kind === 'move');
+    return !!active?.locked;
+  }
+
+  get selectedAnimationLocked(): boolean {
+    return !!this.selectedActions.find((action) => action.id === this.selectedActionId)?.locked;
+  }
+
+  propertyLocked(property: 'position' | 'rotation' | 'scale' | 'opacity'): boolean {
+    const action = this.selectedActions.find((item) => item.id === this.selectedActionId);
+    if (!action?.locked) return false;
+    const kinds: Record<typeof property, AnimationKind[]> = {
+      position: ['move', 'bounce'],
+      rotation: ['rotate'],
+      scale: ['scale', 'pulse'],
+      opacity: ['fade'],
+    };
+    return kinds[property].includes(action.kind);
   }
 
   parameterName(kind: AnimationKind, index: number): string {
@@ -49,7 +89,7 @@ export class InspectorPanelComponent {
   }
 
   configureAction(action: AnimationAction, kind: AnimationKind): void {
-    if (action.kind === kind || (action.kind === 'move' && action.locked)) return;
+    if (action.kind === kind || action.locked) return;
     this.changeActionKind.emit({ actionId: action.id, kind });
   }
 
@@ -58,8 +98,26 @@ export class InspectorPanelComponent {
   }
 
   updateParameter(action: AnimationAction, endpoint: 'from' | 'to', index: number, value: number): void {
-    if (action.kind === 'move') return;
+    if (action.kind === 'move' || action.locked) return;
     action[endpoint][index] = value;
+    const frame = endpoint === 'from' ? action.keyframes?.[0] : action.keyframes?.at(-1);
+    if (frame) frame.value[index] = value;
     this.changed.emit();
+  }
+
+  isKeyframedAction(action: AnimationAction): action is KeyframedAnimationAction {
+    return (
+      action.kind === 'move' ||
+      ((action.kind === 'rotate' || action.kind === 'scale' || action.kind === 'fade') &&
+        Array.isArray(action.keyframes))
+    );
+  }
+
+  updateTiming(action: AnimationAction, property: 'start' | 'duration', value: number): void {
+    this.actionTimingChange.emit({
+      actionId: action.id,
+      start: property === 'start' ? value : action.start,
+      duration: property === 'duration' ? value : action.duration,
+    });
   }
 }

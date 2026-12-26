@@ -1,5 +1,6 @@
 import type {
   AnimationKeyframe,
+  EasingKind,
   Project,
   SceneObject,
   TweenAnimationAction,
@@ -9,9 +10,16 @@ import type {
 export function evaluateScene(project: Project, time: number): SceneObject[] {
   return project.objects.map((object) => {
     const state = { ...object };
-    const actions = project.actions.filter((action) => action.target === object.id);
+    const actions = project.actions
+      .filter((action) => action.target === object.id)
+      .sort((first, second) => first.start - second.start || first.id.localeCompare(second.id));
+    const claimedProperties = new Set<string>();
 
     for (const action of actions) {
+      const properties = propertiesFor(action.kind);
+      if (time < action.start && properties.some((property) => claimedProperties.has(property))) continue;
+      properties.forEach((property) => claimedProperties.add(property));
+      if (time < action.start && !['move', 'rotate', 'scale', 'fade'].includes(action.kind)) continue;
       if (action.kind === 'move') {
         const position = interpolatePosition(action.keyframes, time);
         if (position) {
@@ -20,16 +28,60 @@ export function evaluateScene(project: Project, time: number): SceneObject[] {
         }
         continue;
       }
-      if (time < action.start) continue;
-      const progress = ease(action, progressAt(action, time));
-      const values = action.from.map(
-        (start, index) => start + ((action.to[index] ?? start) - start) * progress,
-      );
-      applyAction(state, object, action, values, progress);
+      const progress = ease(action.ease, progressAt(action, time));
+      const values = action.keyframes
+        ? interpolateTweenKeyframes(action.keyframes, time, action.ease)
+        : action.from.map((start, index) => start + ((action.to[index] ?? start) - start) * progress);
+      applyAction(state, object, action, values, progress, time);
     }
 
     return state;
   });
+}
+
+function propertiesFor(kind: TweenAnimationAction['kind'] | 'move'): string[] {
+  switch (kind) {
+    case 'move':
+      return ['positionX', 'positionY'];
+    case 'rotate':
+      return ['rotation'];
+    case 'scale':
+    case 'pulse':
+      return ['scaleX', 'scaleY'];
+    case 'fade':
+      return ['opacity'];
+    case 'bounce':
+      return ['positionY'];
+    case 'shake':
+      return ['positionX'];
+    case 'typewriter':
+      return ['text'];
+  }
+}
+
+function interpolateTweenKeyframes(
+  keyframes: NonNullable<TweenAnimationAction['keyframes']>,
+  time: number,
+  easing: TweenAnimationAction['ease'],
+): number[] {
+  const first = keyframes[0];
+  const last = keyframes.at(-1);
+  if (!first || !last) return [];
+  if (time <= first.time) return [...first.value];
+  if (time >= last.time) return [...last.value];
+
+  for (let index = 1; index < keyframes.length; index += 1) {
+    const right = keyframes[index];
+    const left = keyframes[index - 1];
+    if (!right || !left || time > right.time) continue;
+    const progress = Math.max(0, Math.min(1, (time - left.time) / Math.max(0.001, right.time - left.time)));
+    const easedProgress = ease(easing, progress);
+    return left.value.map((start, valueIndex) => {
+      const end = right.value[valueIndex] ?? start;
+      return start + (end - start) * easedProgress;
+    });
+  }
+  return [...last.value];
 }
 
 export function interpolatePosition(
@@ -70,8 +122,8 @@ function progressAt(action: TweenAnimationAction, time: number): number {
   return Math.max(0, Math.min(1, (time - action.start) / Math.max(0.001, action.duration)));
 }
 
-function ease(action: TweenAnimationAction, value: number): number {
-  switch (action.ease) {
+function ease(easing: EasingKind, value: number): number {
+  switch (easing) {
     case 'easeIn':
       return value * value;
     case 'easeOut':
@@ -89,6 +141,7 @@ function applyAction(
   action: TweenAnimationAction,
   values: number[],
   progress: number,
+  time: number,
 ): void {
   switch (action.kind) {
     case 'rotate':
@@ -102,17 +155,21 @@ function applyAction(
       state.opacity = values[0] ?? state.opacity;
       break;
     case 'bounce':
-      state.y = base.y - Math.abs(Math.sin(progress * Math.PI * 4)) * (values[0] ?? 0) * (1 - progress);
+      if (time <= action.start + action.duration) {
+        state.y -= Math.abs(Math.sin(progress * Math.PI * 4)) * (values[0] ?? 0) * (1 - progress);
+      }
       break;
     case 'pulse':
-      {
+      if (time <= action.start + action.duration) {
         const pulse = Math.sin(progress * Math.PI * 4) * (values[0] ?? 0);
-        state.scaleX = base.scaleX + pulse;
-        state.scaleY = base.scaleY + pulse;
+        state.scaleX += pulse;
+        state.scaleY += pulse;
       }
       break;
     case 'shake':
-      state.x = base.x + Math.sin(progress * Math.PI * (values[1] ?? 1) * 2) * (values[0] ?? 0);
+      if (time <= action.start + action.duration) {
+        state.x += Math.sin(progress * Math.PI * (values[1] ?? 1) * 2) * (values[0] ?? 0);
+      }
       break;
     case 'typewriter':
       state.text = base.text.slice(0, Math.ceil(base.text.length * progress));

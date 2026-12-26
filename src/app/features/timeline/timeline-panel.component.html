@@ -7,13 +7,47 @@
     <button title="Fin" (click)="seekTime.emit(project.duration)">▶|</button>
     <label><input type="checkbox" [ngModel]="loop" (ngModelChange)="loopChange.emit($event)" /> Boucle</label>
     <span class="timecode">{{ time.toFixed(2) }} s</span
-    ><span class="muted">/ {{ project.duration.toFixed(1) }} s</span>
+    ><span class="muted">/ {{ formatTick(project.duration) }} s</span>
+    <label class="duration-control"
+      >Durée
+      <input
+        #durationInput
+        type="number"
+        min="0"
+        step="any"
+        [value]="durationDraft === undefined ? project.duration : durationDraft"
+        [attr.aria-invalid]="durationError ? 'true' : null"
+        aria-label="Durée totale du projet en secondes"
+        (input)="updateDurationDraft($event)"
+        (change)="commitDuration()"
+        (keydown.enter)="commitDuration($event)"
+        (keyup)="commitDurationAfterArrow($event)"
+        (blur)="commitDuration()"
+      />
+      s
+    </label>
+    <span *ngIf="durationError" class="duration-error" role="alert">{{ durationError }}</span>
+    <div class="time-zoom" aria-label="Zoom temporel">
+      <button title="Réduire le zoom temporel" (click)="changeZoom(-100)">−</button>
+      <input
+        type="range"
+        min="100"
+        max="1600"
+        step="25"
+        [ngModel]="zoomPercent"
+        aria-label="Zoom temporel"
+        (ngModelChange)="setZoom($event)"
+      />
+      <button title="Augmenter le zoom temporel" (click)="changeZoom(100)">＋</button>
+      <span class="zoom-value">{{ zoomPercent }}%</span>
+      <button title="Ajuster toute la durée à la largeur disponible" (click)="fitTimeline()">Ajuster</button>
+    </div>
   </div>
-  <div class="timeline-scroll">
-    <div class="timeline-content">
+  <div #timelineScroll class="timeline-scroll">
+    <div class="timeline-content" [style.width.px]="timelineContentWidth">
       <div class="ruler">
-        <div class="ruler-label-spacer"></div>
-        <div class="ruler-axis">
+        <div class="ruler-label-spacer" aria-hidden="true"></div>
+        <div #timelineAxis class="ruler-axis">
           <span
             *ngFor="let tick of ticks"
             class="ruler-tick"
@@ -21,7 +55,7 @@
             [class.last]="tick === project.duration"
             [style.left.%]="(tick / durationScale) * 100"
           >
-            {{ tick }}s
+            {{ formatTick(tick) }}s
           </span>
         </div>
       </div>
@@ -40,72 +74,80 @@
         </div>
       </div>
       <div class="tracks">
-        <div
-          class="track"
-          *ngFor="let object of project.objects"
-          [style.--lane-count]="laneCount(object.id)"
-          (click)="selectObject.emit(object.id)"
-        >
-          <div class="track-label">
-            <span class="track-name">{{ object.name }}</span>
-            <span class="track-locks">
-              <ng-container *ngFor="let action of positionActionsFor(object.id)">
-                <button
-                  class="track-lock"
-                  type="button"
-                  [class.is-locked]="action.locked"
-                  [attr.aria-label]="
-                    action.locked ? 'Déverrouiller l\'animation' : 'Verrouiller l\'animation'
-                  "
-                  [title]="action.locked ? 'Déverrouiller l\'animation' : 'Verrouiller l\'animation'"
-                  (click)="toggleTrackLock($event, action)"
-                >
-                  {{ action.locked ? '🔒' : '🔓' }}
-                </button>
-              </ng-container>
-            </span>
-          </div>
-          <div class="blocks">
-            <span
-              *ngFor="let tick of ticks"
-              class="gridline"
-              [style.left.%]="(tick / durationScale) * 100"
-              aria-hidden="true"
-            ></span>
+        <div class="track" *ngFor="let object of project.objects">
+          <div class="track-object-row">
             <div
-              class="block"
-              [class.position-block]="action.kind === 'move'"
-              [class.position-locked]="action.kind === 'move' && action.locked"
-              *ngFor="let action of actionsFor(object.id); let lane = index"
-              [style.--action-lane]="lane"
-              [style.left.%]="(action.start / durationScale) * 100"
-              [style.width.%]="(action.duration / durationScale) * 100"
-              (pointerdown)="startActionEdit($event, action)"
-              (click)="$event.stopPropagation(); selectObject.emit(object.id)"
+              class="track-label track-object-label"
+              [attr.data-object-id]="object.id"
+              (click)="selectObject.emit(object.id)"
             >
-              {{ actionName(action.kind) }}
-              <span
-                *ngIf="action.kind !== 'move'"
-                class="block-resize-grip"
-                title="Redimensionner l’animation"
-              ></span>
+              <span class="track-name">{{ object.name }}</span>
             </div>
-            <ng-container *ngFor="let action of actionsFor(object.id); let lane = index">
-              <ng-container *ngIf="action.kind === 'move'">
+            <div class="blocks track-object-spacer" aria-hidden="true"></div>
+          </div>
+          <div class="track-action-row" *ngFor="let action of actionsFor(object.id)">
+            <div
+              class="track-label track-action-label"
+              (click)="selectAction.emit({ objectId: object.id, actionId: action.id })"
+            >
+              <span class="track-name">{{ actionLabel(action) }}</span>
+              <button
+                class="track-lock"
+                type="button"
+                [attr.data-action-id]="action.id"
+                [class.is-locked]="action.locked"
+                [attr.aria-label]="action.locked ? 'Déverrouiller l\'animation' : 'Verrouiller l\'animation'"
+                [title]="action.locked ? 'Déverrouiller l\'animation' : 'Verrouiller l\'animation'"
+                (click)="toggleTrackLock($event, action)"
+              >
+                {{ action.locked ? '🔒' : '🔓' }}
+              </button>
+            </div>
+            <div class="blocks">
+              <span
+                *ngFor="let tick of ticks"
+                class="gridline"
+                [style.left.%]="(tick / durationScale) * 100"
+                aria-hidden="true"
+              ></span>
+              <div
+                class="block"
+                [class.selected-action]="selectedActionId === action.id"
+                [class.position-block]="action.kind === 'move'"
+                [class.position-locked]="action.locked"
+                [style.left.%]="(action.start / durationScale) * 100"
+                [style.width.%]="(action.duration / durationScale) * 100"
+                [attr.data-action-id]="action.id"
+                [title]="'Animation ' + actionLabel(action)"
+                (pointerdown)="startActionEdit($event, action)"
+                (click)="
+                  $event.stopPropagation(); selectAction.emit({ objectId: object.id, actionId: action.id })
+                "
+              >
+                {{ actionLabel(action) }}
+                <span
+                  *ngIf="action.kind !== 'move'"
+                  class="block-resize-grip"
+                  title="Redimensionner l’animation"
+                ></span>
+              </div>
+              <ng-container *ngIf="isKeyframedAction(action)">
                 <button
                   *ngFor="let keyframe of action.keyframes"
                   class="timeline-keyframe"
                   [class.selected]="selectedKeyframeId === keyframe.id"
+                  [class.selected-action]="selectedActionId === action.id"
                   [class.locked]="action.locked"
+                  [attr.data-action-id]="action.id"
+                  [attr.data-keyframe-id]="keyframe.id"
                   [style.left.%]="(keyframe.time / durationScale) * 100"
-                  [style.top.px]="lane * 17 + 3"
                   [attr.aria-label]="'Image clé à ' + keyframe.time.toFixed(2) + ' secondes'"
                   [title]="keyframe.time.toFixed(2) + ' s'"
                   (pointerdown)="startKeyframeEdit($event, action, keyframe)"
                   (click)="activateKeyframeFromKeyboard($event, action, keyframe)"
                 ></button>
               </ng-container>
-            </ng-container>
+            </div>
           </div>
         </div>
       </div>

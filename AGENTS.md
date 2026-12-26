@@ -121,6 +121,8 @@ Effectuer les vérifications proportionnées à la tâche. Pour une livraison im
 
 Ne pas créer une infrastructure de tests disproportionnée. Ne pas affaiblir un test ou une règle de qualité simplement pour obtenir un résultat vert. Si une vérification ne peut pas être exécutée, expliquer pourquoi.
 
+La commande `npm run test:regression` exécute les tests du moteur puis les scénarios fonctionnels de navigateur. Pour toute modification de la timeline, des animations, de la sélection, de la persistance ou du rendu animé, exécuter cette suite avant de considérer l’incrément terminé. Si Chromium n’est pas disponible, exécuter les tests unitaires et signaler explicitement le blocage de la partie navigateur.
+
 Mettre à jour README.md si les commandes d’installation, de démarrage ou les prérequis changent. Mettre à jour `docs/ARCHITECTURE.md` si une décision architecturale significative change. Éviter la documentation redondante.
 
 ## Compte rendu de fin de tâche
