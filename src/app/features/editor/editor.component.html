@@ -66,11 +66,8 @@
     <section class="stage-area">
       <div class="stage-head">
         <span>SCÈNE · {{ project.width }} × {{ project.height }}</span>
-        <div>
-          <button (click)="fit()">Ajuster</button><span class="zoom">{{ Math.round(zoom * 100) }}%</span>
-        </div>
       </div>
-      <div class="stage-holder">
+      <div #stageHolder class="stage-holder">
         <div class="checker">
           <canvas #canvas></canvas>
           <div class="empty-hint" *ngIf="!hasRenderableObjects">
@@ -82,7 +79,38 @@
         </div>
       </div>
       <div class="stage-foot">
-        <span>Fond transparent</span><span>Glisser pour déplacer · Maj pour conserver les proportions</span>
+        <div class="canvas-zoom-controls" aria-label="Navigation dans la zone de travail">
+          <button
+            type="button"
+            title="Réduire le zoom de la scène"
+            aria-label="Réduire le zoom"
+            (click)="stepCanvasZoom(-1)"
+          >
+            −
+          </button>
+          <input
+            type="number"
+            min="10"
+            max="1600"
+            step="1"
+            aria-label="Zoom de la scène en pourcentage"
+            [value]="zoomInput"
+            (input)="updateZoomInput($event)"
+            (blur)="commitZoomInput()"
+            (keydown.enter)="commitZoomInput()"
+          />
+          <span>%</span>
+          <button
+            type="button"
+            title="Augmenter le zoom de la scène"
+            aria-label="Augmenter le zoom"
+            (click)="stepCanvasZoom(1)"
+          >
+            ＋
+          </button>
+          <button type="button" title="Afficher à 100 %" (click)="resetCanvasZoom()">100 %</button>
+          <button type="button" title="Ajuster et centrer la composition" (click)="fit()">Ajuster</button>
+        </div>
       </div>
     </section>
     <lae-inspector-panel
@@ -96,6 +124,9 @@
       [pivotYValue]="pivotYValue"
       [pivotEditing]="pivotEditing"
       [pivotLocked]="pivotLocked"
+      [pointEditing]="pointEditing"
+      [selectedGeometryPointId]="selectedGeometryPointId"
+      [selectedGeometryPoint]="selectedGeometryPoint"
       [scaleXValue]="scaleXValue"
       [scaleYValue]="scaleYValue"
       [opacityValue]="opacityValue"
@@ -117,6 +148,11 @@
       (actionTimingChange)="changeActionTiming($event.actionId, $event.start, $event.duration)"
       (updateProperty)="updateAnimatedProperty($event.property, $event.value)"
       (togglePivotEditing)="togglePivotEditing()"
+      (togglePointEditing)="togglePointEditing()"
+      (finishPointEditing)="finishPointEditing()"
+      (selectGeometryPoint)="selectGeometryPoint($event)"
+      (pointChanged)="updateSelectedPoint($event)"
+      (addPointAnimation)="addPointAnimation()"
       (pivotChanged)="updatePivot($event)"
       (toggleActionLock)="togglePositionLock($event)"
       (assignContent)="assignContent($event)"

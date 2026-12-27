@@ -345,7 +345,7 @@ test('version 1 movement actions migrate to linear position keyframes', () => {
   legacy['actions'] = [actions[moveIndex]];
   const migrated = parseProjectData(legacy);
   const movement = migrated.actions.find((action) => action.id === 'legacy-move');
-  assert.equal(migrated.version, 2);
+  assert.equal(migrated.version, 3);
   assert.ok(movement?.kind === 'move');
   assert.equal(movement.locked, false);
   assert.deepEqual(
@@ -495,6 +495,46 @@ test('overlapping actions sharing a property are rejected while different proper
   );
 });
 
+test('point animation conflicts are isolated per geometry point', () => {
+  const project = createDemoProject();
+  const track = {
+    id: 'point-a',
+    target: 'line',
+    pointId: 'A',
+    kind: 'point' as const,
+    start: 0,
+    duration: 2,
+    locked: false,
+    keyframes: [
+      { id: 'a1', time: 0, value: [0, 0] as [number, number] },
+      { id: 'a2', time: 2, value: [5, 5] as [number, number] },
+    ],
+  };
+  project.actions = [track];
+  assert.equal(
+    findAnimationConflict(project.actions, {
+      id: 'point-b',
+      target: 'line',
+      pointId: 'B',
+      kind: 'point',
+      start: 0.5,
+      duration: 1,
+    }),
+    undefined,
+  );
+  assert.equal(
+    findAnimationConflict(project.actions, {
+      id: 'point-a-next',
+      target: 'line',
+      pointId: 'A',
+      kind: 'point',
+      start: 0.5,
+      duration: 1,
+    }),
+    track,
+  );
+});
+
 test('continuous tween keyframes and individual locks survive project persistence', () => {
   const project = createDemoProject();
   const rotation = project.actions.find((action) => action.kind === 'rotate');
@@ -525,4 +565,158 @@ test('keyframe pair initialization clones both endpoint values independently', (
   );
   assert.deepEqual(initial, [100, 200]);
   assert.notEqual(pair[0].value, pair[1].value);
+});
+
+test('geometry point tracks interpolate independently and compose with global rotation', () => {
+  const project = createDemoProject();
+  const line = structuredClone(project.objects[0]!);
+  line.id = 'animated-line';
+  line.kind = 'line';
+  line.width = 100;
+  line.height = 0;
+  line.geometryPoints = [
+    { id: 'point-a', x: 0, y: 0 },
+    { id: 'point-b', x: 100, y: 0 },
+  ];
+  project.objects.push(line);
+  project.actions = [
+    {
+      id: 'point-b-motion',
+      target: line.id,
+      pointId: 'point-b',
+      kind: 'point',
+      start: 0,
+      duration: 2,
+      locked: false,
+      keyframes: [
+        { id: 'point-b-start', time: 0, value: [100, 0] },
+        { id: 'point-b-end', time: 2, value: [100, 80] },
+      ],
+    },
+    {
+      id: 'point-a-motion',
+      target: line.id,
+      pointId: 'point-a',
+      kind: 'point',
+      start: 1,
+      duration: 1,
+      locked: false,
+      keyframes: [
+        { id: 'point-a-start', time: 1, value: [0, 0] },
+        { id: 'point-a-end', time: 2, value: [20, 0] },
+      ],
+    },
+    {
+      id: 'line-rotation',
+      target: line.id,
+      kind: 'rotate',
+      start: 0,
+      duration: 2,
+      from: [0],
+      to: [90],
+      ease: 'linear',
+      keyframes: [
+        { id: 'rotation-start', time: 0, value: [0] },
+        { id: 'rotation-end', time: 2, value: [90] },
+      ],
+    },
+  ];
+
+  const atStart = evaluateScene(project, 0).find((item) => item.id === line.id);
+  const halfway = evaluateScene(project, 1).find((item) => item.id === line.id);
+  const atEnd = evaluateScene(project, 2).find((item) => item.id === line.id);
+  assert.deepEqual(
+    atStart?.geometryPoints?.map(({ x, y }) => [x, y]),
+    [
+      [0, 0],
+      [100, 0],
+    ],
+  );
+  assert.deepEqual(
+    halfway?.geometryPoints?.map(({ x, y }) => [x, y]),
+    [
+      [0, 0],
+      [100, 40],
+    ],
+  );
+  assert.deepEqual(
+    atEnd?.geometryPoints?.map(({ x, y }) => [x, y]),
+    [
+      [20, 0],
+      [100, 80],
+    ],
+  );
+  assert.equal(halfway?.rotation, 45);
+  assert.deepEqual(
+    line.geometryPoints?.map(({ x, y }) => [x, y]),
+    [
+      [0, 0],
+      [100, 0],
+    ],
+  );
+});
+
+test('version 2 geometry tuples migrate to stable point identifiers', () => {
+  const project = createDemoProject();
+  project.version = 2 as 3;
+  project.objects[0]!.kind = 'line';
+  project.objects[0]!.width = 100;
+  project.objects[0]!.height = 20;
+  project.objects[0]!.geometryPoints = [
+    [0, 0],
+    [100, 20],
+  ] as unknown as (typeof project.objects)[number]['geometryPoints'];
+  const loaded = parseProjectData(JSON.parse(JSON.stringify(project)) as unknown);
+  assert.equal(loaded.version, 3);
+  assert.deepEqual(
+    loaded.objects[0]?.geometryPoints?.map(({ x, y }) => [x, y]),
+    [
+      [0, 0],
+      [100, 20],
+    ],
+  );
+  assert.ok(loaded.objects[0]?.geometryPoints?.every((point) => point.id.length > 0));
+});
+
+test('successive non-overlapping tracks keep the prior point value until the next starts', () => {
+  const project = createDemoProject();
+  const line = structuredClone(project.objects[0]!);
+  line.id = 'sequential-line';
+  line.kind = 'line';
+  line.geometryPoints = [{ id: 'B', x: 10, y: 0 }];
+  project.objects.push(line);
+  project.actions = [
+    {
+      id: 'first-point-track',
+      target: line.id,
+      pointId: 'B',
+      kind: 'point',
+      start: 0,
+      duration: 1,
+      locked: false,
+      keyframes: [
+        { id: 'first-start', time: 0, value: [10, 0] },
+        { id: 'first-end', time: 1, value: [10, 30] },
+      ],
+    },
+    {
+      id: 'second-point-track',
+      target: line.id,
+      pointId: 'B',
+      kind: 'point',
+      start: 1,
+      duration: 1,
+      locked: false,
+      keyframes: [
+        { id: 'second-start', time: 1, value: [10, 30] },
+        { id: 'second-end', time: 2, value: [50, 30] },
+      ],
+    },
+  ];
+  const middleFirst = evaluateScene(project, 0.5).find((item) => item.id === line.id);
+  const between = evaluateScene(project, 1).find((item) => item.id === line.id);
+  const middleSecond = evaluateScene(project, 1.5).find((item) => item.id === line.id);
+  assert.deepEqual([middleFirst?.geometryPoints?.[0]?.x, middleFirst?.geometryPoints?.[0]?.y], [10, 15]);
+  assert.deepEqual([between?.geometryPoints?.[0]?.x, between?.geometryPoints?.[0]?.y], [10, 30]);
+  assert.deepEqual([middleSecond?.geometryPoints?.[0]?.x, middleSecond?.geometryPoints?.[0]?.y], [30, 30]);
 });

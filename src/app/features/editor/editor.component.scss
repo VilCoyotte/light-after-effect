@@ -50,6 +50,31 @@
   line-height: 1.5;
 }
 
+.canvas-zoom-controls {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  padding: 2px 6px;
+}
+
+.canvas-zoom-controls button {
+  min-width: 25px;
+  padding: 3px 6px;
+  font-size: 11px;
+}
+
+.canvas-zoom-controls input {
+  width: 52px;
+  padding: 3px 4px;
+  text-align: right;
+}
+
+.canvas-zoom-controls > span {
+  color: #b7b6c0;
+  font-size: 12px;
+}
+
 .shape-tool-control {
   position: relative;
   flex: 0 0 auto;

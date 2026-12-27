@@ -8,6 +8,10 @@ export interface DrawingPoint {
   y: number;
 }
 
+export interface DrawnGeometryPoint extends DrawingPoint {
+  id: string;
+}
+
 export interface DrawingPreview {
   tool: DrawingTool;
   placed: DrawingPoint[];
@@ -20,7 +24,7 @@ export interface DrawnShapeGeometry {
   y: number;
   width: number;
   height: number;
-  geometryPoints?: [number, number][];
+  geometryPoints?: DrawnGeometryPoint[];
 }
 
 const toolLabels: Record<DrawingTool, string> = {
@@ -145,7 +149,11 @@ function shapeFromPoints(kind: DrawnShapeKind, points: readonly DrawingPoint[]):
     height,
     ...(kind === 'triangle' || kind === 'line' || kind === 'arrow'
       ? {
-          geometryPoints: points.map((point) => [point.x - minX, point.y - minY] as [number, number]),
+          geometryPoints: points.map((point) => ({
+            id: crypto.randomUUID(),
+            x: point.x - minX,
+            y: point.y - minY,
+          })),
         }
       : {}),
   };

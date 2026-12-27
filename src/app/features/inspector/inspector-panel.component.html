@@ -115,6 +115,71 @@
         Recentrer le pivot
       </button>
     </div>
+    <div class="property-section" *ngIf="object.kind === 'line' || object.kind === 'arrow'">
+      <label>Géométrie</label>
+      <button
+        *ngIf="!pointEditing"
+        type="button"
+        class="wide"
+        aria-label="Modifier les points"
+        [disabled]="pivotEditing || object.locked"
+        (click)="togglePointEditing.emit()"
+      >
+        Modifier les points
+      </button>
+      <ng-container *ngIf="pointEditing">
+        <div class="point-choice-list">
+          <button
+            *ngFor="let point of object.geometryPoints; let index = index"
+            type="button"
+            [attr.aria-label]="'Sélectionner le point ' + (index === 0 ? 'A' : 'B')"
+            [class.selected]="selectedGeometryPointId === point.id"
+            (click)="selectGeometryPoint.emit(point.id)"
+          >
+            Point {{ index === 0 ? 'A' : 'B' }}
+          </button>
+        </div>
+        <div class="grid2 compact" *ngIf="selectedGeometryPoint as point">
+          <label
+            >Point {{ object.geometryPoints?.[0]?.id === point.id ? 'A' : 'B' }} · X
+            <input
+              type="number"
+              step="any"
+              [ngModel]="point.x"
+              [disabled]="object.locked"
+              (ngModelChange)="pointChanged.emit({ x: $event })"
+            />
+          </label>
+          <label
+            >Y
+            <input
+              type="number"
+              step="any"
+              [ngModel]="point.y"
+              [disabled]="object.locked"
+              (ngModelChange)="pointChanged.emit({ y: $event })"
+            />
+          </label>
+        </div>
+        <button
+          class="wide"
+          type="button"
+          aria-label="Ajouter une animation au point"
+          [disabled]="!selectedGeometryPoint || object.locked"
+          (click)="addPointAnimation.emit()"
+        >
+          ＋ Animation du point
+        </button>
+        <button
+          class="wide"
+          type="button"
+          aria-label="Terminer l’édition des points"
+          (click)="finishPointEditing.emit()"
+        >
+          Terminer l’édition des points
+        </button>
+      </ng-container>
+    </div>
     <div class="property-section" *ngIf="object.kind === 'text'">
       <label>Contenu</label><textarea [(ngModel)]="object.text" (ngModelChange)="changed.emit()"></textarea>
       <label>Taille de la police</label
@@ -244,6 +309,7 @@
   >
     <div class="anim-row">
       <select
+        *ngIf="action.kind !== 'point'"
         [ngModel]="action.kind"
         [disabled]="!!action.locked"
         (ngModelChange)="configureAction(action, $event)"
@@ -257,6 +323,7 @@
         <option value="shake">Tremblement</option>
         <option value="typewriter">Machine à écrire</option>
       </select>
+      <span *ngIf="action.kind === 'point'" class="point-animation-name">{{ actionLabel(action) }}</span>
       <button
         class="icon-btn"
         title="Dupliquer l’animation"
@@ -357,7 +424,7 @@
           (ngModelChange)="changed.emit()"
       /></label>
     </div>
-    <div class="anim-row" *ngIf="action.kind !== 'move'">
+    <div class="anim-row" *ngIf="action.kind !== 'move' && action.kind !== 'point'">
       <span class="muted">Interpolation</span>
       <select [disabled]="!!action.locked" [(ngModel)]="action.ease" (ngModelChange)="changed.emit()">
         <option value="linear">Linéaire</option>

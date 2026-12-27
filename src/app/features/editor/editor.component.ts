@@ -6,6 +6,7 @@ import type {
   AnimationKeyframe,
   AnimationKind,
   KeyframedAnimationAction,
+  PointAnimationAction,
   PositionAnimationAction,
   Project,
   SceneObject,
@@ -38,7 +39,15 @@ import { InspectorPanelComponent } from '../inspector/inspector-panel.component'
 import { TimelinePanelComponent } from '../timeline/timeline-panel.component';
 
 type CanvasInteraction =
+  | {
+      type: 'pan';
+      pointerX: number;
+      pointerY: number;
+      viewX: number;
+      viewY: number;
+    }
   | { type: 'pivot'; id: string }
+  | { type: 'point'; id: string; pointId: string; actionId?: string; keyframeId?: string }
   | {
       type: 'move';
       id: string;
@@ -80,6 +89,7 @@ type CanvasInteraction =
 })
 export class EditorComponent implements AfterViewInit, OnDestroy {
   @ViewChild('canvas', { static: true }) canvasRef!: ElementRef<HTMLCanvasElement>;
+  @ViewChild('stageHolder', { static: true }) stageHolderRef!: ElementRef<HTMLDivElement>;
   @ViewChild('shapeMenuButton', { static: true }) shapeMenuButtonRef!: ElementRef<HTMLButtonElement>;
   @ViewChild('imageInput', { static: true }) imageInputRef!: ElementRef<HTMLInputElement>;
   @ViewChild('timelineResizer', { static: true }) timelineResizerRef!: ElementRef<HTMLDivElement>;
@@ -90,12 +100,15 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   selectedKeyframeId: string | null = null;
   animationMessage: string | null = null;
   pivotEditing = false;
+  pointEditing = false;
+  selectedGeometryPointId: string | null = null;
   pivotConfirmationOpen = false;
   time = 0;
   playing = false;
   loop = true;
   dirty = false;
   zoom = 0.56;
+  zoomInput = '56';
   timelineHeight = 250;
   shapeMenuOpen = false;
   shapeMenuLeft = 8;
@@ -112,7 +125,6 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   ];
   readonly minimumTimelineHeight = 150;
   private readonly minimumPreviewHeight = 240;
-  Math = Math;
   private raf = 0;
   private last = 0;
   private interaction: CanvasInteraction | null = null;
@@ -134,6 +146,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private pivotEditDirtyBefore = false;
   private pivotEditWasPlaying = false;
   private pivotEditInitial?: { x: number; y: number; offsetX: number; offsetY: number };
+  private readonly minimumCanvasZoom = 0.1;
+  private readonly maximumCanvasZoom = 16;
+  private viewportSize = { width: 0, height: 0 };
+  private spacePressed = false;
+  private pointerOverWorkArea = false;
 
   constructor() {
     this.historySnapshot = this.serializeProject();
@@ -143,6 +160,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
   get selectedActions() {
     return this.project.actions.filter((a) => a.target === this.selectedId);
+  }
+  get selectedGeometryPoint() {
+    return this.evaluatedSelected?.geometryPoints?.find((point) => point.id === this.selectedGeometryPointId);
   }
   get evaluatedSelected(): SceneObject | undefined {
     return evaluateScene(this.project, this.time).find((object) => object.id === this.selectedId);
@@ -206,7 +226,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.fit();
     const preview = this.canvasRef.nativeElement.parentElement?.parentElement;
     if (preview) {
-      this.previewResizeObserver = new ResizeObserver(() => this.zone.run(() => this.fit()));
+      this.previewResizeObserver = new ResizeObserver(() =>
+        this.zone.run(() => this.resizeViewportKeepingView()),
+      );
       this.previewResizeObserver.observe(preview);
     }
     this.bindCanvas();
@@ -226,6 +248,16 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       'resize',
       () => {
         if (this.shapeMenuOpen) this.updateShapeMenuPosition();
+      },
+      { signal: this.listenerController.signal },
+    );
+    window.addEventListener(
+      'blur',
+      () => {
+        this.spacePressed = false;
+        if (this.interaction?.type !== 'pan') {
+          this.canvasRef.nativeElement.style.cursor = this.drawingTool ? 'crosshair' : '';
+        }
       },
       { signal: this.listenerController.signal },
     );
@@ -267,6 +299,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           return;
         }
         if (this.pivotEditing) return;
+        if (event.key === 'Escape' && this.pointEditing) {
+          event.preventDefault();
+          this.finishPointEditing();
+          return;
+        }
         if (event.key === 'Escape') {
           if (this.shapeMenuOpen) {
             this.shapeMenuOpen = false;
@@ -286,6 +323,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         const editingText =
           target instanceof HTMLElement &&
           (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+        if (event.code === 'Space' && this.pointerOverWorkArea && !editingText) {
+          this.spacePressed = true;
+          event.preventDefault();
+          if (this.interaction?.type !== 'pan') this.canvasRef.nativeElement.style.cursor = 'grab';
+        }
         if (editingText) return;
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
           event.preventDefault();
@@ -304,6 +346,17 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           } else if (this.selectedId) {
             this.remove(this.selectedId);
           }
+        }
+      },
+      { signal: this.listenerController.signal },
+    );
+    document.addEventListener(
+      'keyup',
+      (event) => {
+        if (event.code !== 'Space') return;
+        this.spacePressed = false;
+        if (this.interaction?.type !== 'pan') {
+          this.canvasRef.nativeElement.style.cursor = this.drawingTool ? 'crosshair' : '';
         }
       },
       { signal: this.listenerController.signal },
@@ -383,10 +436,87 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     if (!host) return;
     if (host.clientWidth === 0 || host.clientHeight === 0) return;
     this.timelineHeight = this.clampTimelineHeight(this.timelineHeight);
-    this.zoom = this.renderer.resize(this.project, host.clientWidth, host.clientHeight);
+    const fitZoom = Math.min(host.clientWidth / this.project.width, host.clientHeight / this.project.height);
+    this.zoom = this.clampCanvasZoom(fitZoom);
+    this.renderer.resize(this.project, host.clientWidth, host.clientHeight);
+    this.renderer.setView(
+      this.zoom,
+      (host.clientWidth - this.project.width * this.zoom) / 2,
+      (host.clientHeight - this.project.height * this.zoom) / 2,
+    );
+    this.viewportSize = { width: host.clientWidth, height: host.clientHeight };
+    this.zoomInput = this.formatZoomPercent(this.zoom);
     this.fittedProjectSize = { width: this.project.width, height: this.project.height };
     this.render();
     this.changeDetector.detectChanges();
+  }
+
+  private resizeViewportKeepingView(): void {
+    const host = this.canvasRef.nativeElement.parentElement;
+    if (!host || host.clientWidth === 0 || host.clientHeight === 0) return;
+    if (host.clientWidth === this.viewportSize.width && host.clientHeight === this.viewportSize.height)
+      return;
+    const center = this.screenToComposition(this.viewportSize.width / 2, this.viewportSize.height / 2);
+    this.renderer.resize(this.project, host.clientWidth, host.clientHeight);
+    this.renderer.setView(
+      this.zoom,
+      host.clientWidth / 2 - center.x * this.zoom,
+      host.clientHeight / 2 - center.y * this.zoom,
+    );
+    this.viewportSize = { width: host.clientWidth, height: host.clientHeight };
+    this.render();
+  }
+
+  private clampCanvasZoom(zoom: number): number {
+    return Math.max(this.minimumCanvasZoom, Math.min(this.maximumCanvasZoom, zoom));
+  }
+
+  private formatZoomPercent(zoom: number): string {
+    return String(Math.round(zoom * 10000) / 100);
+  }
+
+  private zoomAround(screenX: number, screenY: number, zoom: number): void {
+    const nextZoom = this.clampCanvasZoom(zoom);
+    const scenePoint = this.screenToComposition(screenX, screenY);
+    this.zoom = nextZoom;
+    this.renderer.setView(nextZoom, screenX - scenePoint.x * nextZoom, screenY - scenePoint.y * nextZoom);
+    this.zoomInput = this.formatZoomPercent(nextZoom);
+    this.render();
+    this.changeDetector.detectChanges();
+  }
+
+  private viewportCenter(): { x: number; y: number } {
+    return { x: this.viewportSize.width / 2, y: this.viewportSize.height / 2 };
+  }
+
+  stepCanvasZoom(direction: -1 | 1): void {
+    const center = this.viewportCenter();
+    this.zoomAround(center.x, center.y, this.zoom * Math.pow(1.2, direction));
+  }
+
+  resetCanvasZoom(): void {
+    const center = this.viewportCenter();
+    this.zoomAround(center.x, center.y, 1);
+  }
+
+  updateZoomInput(event: Event): void {
+    const input = event.target as HTMLInputElement;
+    this.zoomInput = input.value;
+    const percent = Number(input.value);
+    if (!Number.isFinite(percent) || percent < 10 || percent > 1600) return;
+    const center = this.viewportCenter();
+    this.zoomAround(center.x, center.y, percent / 100);
+  }
+
+  commitZoomInput(): void {
+    const percent = Number(this.zoomInput);
+    if (!Number.isFinite(percent)) {
+      this.zoomInput = this.formatZoomPercent(this.zoom);
+      this.changeDetector.detectChanges();
+      return;
+    }
+    const center = this.viewportCenter();
+    this.zoomAround(center.x, center.y, percent / 100);
   }
   render() {
     this.renderer.setSelection(this.selectedId);
@@ -411,12 +541,78 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
   private bindCanvas() {
     const el = this.canvasRef.nativeElement;
+    const workArea = this.stageHolderRef.nativeElement;
+    workArea.addEventListener(
+      'pointerenter',
+      () => {
+        this.pointerOverWorkArea = true;
+        if (this.interaction?.type !== 'pan') {
+          this.canvasRef.nativeElement.style.cursor = this.spacePressed
+            ? 'grab'
+            : this.drawingTool
+              ? 'crosshair'
+              : '';
+        }
+      },
+      { signal: this.listenerController.signal },
+    );
+    workArea.addEventListener(
+      'pointerleave',
+      () => {
+        this.pointerOverWorkArea = false;
+        if (this.interaction?.type !== 'pan') {
+          this.canvasRef.nativeElement.style.cursor = this.drawingTool ? 'crosshair' : '';
+        }
+      },
+      { signal: this.listenerController.signal },
+    );
+    workArea.addEventListener(
+      'wheel',
+      (event) => {
+        event.preventDefault();
+        const rect = el.getBoundingClientRect();
+        const delta =
+          event.deltaMode === WheelEvent.DOM_DELTA_LINE
+            ? event.deltaY * 16
+            : event.deltaMode === WheelEvent.DOM_DELTA_PAGE
+              ? event.deltaY * workArea.clientHeight
+              : event.deltaY;
+        const factor = Math.exp((-delta * Math.log(1.2)) / 100);
+        this.zone.run(() =>
+          this.zoomAround(event.clientX - rect.left, event.clientY - rect.top, this.zoom * factor),
+        );
+      },
+      { passive: false, signal: this.listenerController.signal },
+    );
+    el.addEventListener(
+      'contextmenu',
+      (event) => {
+        if (!this.shapeDrawing.tool) return;
+        event.preventDefault();
+        this.zone.run(() => this.selectMode());
+      },
+      { signal: this.listenerController.signal },
+    );
     el.addEventListener(
       'pointerdown',
       (e) => {
         const r = el.getBoundingClientRect();
         const x = e.clientX - r.left;
         const y = e.clientY - r.top;
+        if (e.button === 1 || (e.button === 0 && this.spacePressed)) {
+          e.preventDefault();
+          this.interaction = {
+            type: 'pan',
+            pointerX: x,
+            pointerY: y,
+            viewX: this.renderer.viewOffset.x,
+            viewY: this.renderer.viewOffset.y,
+          };
+          el.style.cursor = 'grabbing';
+          el.setPointerCapture(e.pointerId);
+          return;
+        }
+        if (e.button === 2 && this.shapeDrawing.tool) return;
         if (this.shapeDrawing.tool) {
           e.preventDefault();
           this.zone.run(() => {
@@ -427,6 +623,36 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           return;
         }
         const selected = this.selected;
+        if (this.pointEditing) {
+          const pointId = selected
+            ? this.renderer.geometryPointHandleAt(
+                this.project,
+                this.time,
+                selected.id,
+                x,
+                y,
+                this.selectedGeometryPointId,
+              )
+            : undefined;
+          if (!selected || !pointId) return;
+          const action = this.pointAnimationFor(selected.id, pointId);
+          if (selected.locked || action?.locked) return;
+          this.zone.run(() => {
+            this.selectedGeometryPointId = pointId;
+            this.selectedActionId = action?.id ?? null;
+            this.selectedKeyframeId = action ? (this.keyframeAtTime(action, this.time)?.id ?? null) : null;
+            this.interaction = {
+              type: 'point',
+              id: selected.id,
+              pointId,
+              ...(action ? { actionId: action.id, keyframeId: this.selectedKeyframeId ?? undefined } : {}),
+            };
+            this.beginHistoryTransaction();
+            this.changeDetector.detectChanges();
+          });
+          el.setPointerCapture(e.pointerId);
+          return;
+        }
         const selectedPositionAction = selected ? this.positionAction(selected.id) : undefined;
         const selectedRotationAction = selected
           ? this.keyframedActionForProperty(selected.id, 'rotate')
@@ -556,6 +782,16 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         const r = el.getBoundingClientRect();
         const x = e.clientX - r.left;
         const y = e.clientY - r.top;
+        if (this.interaction?.type === 'pan') {
+          const interaction = this.interaction;
+          this.renderer.setView(
+            this.zoom,
+            interaction.viewX + x - interaction.pointerX,
+            interaction.viewY + y - interaction.pointerY,
+          );
+          this.render();
+          return;
+        }
         if (this.shapeDrawing.tool && !this.interaction) {
           this.zone.run(() => {
             this.shapeDrawing.move(this.screenToComposition(x, y), e.shiftKey);
@@ -572,7 +808,38 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           return;
         }
         this.zone.run(() => {
-          if (interaction.type === 'move') {
+          if (interaction.type === 'point') {
+            const current = evaluateScene(this.project, this.time).find((item) => item.id === interaction.id);
+            const point = current?.geometryPoints?.find((item) => item.id === interaction.pointId);
+            if (!point) return;
+            const local = worldPointToLocal(current!, this.screenToComposition(x, y));
+            const action = interaction.actionId
+              ? this.project.actions.find(
+                  (item): item is PointAnimationAction =>
+                    item.id === interaction.actionId && item.kind === 'point',
+                )
+              : undefined;
+            if (action) {
+              const start = Math.min(action.start, this.time);
+              const end = Math.max(action.start + action.duration, this.time);
+              if (this.reportAnimationConflict({ ...action, start, duration: end - start })) return;
+              const keyframe = this.writePositionKeyframe(
+                action,
+                this.time,
+                local.x,
+                local.y,
+                interaction.keyframeId,
+              );
+              interaction.keyframeId = keyframe.id;
+              this.selectedKeyframeId = keyframe.id;
+            } else {
+              const base = o.geometryPoints?.find((item) => item.id === interaction.pointId);
+              if (base) {
+                base.x = local.x;
+                base.y = local.y;
+              }
+            }
+          } else if (interaction.type === 'move') {
             const world = this.screenToComposition(x, y);
             const nextX = world.x - interaction.offsetX;
             const nextY = world.y - interaction.offsetY;
@@ -631,7 +898,16 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           } else {
             const preview = evaluateScene(this.project, this.time).find((item) => item.id === o.id);
             if (!preview) return;
+            const previousWidth = o.width;
+            const previousHeight = o.height;
             this.resizeObject(preview, interaction, x, y, e.shiftKey);
+            if (!interaction.scaleActionId && o.geometryPoints) {
+              this.scaleLocalGeometry(
+                o,
+                previousWidth > 1e-8 ? preview.width / previousWidth : 1,
+                previousHeight > 1e-8 ? preview.height / previousHeight : 1,
+              );
+            }
             o.width = preview.width;
             o.height = preview.height;
             const scaleAction = interaction.scaleActionId
@@ -688,10 +964,20 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       if (!this.interaction) return;
       const wasPivotEdit = this.interaction.type === 'pivot';
       this.interaction = null;
+      el.style.cursor = this.drawingTool
+        ? this.spacePressed
+          ? 'grab'
+          : 'crosshair'
+        : this.pointEditing
+          ? 'crosshair'
+          : this.spacePressed
+            ? 'grab'
+            : '';
       if (!wasPivotEdit) this.endHistoryTransaction();
     };
     el.addEventListener('pointerup', stopInteraction, { signal: this.listenerController.signal });
     el.addEventListener('lostpointercapture', stopInteraction, { signal: this.listenerController.signal });
+    el.addEventListener('pointercancel', stopInteraction, { signal: this.listenerController.signal });
   }
 
   private screenToComposition(x: number, y: number): { x: number; y: number } {
@@ -743,6 +1029,19 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     } else {
       object.width = width / Math.max(0.001, Math.abs(base.scaleX));
       object.height = height / Math.max(0.001, Math.abs(base.scaleY));
+    }
+  }
+
+  private scaleLocalGeometry(object: SceneObject, scaleX: number, scaleY: number): void {
+    for (const point of object.geometryPoints ?? []) {
+      point.x *= scaleX;
+      point.y *= scaleY;
+    }
+    for (const action of this.project.actions) {
+      if (action.kind !== 'point' || action.target !== object.id) continue;
+      for (const keyframe of action.keyframes) {
+        keyframe.value = [keyframe.value[0] * scaleX, keyframe.value[1] * scaleY];
+      }
     }
   }
 
@@ -813,6 +1112,10 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
   select(id: string) {
     if (this.pivotEditing) return;
+    if (id !== this.selectedId) {
+      this.setPointEditing(false);
+      this.selectedGeometryPointId = null;
+    }
     this.selectedId = id || null;
     this.selectedActionId = null;
     this.selectedKeyframeId = null;
@@ -824,6 +1127,15 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const action = this.project.actions.find((item) => item.id === actionId);
     if (!action) return;
     this.selectedId = action.target;
+    if (action.kind === 'point') {
+      this.shapeDrawing.deactivate();
+      this.updateDrawingPreview();
+      this.selectedGeometryPointId = action.pointId;
+      this.setPointEditing(true);
+    } else {
+      this.setPointEditing(false);
+      this.selectedGeometryPointId = null;
+    }
     this.selectedActionId = action.id;
     this.selectedKeyframeId = null;
     this.render();
@@ -838,6 +1150,10 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   togglePivotEditing(): void {
+    if (this.pointEditing) {
+      this.setPointEditing(false);
+      this.selectedGeometryPointId = null;
+    }
     if (this.pivotEditing) {
       this.finishPivotEditing();
       return;
@@ -852,6 +1168,114 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       return;
     }
     this.startPivotEditing();
+  }
+
+  togglePointEditing(): void {
+    const object = this.selected;
+    if (!object || (object.kind !== 'line' && object.kind !== 'arrow') || this.pivotEditing) return;
+    this.setPointEditing(!this.pointEditing);
+    this.canvasRef.nativeElement.style.cursor = this.pointEditing ? 'crosshair' : '';
+    if (this.pointEditing) {
+      this.shapeDrawing.deactivate();
+      this.updateDrawingPreview();
+    }
+    this.selectedGeometryPointId = this.pointEditing ? (object.geometryPoints?.[0]?.id ?? null) : null;
+    this.render();
+    this.changeDetector.detectChanges();
+  }
+
+  finishPointEditing(): void {
+    this.setPointEditing(false);
+    this.canvasRef.nativeElement.style.cursor = '';
+    this.selectedGeometryPointId = null;
+    this.render();
+    this.changeDetector.detectChanges();
+  }
+
+  selectGeometryPoint(pointId: string): void {
+    if (!this.pointEditing || !this.selected?.geometryPoints?.some((point) => point.id === pointId)) return;
+    this.selectedGeometryPointId = pointId;
+    const action = this.pointAnimationFor(this.selected.id, pointId);
+    this.selectedActionId = action?.id ?? null;
+    this.selectedKeyframeId = action ? (this.keyframeAtTime(action, this.time)?.id ?? null) : null;
+    this.render();
+    this.changeDetector.detectChanges();
+  }
+
+  addPointAnimation(): void {
+    const object = this.evaluatedSelected;
+    const point = object?.geometryPoints?.find((item) => item.id === this.selectedGeometryPointId);
+    if (!object || !point || this.selected?.locked) return;
+    const duration = Math.min(1, this.project.duration);
+    const start = Math.max(0, Math.min(this.time, this.project.duration - duration));
+    const action: PointAnimationAction = {
+      id: crypto.randomUUID(),
+      target: object.id,
+      pointId: point.id,
+      kind: 'point',
+      start,
+      duration,
+      locked: false,
+      keyframes: createAnimationKeyframePair(start, start + duration, [point.x, point.y], [point.x, point.y]),
+    };
+    if (this.reportAnimationConflict(action)) return;
+    this.project.actions.push(action);
+    this.selectedActionId = action.id;
+    this.selectedKeyframeId = action.keyframes[0]?.id ?? null;
+    this.changed();
+  }
+
+  updateSelectedPoint(value: { x?: number; y?: number }): void {
+    const object = this.selected;
+    const point = this.evaluatedSelected?.geometryPoints?.find(
+      (item) => item.id === this.selectedGeometryPointId,
+    );
+    if (!object || object.locked || !point) return;
+    const action = this.pointAnimationFor(object.id, point.id);
+    if (action?.locked) return;
+    const x = value.x ?? point.x;
+    const y = value.y ?? point.y;
+    if (action) {
+      const start = Math.min(action.start, this.time);
+      const end = Math.max(action.start + action.duration, this.time);
+      if (this.reportAnimationConflict({ ...action, start, duration: end - start })) return;
+      const keyframe = this.writePositionKeyframe(
+        action,
+        this.time,
+        x,
+        y,
+        this.selectedKeyframeId ?? undefined,
+      );
+      this.selectedActionId = action.id;
+      this.selectedKeyframeId = keyframe.id;
+    } else {
+      const base = object.geometryPoints?.find((item) => item.id === point.id);
+      if (base) {
+        base.x = x;
+        base.y = y;
+      }
+    }
+    this.changed();
+  }
+
+  private setPointEditing(editing: boolean): void {
+    this.pointEditing = editing;
+    this.renderer.setPointEditing(editing);
+    if (this.canvasRef?.nativeElement) {
+      this.canvasRef.nativeElement.style.cursor = editing || this.shapeDrawing.tool ? 'crosshair' : '';
+    }
+  }
+
+  private pointAnimationFor(objectId: string, pointId: string): PointAnimationAction | undefined {
+    const actions = this.project.actions.filter(
+      (action): action is PointAnimationAction =>
+        action.kind === 'point' && action.target === objectId && action.pointId === pointId,
+    );
+    const selected = actions.find((action) => action.id === this.selectedActionId);
+    if (selected) return selected;
+    return (
+      actions.filter((action) => action.start <= this.time).sort((a, b) => b.start - a.start)[0] ?? actions[0]
+    );
   }
 
   cancelPivotConfirmation(): void {
@@ -1024,6 +1448,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
   activateDrawingTool(tool: DrawingTool): void {
     if (this.pivotEditing) return;
+    this.setPointEditing(false);
+    this.selectedGeometryPointId = null;
     this.shapeDrawing.activate(tool);
     this.shapeMenuOpen = false;
     this.canvasRef.nativeElement.style.cursor = 'crosshair';
@@ -1031,6 +1457,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.changeDetector.detectChanges();
   }
   selectMode(): void {
+    this.setPointEditing(false);
+    this.selectedGeometryPointId = null;
     this.shapeDrawing.deactivate();
     this.shapeMenuOpen = false;
     this.canvasRef.nativeElement.style.cursor = '';
@@ -1039,7 +1467,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
   private updateDrawingPreview(): void {
     this.renderer.setDrawingPreview(this.shapeDrawing.preview);
-    this.canvasRef.nativeElement.style.cursor = this.shapeDrawing.tool ? 'crosshair' : '';
+    this.canvasRef.nativeElement.style.cursor =
+      this.shapeDrawing.tool || this.pointEditing ? 'crosshair' : '';
     this.render();
   }
   private createDrawnShape(geometry: DrawnShapeGeometry): void {
@@ -1296,6 +1725,15 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const keyframe = action.keyframes.find((item) => item.id === keyframeId);
     if (!keyframe) return;
     this.selectedId = action.target;
+    if (action.kind === 'point') {
+      this.shapeDrawing.deactivate();
+      this.updateDrawingPreview();
+      this.selectedGeometryPointId = action.pointId;
+      if (!this.pointEditing) this.setPointEditing(true);
+    } else {
+      this.setPointEditing(false);
+      this.selectedGeometryPointId = null;
+    }
     this.selectedActionId = action.id;
     this.selectedKeyframeId = keyframe.id;
     this.time = keyframe.time;
@@ -1384,7 +1822,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
             : start,
       }));
       action.keyframes.sort((first, second) => first.time - second.time);
-      this.updateTweenActionRange(action);
+      if (action.kind === 'point') this.updatePositionActionRange(action);
+      else this.updateTweenActionRange(action);
     } else {
       action.start = start;
       action.duration = duration;
@@ -1406,6 +1845,16 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       const candidate = { ...action, start, duration: end - start };
       if (this.reportAnimationConflict(candidate)) return;
       const keyframe = this.writePositionKeyframe(action, this.time, state.x, state.y);
+      this.selectedId = action.target;
+      this.selectedActionId = action.id;
+      this.selectedKeyframeId = keyframe.id;
+    } else if (action.kind === 'point') {
+      const point = state.geometryPoints?.find((item) => item.id === action.pointId);
+      if (!point) return;
+      const start = Math.min(action.start, this.time);
+      const end = Math.max(action.start + action.duration, this.time);
+      if (this.reportAnimationConflict({ ...action, start, duration: end - start })) return;
+      const keyframe = this.writePositionKeyframe(action, this.time, point.x, point.y);
       this.selectedId = action.target;
       this.selectedActionId = action.id;
       this.selectedKeyframeId = keyframe.id;
@@ -1446,7 +1895,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     if (this.reportAnimationConflict(candidate)) return;
     keyframe.time = time;
     action.keyframes.sort((first, second) => first.time - second.time);
-    if (action.kind === 'move') this.updatePositionActionRange(action);
+    if (action.kind === 'move' || action.kind === 'point')
+      this.updatePositionActionRange(action as PositionAnimationAction);
     else this.updateTweenActionRange(action);
     this.selectedId = action.target;
     this.selectedActionId = action.id;
@@ -1506,6 +1956,13 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         if (action.kind === 'move') {
           object.x = current.x;
           object.y = current.y;
+        } else if (action.kind === 'point') {
+          const currentPoint = current.geometryPoints?.find((point) => point.id === action.pointId);
+          const basePoint = object.geometryPoints?.find((point) => point.id === action.pointId);
+          if (currentPoint && basePoint) {
+            basePoint.x = currentPoint.x;
+            basePoint.y = currentPoint.y;
+          }
         } else if (action.kind === 'rotate') object.rotation = current.rotation;
         else if (action.kind === 'scale') {
           object.scaleX = current.scaleX;
@@ -1515,7 +1972,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       this.project.actions = this.project.actions.filter((item) => item.id !== action.id);
     } else {
       action.keyframes = action.keyframes.filter((item) => item.id !== keyframe.id);
-      if (action.kind === 'move') this.updatePositionActionRange(action);
+      if (action.kind === 'move' || action.kind === 'point') this.updatePositionActionRange(action);
       else this.updateTweenActionRange(action);
     }
     this.selectedKeyframeId = null;
@@ -1546,9 +2003,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   private keyframeAtTime(
-    action: PositionAnimationAction,
+    action: PositionAnimationAction | PointAnimationAction,
     time: number,
-  ): PositionAnimationAction['keyframes'][number] | undefined {
+  ): PositionAnimationAction['keyframes'][number] | PointAnimationAction['keyframes'][number] | undefined {
     return action.keyframes.find((keyframe) => Math.abs(keyframe.time - time) < 1e-8);
   }
 
@@ -1560,12 +2017,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   private writePositionKeyframe(
-    action: PositionAnimationAction,
+    action: PositionAnimationAction | PointAnimationAction,
     time: number,
     x: number,
     y: number,
     preferredId?: string,
-  ): PositionAnimationAction['keyframes'][number] {
+  ): PositionAnimationAction['keyframes'][number] | PointAnimationAction['keyframes'][number] {
     const keyframe =
       action.keyframes.find((item) => item.id === preferredId) ?? this.keyframeAtTime(action, time);
     if (keyframe) {
@@ -1579,7 +2036,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     return created;
   }
 
-  private updatePositionActionRange(action: PositionAnimationAction): void {
+  private updatePositionActionRange(action: PositionAnimationAction | PointAnimationAction): void {
     const first = action.keyframes[0];
     const last = action.keyframes.at(-1);
     if (!first || !last) return;
@@ -1640,6 +2097,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private isKeyframedAction(action: AnimationAction): action is KeyframedAnimationAction {
     return (
       action.kind === 'move' ||
+      action.kind === 'point' ||
       ((action.kind === 'rotate' || action.kind === 'scale' || action.kind === 'fade') &&
         Array.isArray(action.keyframes))
     );
@@ -1707,7 +2165,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     return true;
   }
 
-  private animationKindName(kind: AnimationKind): string {
+  private animationKindName(kind: AnimationAction['kind']): string {
     return {
       move: 'Le déplacement',
       rotate: 'La rotation',
@@ -1717,6 +2175,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       pulse: 'La pulsation',
       shake: 'Le tremblement',
       typewriter: 'L’écriture',
+      point: 'La position du point',
     }[kind];
   }
 
@@ -1726,6 +2185,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       id: action.id,
       target: action.target,
       kind: action.kind,
+      ...(action.kind === 'point' ? { pointId: action.pointId } : {}),
       start: 0,
       duration: this.project.duration,
     }).sort((first, second) => first.start - second.start);
@@ -1808,6 +2268,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
 
   newProject() {
     if (this.dirty && !confirm('Les modifications ne sont pas enregistrées. Continuer ?')) return;
+    this.setPointEditing(false);
+    this.selectedGeometryPointId = null;
     this.project = { ...createDemoProject(), name: 'Nouveau projet', objects: [], actions: [] };
     this.selectedId = null;
     this.selectedActionId = null;
@@ -1819,6 +2281,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.fit();
   }
   loadDemo() {
+    this.setPointEditing(false);
+    this.selectedGeometryPointId = null;
     this.project = createDemoProject();
     this.selectedId = this.project.objects[0]?.id ?? null;
     this.selectedKeyframeId = null;
@@ -1832,6 +2296,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     try {
       const project = await this.projectFiles.openProject();
       if (!project) return;
+      this.setPointEditing(false);
+      this.selectedGeometryPointId = null;
       await this.renderer.prepareImages(project);
       this.project = project;
       this.time = Math.min(this.time, project.duration);

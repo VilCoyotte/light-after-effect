@@ -10,6 +10,12 @@ export interface AnimationKeyframe<TValue = number[]> {
   value: TValue;
 }
 
+export interface GeometryPoint {
+  id: string;
+  x: number;
+  y: number;
+}
+
 export interface SceneObject {
   id: string;
   name: string;
@@ -30,7 +36,7 @@ export interface SceneObject {
   /** Missing values in older projects are treated as a centered, locked pivot. */
   pivotLocked?: boolean;
   /** Local path vertices for triangles, lines and arrows. */
-  geometryPoints?: [number, number][];
+  geometryPoints?: GeometryPoint[];
   fillEnabled?: boolean;
   fillColor?: string;
   strokeEnabled?: boolean;
@@ -60,6 +66,13 @@ export interface PositionAnimationAction extends AnimationActionBase {
   locked: boolean;
 }
 
+export interface PointAnimationAction extends AnimationActionBase {
+  kind: 'point';
+  pointId: string;
+  keyframes: AnimationKeyframe<[number, number]>[];
+  locked: boolean;
+}
+
 export interface TweenAnimationAction extends AnimationActionBase {
   kind: Exclude<AnimationKind, 'move'>;
   from: number[];
@@ -71,15 +84,16 @@ export interface TweenAnimationAction extends AnimationActionBase {
 
 export type KeyframedAnimationAction =
   | PositionAnimationAction
+  | PointAnimationAction
   | (TweenAnimationAction & {
       kind: 'rotate' | 'scale' | 'fade';
       keyframes: AnimationKeyframe<number[]>[];
     });
 
-export type AnimationAction = PositionAnimationAction | TweenAnimationAction;
+export type AnimationAction = PositionAnimationAction | PointAnimationAction | TweenAnimationAction;
 
 export interface Project {
-  version: 2;
+  version: 3;
   name: string;
   width: number;
   height: number;

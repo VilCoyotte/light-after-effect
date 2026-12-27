@@ -165,7 +165,7 @@ try {
     );
   const appState = () =>
     page.evaluate(
-      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { duration: app.project.duration, actions: app.project.actions, time: app.time, message: app.animationMessage, objects: app.project.objects, dirty: app.dirty, evaluated: app.evaluatedSelected, selectedId: app.selectedId, selectedActionId: app.selectedActionId, selectedKeyframeId: app.selectedKeyframeId, pivotEditing: app.pivotEditing, playing: app.playing, undoDepth: app.undoHistory.length, drawingTool: app.drawingTool, desktop: !!window.lae }; })()`,
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { duration: app.project.duration, actions: app.project.actions, time: app.time, message: app.animationMessage, objects: app.project.objects, dirty: app.dirty, evaluated: app.evaluatedSelected, selectedId: app.selectedId, selectedActionId: app.selectedActionId, selectedKeyframeId: app.selectedKeyframeId, pivotEditing: app.pivotEditing, pointEditing: app.pointEditing, selectedGeometryPointId: app.selectedGeometryPointId, playing: app.playing, undoDepth: app.undoHistory.length, drawingTool: app.drawingTool, desktop: !!window.lae }; })()`,
     );
   const clickAt = async (selector) => {
     const point = await page.evaluate(
@@ -206,6 +206,50 @@ try {
       buttons: 0,
       clickCount: 1,
       modifiers: shift ? 8 : 0,
+    });
+  };
+  const dragCanvasPoint = async (from, to) => {
+    await page.command('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x: from.x,
+      y: from.y,
+      button: 'left',
+      buttons: 1,
+      clickCount: 1,
+    });
+    for (let step = 1; step <= 8; step += 1) {
+      await page.command('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: from.x + ((to.x - from.x) * step) / 8,
+        y: from.y + ((to.y - from.y) * step) / 8,
+        buttons: 1,
+      });
+    }
+    await page.command('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x: to.x,
+      y: to.y,
+      button: 'left',
+      buttons: 0,
+      clickCount: 1,
+    });
+  };
+  const rightClickAtPoint = async ({ x, y }) => {
+    await page.command('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x,
+      y,
+      button: 'right',
+      buttons: 2,
+      clickCount: 1,
+    });
+    await page.command('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x,
+      y,
+      button: 'right',
+      buttons: 0,
+      clickCount: 1,
     });
   };
   const pressDelete = async () => {
@@ -1433,6 +1477,17 @@ try {
     const geometry = await page.evaluate(
       `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.evaluatedSelected; const pivot = app.renderer.pivotScreenPoint(object); const rect = document.querySelector('canvas').getBoundingClientRect(); const localX = object.width * ${JSON.stringify(percentX)} / 100; const localY = object.height * ${JSON.stringify(percentY)} / 100; const px = object.width * (object.pivotX ?? 50) / 100; const py = object.height * (object.pivotY ?? 50) / 100; const dx = (localX - px) * object.scaleX; const dy = (localY - py) * object.scaleY; const radians = object.rotation * Math.PI / 180; const targetWorld = { x: object.x + (object.pivotOffsetX ?? 0) + dx * Math.cos(radians) - dy * Math.sin(radians), y: object.y + (object.pivotOffsetY ?? 0) + dx * Math.sin(radians) + dy * Math.cos(radians) }; const view = app.renderer.viewOffset; return { start: { x: rect.left + pivot.x, y: rect.top + pivot.y }, end: { x: rect.left + view.x + targetWorld.x * app.zoom, y: rect.top + view.y + targetWorld.y * app.zoom } }; })()`,
     );
+    const pivotHit = await page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const rect = document.querySelector('canvas').getBoundingClientRect(); return app.renderer.pivotHandleAt(app.project, app.time, app.selectedId, ${geometry.start.x} - rect.left, ${geometry.start.y} - rect.top); })()`,
+    );
+    assert.equal(pivotHit, true, `pivot handle should be hit at ${JSON.stringify(geometry.start)}`);
+    const pointerTarget = await page.evaluate(
+      `(() => { const target = document.elementFromPoint(${geometry.start.x}, ${geometry.start.y}); return { tag: target?.tagName, className: target?.className, canvas: target === document.querySelector('canvas'), controls: !!target?.closest('.canvas-zoom-controls') }; })()`,
+    );
+    assert.ok(
+      pointerTarget.canvas,
+      `pivot screen point should reach the Pixi canvas: ${JSON.stringify(pointerTarget)}`,
+    );
     await page.command('Input.dispatchMouseEvent', {
       type: 'mousePressed',
       x: geometry.start.x,
@@ -1464,7 +1519,7 @@ try {
   const draggedPivot = state.objects.find((object) => object.kind === 'image');
   assert.ok(
     Math.abs(draggedPivot.pivotX - 130) < 0.1,
-    `pointer pivot X should reach 130% (state=${JSON.stringify({ draggedPivot, selectedId: state.selectedId, pivotEditing: state.pivotEditing })})`,
+    `pointer pivot X should reach 130% (state=${JSON.stringify({ draggedPivot, selectedId: state.selectedId, pivotEditing: state.pivotEditing, interaction: await page.evaluate("(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { interaction: app.interaction, spacePressed: app.spacePressed, zoom: app.zoom, view: app.renderer.viewOffset }; })()") })})`,
   );
   assert.ok(
     Math.abs(draggedPivot.pivotY + 20) < 0.1,
@@ -1851,6 +1906,158 @@ try {
 
   await click('.topbar button[title="Mode sélection"]');
   assert.equal((await appState()).drawingTool, null, 'selection command exits drawing mode');
+  await clickAtPoint(await compositionPoint(820, 280));
+  assert.equal((await appState()).selectedId, drawnHorizontal.id, 'created horizontal line can be selected');
+  await clickAt('lae-inspector-panel button[aria-label="Modifier les points"]');
+  assert.equal((await appState()).pointEditing, true, 'point editing is an explicit inspector mode');
+  await clickAt('lae-inspector-panel button[aria-label="Sélectionner le point B"]');
+  const initialLineState = (await appState()).objects.find((object) => object.id === drawnHorizontal.id);
+  const pointBId = initialLineState.geometryPoints[1].id;
+  const initialTransform = {
+    x: initialLineState.x,
+    y: initialLineState.y,
+    rotation: initialLineState.rotation,
+    scaleX: initialLineState.scaleX,
+    scaleY: initialLineState.scaleY,
+    pivotX: initialLineState.pivotX,
+    pivotY: initialLineState.pivotY,
+  };
+  await clickAt('lae-inspector-panel button[aria-label="Ajouter une animation au point"]');
+  state = await appState();
+  let pointAction = state.actions.find((action) => action.kind === 'point' && action.pointId === pointBId);
+  assert.ok(pointAction, 'point animation is created for the selected point');
+  assert.deepEqual(
+    pointAction.keyframes[0].value,
+    pointAction.keyframes.at(-1).value,
+    'new point keys have identical initial values',
+  );
+  await clickAt(`.timeline-keyframe[data-keyframe-id="${pointAction.keyframes.at(-1).id}"]`);
+  await click(`.timeline-keyframe[data-keyframe-id="${pointAction.keyframes.at(-1).id}"]`);
+  state = await appState();
+  assert.equal(
+    state.selectedKeyframeId,
+    pointAction.keyframes.at(-1).id,
+    'timeline click selects the final point keyframe',
+  );
+  assert.equal(
+    state.time,
+    pointAction.keyframes.at(-1).time,
+    'timeline click moves the playhead to the final point keyframe',
+  );
+  const beforePointDrag = await frameHash();
+  await dragCanvasPoint(await compositionPoint(890, 280), await compositionPoint(890, 350));
+  state = await appState();
+  pointAction = state.actions.find((action) => action.id === pointAction.id);
+  assert.ok(
+    Math.hypot(pointAction.keyframes[0].value[0] - 140, pointAction.keyframes[0].value[1]) < 0.1,
+    'dragging the final key preserves the first point key',
+  );
+  assert.ok(
+    Math.hypot(pointAction.keyframes.at(-1).value[0] - 140, pointAction.keyframes.at(-1).value[1] - 70) < 0.1,
+    'drag records the selected endpoint in local coordinates',
+  );
+  assert.deepEqual(
+    [
+      state.objects.find((object) => object.id === drawnHorizontal.id).x,
+      state.objects.find((object) => object.id === drawnHorizontal.id).y,
+      state.objects.find((object) => object.id === drawnHorizontal.id).rotation,
+      state.objects.find((object) => object.id === drawnHorizontal.id).scaleX,
+      state.objects.find((object) => object.id === drawnHorizontal.id).scaleY,
+      state.objects.find((object) => object.id === drawnHorizontal.id).pivotX,
+      state.objects.find((object) => object.id === drawnHorizontal.id).pivotY,
+      state.objects.find((object) => object.id === drawnHorizontal.id).pivotOffsetX,
+      state.objects.find((object) => object.id === drawnHorizontal.id).pivotOffsetY,
+    ],
+    [
+      initialTransform.x,
+      initialTransform.y,
+      initialTransform.rotation,
+      initialTransform.scaleX,
+      initialTransform.scaleY,
+      initialTransform.pivotX,
+      initialTransform.pivotY,
+      initialTransform.pivotOffsetX,
+      initialTransform.pivotOffsetY,
+    ],
+    'editing a point preserves global object transforms',
+  );
+  await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); app.seek(${pointAction.start + pointAction.duration * 0.5}); })()`,
+  );
+  state = await appState();
+  const halfwayPoints = state.evaluated.geometryPoints;
+  assert.ok(Math.hypot(halfwayPoints[0].x, halfwayPoints[0].y) < 0.1, 'point A stays fixed at the midpoint');
+  assert.ok(
+    Math.hypot(halfwayPoints[1].x - 140, halfwayPoints[1].y - 35) < 0.1,
+    'point B interpolates at the midpoint',
+  );
+  const middlePointFrame = await frameHash();
+  assert.notEqual(middlePointFrame, beforePointDrag, 'evaluated point geometry reaches the Pixi render');
+  await clickAt(`.timeline-keyframe[data-keyframe-id="${pointAction.keyframes.at(-1).id}"]`);
+  await click(`.timeline-keyframe[data-keyframe-id="${pointAction.keyframes.at(-1).id}"]`);
+  state = await appState();
+  assert.equal(
+    state.selectedKeyframeId,
+    pointAction.keyframes.at(-1).id,
+    'second timeline click reselects final keyframe',
+  );
+  const finalPoint = await compositionPoint(890, 350);
+  await dragCanvasPoint(finalPoint, await compositionPoint(890, 365));
+  state = await appState();
+  pointAction = state.actions.find((action) => action.id === pointAction.id);
+  assert.ok(
+    Math.hypot(pointAction.keyframes[0].value[0] - 140, pointAction.keyframes[0].value[1]) < 0.1,
+    'successive point edits still preserve the first key',
+  );
+  assert.ok(
+    Math.hypot(pointAction.keyframes.at(-1).value[0] - 140, pointAction.keyframes.at(-1).value[1] - 85) < 0.1,
+    'a repeated gesture updates the same endpoint key',
+  );
+  await click('.topbar button[title="Annuler"]');
+  pointAction = (await appState()).actions.find((action) => action.id === pointAction.id);
+  assert.ok(
+    Math.hypot(pointAction.keyframes.at(-1).value[0] - 140, pointAction.keyframes.at(-1).value[1] - 70) < 0.1,
+    'one Undo reverses one point drag gesture',
+  );
+  await click('.topbar button[title="Rétablir"]');
+  pointAction = (await appState()).actions.find((action) => action.id === pointAction.id);
+  assert.ok(
+    Math.hypot(pointAction.keyframes.at(-1).value[0] - 140, pointAction.keyframes.at(-1).value[1] - 85) < 0.1,
+    'Redo restores the point drag',
+  );
+  await click(`.track-lock[data-action-id="${pointAction.id}"]`);
+  await dragCanvasPoint(await compositionPoint(890, 365), await compositionPoint(890, 385));
+  pointAction = (await appState()).actions.find((action) => action.id === pointAction.id);
+  assert.equal(pointAction.locked, true, 'point animation has an individual timeline lock');
+  assert.ok(
+    Math.hypot(pointAction.keyframes.at(-1).value[0] - 140, pointAction.keyframes.at(-1).value[1] - 85) < 0.1,
+    'locked point animation prevents geometry edits',
+  );
+  await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); app.seek(${pointAction.start}); })()`,
+  );
+  await click('.transport .play');
+  await delay(350);
+  state = await appState();
+  assert.ok(state.time > pointAction.start, 'point preview advances from the shared composition clock');
+  assert.ok(
+    state.evaluated.geometryPoints[1].y > 0 && state.evaluated.geometryPoints[1].y < 70,
+    'playback evaluates an intermediate point position',
+  );
+  await click('.transport .play');
+  const exportedPointFrame = await frameHash();
+  await clickAt('lae-inspector-panel button[aria-label="Terminer l’édition des points"]');
+  assert.equal(
+    (await appState()).pointEditing,
+    false,
+    'finishing point editing restores classic selection mode',
+  );
+  assert.equal(
+    await frameHash(),
+    exportedPointFrame,
+    'point handles and A/B labels stay out of exported frames',
+  );
+
   const lineMidpoint = await compositionPoint(820, 150);
   await clickAtPoint(lineMidpoint);
   assert.equal(
@@ -1903,6 +2110,25 @@ try {
 
   await click(shapeButton);
   await delay(50);
+  await clickAt('.shape-tool-menu button:nth-child(4)');
+  const countBeforeRightClick = (await appState()).objects.length;
+  const pendingLineStart = await compositionPoint(180, 400);
+  await clickAtPoint(pendingLineStart);
+  await page.evaluate(
+    `window.__shapeContextMenuPrevented = false; document.addEventListener('contextmenu', event => { window.__shapeContextMenuPrevented = event.defaultPrevented; }, { once: true });`,
+  );
+  await rightClickAtPoint(await compositionPoint(260, 440));
+  state = await appState();
+  assert.equal(state.drawingTool, null, 'right click exits drawing mode');
+  assert.equal(state.objects.length, countBeforeRightClick, 'right click discards unfinished geometry');
+  assert.equal(
+    await page.evaluate('window.__shapeContextMenuPrevented'),
+    true,
+    'right click suppresses the browser context menu',
+  );
+
+  await click(shapeButton);
+  await delay(50);
   await clickAt('.shape-tool-menu button:nth-child(1)');
   await clickAtPoint(await compositionPoint(1200, 100));
   await clickAtPoint(await compositionPoint(1330, 220));
@@ -1946,6 +2172,11 @@ try {
   }
   assert.ok(vectorProjectFile, 'vector project data is saved as JSON');
   const vectorProject = JSON.parse(await readFile(join(downloads, vectorProjectFile), 'utf8'));
+  assert.equal(vectorProject.version, 3, 'point geometry uses the current project schema');
+  assert.ok(
+    vectorProject.actions.some((action) => action.kind === 'point' && action.locked),
+    'locked point animation is persisted independently',
+  );
   assert.ok(
     vectorProject.objects.some((object) => object.kind === 'line' && object.width > 0 && object.height === 0),
   );
@@ -1978,9 +2209,341 @@ try {
     vectorProject.actions,
     'reopening retains vector animations and other project actions',
   );
+  assert.ok(
+    state.objects
+      .find((object) => object.id === drawnHorizontal.id)
+      .geometryPoints.every((point) => point.id),
+    'reopening restores stable geometry point identifiers',
+  );
+
+  const stageCanvas = 'lae-root canvas';
+  const zoomInput = 'input[aria-label="Zoom de la scène en pourcentage"]';
+  const getCanvasTransform = () =>
+    page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const canvas = document.querySelector(${JSON.stringify(stageCanvas)}).getBoundingClientRect(); const view = app.renderer.viewOffset; return { zoom: app.zoom, field: document.querySelector(${JSON.stringify(zoomInput)}).value, view, canvas: { left: canvas.left, top: canvas.top, width: canvas.width, height: canvas.height }, history: app.undoHistory.length, playing: app.playing, timelineZoom: document.querySelector('.zoom-value').textContent.trim() }; })()`,
+    );
+  const sceneToScreen = (x, y) =>
+    page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const canvas = document.querySelector(${JSON.stringify(stageCanvas)}).getBoundingClientRect(); const view = app.renderer.viewOffset; return { x: canvas.left + view.x + ${x} * app.zoom, y: canvas.top + view.y + ${y} * app.zoom }; })()`,
+    );
+  const safeObjectPoint = (objectId) =>
+    page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.evaluatedSelected; const canvas = document.querySelector('canvas').getBoundingClientRect(); const view = app.renderer.viewOffset; const ratios = [0.25, 0.35, 0.45, 0.55, 0.65, 0.75]; for (const rx of ratios) for (const ry of ratios) { const sceneX = object.x + object.width * rx; const sceneY = object.y + object.height * ry; const x = view.x + sceneX * app.zoom; const y = view.y + sceneY * app.zoom; if (!app.renderer.selectionHandleAt(app.project, app.time, ${JSON.stringify(objectId)}, x, y) && app.renderer.pickObject(app.project, app.time, x, y)?.id === ${JSON.stringify(objectId)}) return { x: canvas.left + x, y: canvas.top + y }; } throw new Error('No safe interior point found for the selected object.'); })()`,
+    );
+  const sceneAtScreen = (x, y) =>
+    page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const canvas = document.querySelector(${JSON.stringify(stageCanvas)}).getBoundingClientRect(); const view = app.renderer.viewOffset; return { x: ((${x} - canvas.left) - view.x) / app.zoom, y: ((${y} - canvas.top) - view.y) / app.zoom }; })()`,
+    );
+  const wheelAt = async (x, y, deltaY) => {
+    await page.command('Input.dispatchMouseEvent', {
+      type: 'mouseWheel',
+      x,
+      y,
+      deltaX: 0,
+      deltaY,
+    });
+    await delay(50);
+  };
+  const setCanvasZoomPercent = async (percent) =>
+    page.evaluate(
+      `(() => { const input = document.querySelector(${JSON.stringify(zoomInput)}); input.focus(); input.value = ${JSON.stringify(String(percent))}; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+    );
+  const projectNavigationSnapshot = () =>
+    page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { objects: JSON.stringify(app.project.objects), actions: JSON.stringify(app.project.actions), projectSize: [app.project.width, app.project.height], undoDepth: app.undoHistory.length }; })()`,
+    );
+
+  await clickAt('.canvas-zoom-controls button[title="Ajuster et centrer la composition"]');
+  const navigationProjectBefore = await projectNavigationSnapshot();
+  const initialView = await getCanvasTransform();
+  const initialExport = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.renderer.exportFrames(app.project, 1).then(frames => frames[0]); })()`,
+  );
+  const wheelAnchor = {
+    x: Math.round(initialView.canvas.left + initialView.canvas.width * 0.42),
+    y: Math.round(initialView.canvas.top + initialView.canvas.height * 0.43),
+  };
+  const sceneBeforeWheel = await sceneAtScreen(wheelAnchor.x, wheelAnchor.y);
+  const renderBeforeWheel = await frameHash();
+  await wheelAt(wheelAnchor.x, wheelAnchor.y, -100);
+  let wheelView = await getCanvasTransform();
+  assert.ok(
+    Math.abs(wheelView.zoom / initialView.zoom - 1.2) < 0.003,
+    'wheel up zooms by the multiplicative 1.2 step',
+  );
+  assert.ok(
+    Math.abs(Number(wheelView.field) / (initialView.zoom * 100 * 1.2) - 1) < 0.003,
+    'wheel updates the percentage control immediately',
+  );
+  const sceneAfterWheel = await sceneAtScreen(wheelAnchor.x, wheelAnchor.y);
+  assert.ok(
+    Math.hypot(sceneAfterWheel.x - sceneBeforeWheel.x, sceneAfterWheel.y - sceneBeforeWheel.y) < 0.02,
+    'wheel zoom keeps the scene point under the pointer',
+  );
+  assert.notEqual(await frameHash(), renderBeforeWheel, 'wheel zoom changes the rendered canvas output');
+  const scrollYBeforeWheel = await page.evaluate('window.scrollY');
+  assert.equal(scrollYBeforeWheel, 0, 'canvas zoom does not scroll the page');
+  await wheelAt(wheelAnchor.x, wheelAnchor.y, 100);
+  wheelView = await getCanvasTransform();
+  assert.ok(Math.abs(wheelView.zoom - initialView.zoom) < 0.0001, 'wheel down restores the previous zoom');
+
+  await setCanvasZoomPercent(250);
+  wheelView = await getCanvasTransform();
+  assert.equal(wheelView.zoom, 2.5, 'manual percentage entry updates the renderer immediately');
+  assert.equal(Number(wheelView.field), 250);
+  await clickAt('.canvas-zoom-controls button[aria-label="Réduire le zoom"]');
+  assert.ok(Math.abs((await getCanvasTransform()).zoom - 2.5 / 1.2) < 0.0001);
+  await clickAt('.canvas-zoom-controls button[aria-label="Augmenter le zoom"]');
+  assert.ok(Math.abs((await getCanvasTransform()).zoom - 2.5) < 0.0001);
+  await setCanvasZoomPercent(2000);
+  await page.evaluate(`document.querySelector(${JSON.stringify(zoomInput)}).blur()`);
+  assert.equal((await getCanvasTransform()).zoom, 16, 'manual zoom is capped at 1600 percent');
+  await wheelAt(wheelAnchor.x, wheelAnchor.y, -100);
+  assert.equal((await getCanvasTransform()).zoom, 16, 'wheel zoom respects the maximum');
+  await setCanvasZoomPercent(1);
+  await page.evaluate(`document.querySelector(${JSON.stringify(zoomInput)}).blur()`);
+  assert.equal((await getCanvasTransform()).zoom, 0.1, 'manual zoom is clamped to 10 percent');
+  await wheelAt(wheelAnchor.x, wheelAnchor.y, 100);
+  assert.equal((await getCanvasTransform()).zoom, 0.1, 'wheel zoom respects the minimum');
+  await clickAt('.canvas-zoom-controls button[title="Afficher à 100 %"]');
+  assert.equal((await getCanvasTransform()).zoom, 1, '100 percent control resets the scene zoom');
+  await clickAt('.canvas-zoom-controls button[title="Ajuster et centrer la composition"]');
+  wheelView = await getCanvasTransform();
+  assert.ok(wheelView.zoom < 1);
+  assert.ok(Math.abs(wheelView.view.x + 960 * wheelView.zoom - wheelView.canvas.width / 2) < 0.1);
+  assert.ok(Math.abs(wheelView.view.y + 540 * wheelView.zoom - wheelView.canvas.height / 2) < 0.1);
+  assert.deepEqual(
+    await projectNavigationSnapshot(),
+    navigationProjectBefore,
+    'zoom controls do not edit project data or history',
+  );
+
+  const viewBeforeMiddlePan = await getCanvasTransform();
+  const panStart = { x: viewBeforeMiddlePan.canvas.left + 80, y: viewBeforeMiddlePan.canvas.top + 70 };
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: panStart.x,
+    y: panStart.y,
+    button: 'middle',
+    buttons: 4,
+    clickCount: 1,
+  });
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: panStart.x + 43,
+    y: panStart.y + 27,
+    buttons: 4,
+  });
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: panStart.x + 43,
+    y: panStart.y + 27,
+    button: 'middle',
+    buttons: 0,
+    clickCount: 1,
+  });
+  let pannedView = await getCanvasTransform();
+  assert.ok(Math.abs(pannedView.view.x - viewBeforeMiddlePan.view.x - 43) < 0.1);
+  assert.ok(Math.abs(pannedView.view.y - viewBeforeMiddlePan.view.y - 27) < 0.1);
+  assert.deepEqual(
+    await projectNavigationSnapshot(),
+    navigationProjectBefore,
+    'middle-button panning does not edit objects or undo history',
+  );
+
+  const spacePanStart = { x: pannedView.canvas.left + 100, y: pannedView.canvas.top + 80 };
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: spacePanStart.x,
+    y: spacePanStart.y,
+    buttons: 0,
+  });
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'rawKeyDown',
+    key: ' ',
+    code: 'Space',
+    windowsVirtualKeyCode: 32,
+  });
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: spacePanStart.x,
+    y: spacePanStart.y,
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+  });
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: spacePanStart.x - 31,
+    y: spacePanStart.y + 19,
+    buttons: 1,
+  });
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: spacePanStart.x - 31,
+    y: spacePanStart.y + 19,
+    button: 'left',
+    buttons: 0,
+    clickCount: 1,
+  });
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: ' ',
+    code: 'Space',
+    windowsVirtualKeyCode: 32,
+  });
+  pannedView = await getCanvasTransform();
+  assert.ok(Math.abs(pannedView.view.x - viewBeforeMiddlePan.view.x - 12) < 0.1);
+  assert.ok(Math.abs(pannedView.view.y - viewBeforeMiddlePan.view.y - 46) < 0.1);
+  assert.equal(pannedView.playing, false, 'space-drag navigation does not start timeline playback');
+  assert.deepEqual(
+    await projectNavigationSnapshot(),
+    navigationProjectBefore,
+    'space-drag panning does not edit project data or undo history',
+  );
+  assert.equal(
+    pannedView.timelineZoom,
+    initialView.timelineZoom,
+    'canvas navigation does not change timeline zoom',
+  );
+
+  const exportAfterNavigation = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.renderer.exportFrames(app.project, 1).then(frames => frames[0]); })()`,
+  );
+  assert.equal(exportAfterNavigation, initialExport, 'view navigation does not alter rendered export frames');
+
+  await clickAt('.canvas-zoom-controls button[title="Ajuster et centrer la composition"]');
+  await clickAt('.canvas-zoom-controls button[title="Afficher à 100 %"]');
+  const sceneCenter = await sceneAtScreen(
+    (await getCanvasTransform()).canvas.left + (await getCanvasTransform()).canvas.width / 2,
+    (await getCanvasTransform()).canvas.top + (await getCanvasTransform()).canvas.height / 2,
+  );
+  await click(shapeButton);
+  await delay(50);
+  await clickAt('.shape-tool-menu button:nth-child(4)');
+  const lineStartPoint = { x: sceneCenter.x - 30, y: sceneCenter.y - 20 };
+  await clickAtPoint(await sceneToScreen(lineStartPoint.x, lineStartPoint.y));
+  const zoomBetweenPoint = await sceneToScreen(lineStartPoint.x, lineStartPoint.y);
+  await wheelAt(zoomBetweenPoint.x, zoomBetweenPoint.y, -100);
+  await clickAtPoint(await sceneToScreen(lineStartPoint.x + 60, lineStartPoint.y + 40));
+  state = await appState();
+  const lineDrawnAcrossZoom = state.objects.at(-1);
+  assert.equal(lineDrawnAcrossZoom.kind, 'line');
+  assert.ok(
+    Math.abs(lineDrawnAcrossZoom.width - 60) < 0.1 && Math.abs(lineDrawnAcrossZoom.height - 40) < 0.1,
+    'a pending line keeps its scene start point while zoom changes',
+  );
+
+  await clickAt('.canvas-zoom-controls button[title="Ajuster et centrer la composition"]');
+  await clickAt('.canvas-zoom-controls button[title="Afficher à 100 %"]');
+  const viewForPanDrawing = await getCanvasTransform();
+  const panDrawingCenter = await sceneAtScreen(
+    viewForPanDrawing.canvas.left + viewForPanDrawing.canvas.width / 2,
+    viewForPanDrawing.canvas.top + viewForPanDrawing.canvas.height / 2,
+  );
+  await click(shapeButton);
+  await delay(50);
+  await clickAt('.shape-tool-menu button:nth-child(5)');
+  const horizontalStart = { x: panDrawingCenter.x - 50, y: panDrawingCenter.y };
+  await clickAtPoint(await sceneToScreen(horizontalStart.x, horizontalStart.y));
+  const panDrawOrigin = await getCanvasTransform();
+  const panDrawAt = {
+    x: panDrawOrigin.canvas.left + panDrawOrigin.canvas.width / 2,
+    y: panDrawOrigin.canvas.top + panDrawOrigin.canvas.height / 2,
+  };
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: panDrawAt.x,
+    y: panDrawAt.y,
+    button: 'middle',
+    buttons: 4,
+    clickCount: 1,
+  });
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: panDrawAt.x + 38,
+    y: panDrawAt.y + 12,
+    buttons: 4,
+  });
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: panDrawAt.x + 38,
+    y: panDrawAt.y + 12,
+    button: 'middle',
+    buttons: 0,
+    clickCount: 1,
+  });
+  await clickAtPoint(await sceneToScreen(horizontalStart.x + 80, horizontalStart.y + 70));
+  state = await appState();
+  const lineDrawnAcrossPan = state.objects.at(-1);
+  assert.equal(lineDrawnAcrossPan.kind, 'line');
+  assert.ok(
+    Math.abs(lineDrawnAcrossPan.width - 80) < 0.1 && lineDrawnAcrossPan.height === 0,
+    'a pending horizontal line keeps its scene start through view panning',
+  );
+
+  await clickAt('.canvas-zoom-controls button[title="Ajuster et centrer la composition"]');
+  await clickAt('.canvas-zoom-controls button[title="Afficher à 100 %"]');
+  const creationView = await getCanvasTransform();
+  const creationCenter = await sceneAtScreen(
+    creationView.canvas.left + creationView.canvas.width / 2,
+    creationView.canvas.top + creationView.canvas.height / 2,
+  );
+  await click(shapeButton);
+  await delay(50);
+  await clickAt('.shape-tool-menu button:nth-child(1)');
+  await clickAtPoint(await sceneToScreen(creationCenter.x - 40, creationCenter.y - 30));
+  await clickAtPoint(await sceneToScreen(creationCenter.x + 40, creationCenter.y + 30));
+  const selectableShape = (await appState()).objects.at(-1);
+  assert.equal(selectableShape.kind, 'rect');
+  await clickAt('.topbar button[title="Mode sélection"]');
+  await clickAt('.canvas-zoom-controls button[title="Ajuster et centrer la composition"]');
+  await setCanvasZoomPercent(50);
+  const selectAtFifty = await safeObjectPoint(selectableShape.id);
+  await clickAtPoint(selectAtFifty);
+  state = await appState();
+  assert.equal(state.selectedId, selectableShape.id, 'objects remain selectable at 50 percent zoom');
+  const handleSizeAtFifty = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const handles = app.renderer.getSelectionHandles(app.evaluatedSelected); return Math.hypot(handles.rotate.x - handles.top.x, handles.rotate.y - handles.top.y); })()`,
+  );
+  assert.ok(
+    Math.abs(handleSizeAtFifty - 24) < 0.01,
+    'selection rotation handle remains screen-sized at 50 percent',
+  );
+  const objectBeforeScaledMove = state.objects.find((object) => object.id === selectableShape.id);
+  const moveStartAtFifty = await safeObjectPoint(selectableShape.id);
+  await dragCanvasPoint(moveStartAtFifty, { x: moveStartAtFifty.x + 10, y: moveStartAtFifty.y });
+  state = await appState();
+  const scaledMoveDelta =
+    state.objects.find((object) => object.id === selectableShape.id).x - objectBeforeScaledMove.x;
+  assert.ok(
+    Math.abs(scaledMoveDelta - 20) < 0.1,
+    'object movement maps screen pixels to scene coordinates at 50 percent',
+  );
+
+  await setCanvasZoomPercent(400);
+  const handleSizeAtFourHundred = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const handles = app.renderer.getSelectionHandles(app.evaluatedSelected); return Math.hypot(handles.rotate.x - handles.top.x, handles.rotate.y - handles.top.y); })()`,
+  );
+  assert.ok(
+    Math.abs(handleSizeAtFourHundred - handleSizeAtFifty) < 0.01,
+    'selection handles keep the same apparent size at 400 percent',
+  );
+  const moveStartAtFourHundred = await safeObjectPoint(selectableShape.id);
+  await dragCanvasPoint(moveStartAtFourHundred, {
+    x: moveStartAtFourHundred.x + 20,
+    y: moveStartAtFourHundred.y - 20,
+  });
+  state = await appState();
+  assert.ok(
+    Math.abs(
+      state.objects.find((object) => object.id === selectableShape.id).x - objectBeforeScaledMove.x - 25,
+    ) < 0.1,
+    'object movement maps screen pixels to scene coordinates at 400 percent',
+  );
 
   console.log(
-    'E2E passed: timeline, rotation and pivot regressions; vector tools, preview, styles, all seven shapes, thin-line selection, Escape, undo/redo, animation and persistence.',
+    'E2E passed: timeline, rotation, pivot and vector regressions; canvas zoom, centered wheel, limits, controls, panning, scale-independent handles, drawing across view changes and export independence.',
   );
 } finally {
   if (browser) {

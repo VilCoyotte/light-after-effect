@@ -1,6 +1,8 @@
 import type {
   AnimationKeyframe,
   AnimationAction,
+  GeometryPoint,
+  PointAnimationAction,
   PositionAnimationAction,
   Project,
   SceneObject,
@@ -27,12 +29,13 @@ const animationKinds = new Set<AnimationAction['kind']>([
   'pulse',
   'shake',
   'typewriter',
+  'point',
 ]);
 
 export function parseProjectData(value: unknown): Project {
   if (
     !isRecord(value) ||
-    (value['version'] !== 1 && value['version'] !== 2) ||
+    (value['version'] !== 1 && value['version'] !== 2 && value['version'] !== 3) ||
     typeof value['name'] !== 'string'
   ) {
     throw new Error('Unsupported or invalid project file.');
@@ -47,18 +50,32 @@ export function parseProjectData(value: unknown): Project {
     throw new Error('Project contains an invalid animation action.');
   }
   const projectDuration = value['duration'] as number;
+  const parsedObjects = (value['objects'] as unknown as Record<string, unknown>[]).map(migrateGeometryPoints);
   const actions =
     value['version'] === 1
       ? migrateLegacyActions(value['actions'], projectDuration)
       : value['actions'].map((action) => parseCurrentAction(action, projectDuration));
   if (actions.some((action) => !action)) throw new Error('Project contains an invalid animation action.');
-  if (new Set(value['objects'].map((object) => object.id)).size !== value['objects'].length) {
+  if (new Set(parsedObjects.map((object) => object.id)).size !== parsedObjects.length) {
     throw new Error('Project contains duplicate scene object identifiers.');
   }
-  const objectIds = new Set(value['objects'].map((object) => object.id));
+  const objectIds = new Set(parsedObjects.map((object) => object.id));
   const parsedActions = actions as AnimationAction[];
   if (parsedActions.some((action) => !objectIds.has(action.target))) {
     throw new Error('An animation refers to a missing scene object.');
+  }
+  const pointsByObject = new Map(
+    parsedObjects.map((object) => [
+      object.id,
+      new Set(object.geometryPoints?.map((point) => point.id) ?? []),
+    ]),
+  );
+  if (
+    parsedActions.some(
+      (action) => action.kind === 'point' && !pointsByObject.get(action.target)?.has(action.pointId),
+    )
+  ) {
+    throw new Error('A point animation refers to a missing geometry point.');
   }
   if (new Set(parsedActions.map((action) => action.id)).size !== parsedActions.length) {
     throw new Error('Project contains duplicate animation identifiers.');
@@ -71,7 +88,7 @@ export function parseProjectData(value: unknown): Project {
   if (new Set(keyframeIds).size !== keyframeIds.length) {
     throw new Error('Project contains duplicate keyframe identifiers.');
   }
-  return { ...(value as unknown as Project), version: 2, actions: parsedActions };
+  return { ...(value as unknown as Project), version: 3, objects: parsedObjects, actions: parsedActions };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -123,13 +140,7 @@ function isSceneObject(value: unknown): value is SceneObject {
     return false;
   if (
     value['geometryPoints'] !== undefined &&
-    (!Array.isArray(value['geometryPoints']) ||
-      !value['geometryPoints'].every(
-        (point) =>
-          Array.isArray(point) &&
-          point.length === 2 &&
-          point.every((coordinate) => isFiniteNumber(coordinate)),
-      ))
+    (!Array.isArray(value['geometryPoints']) || !value['geometryPoints'].every(isGeometryPointData))
   )
     return false;
   if (
@@ -149,6 +160,49 @@ function isSceneObject(value: unknown): value is SceneObject {
   return value['src'] === undefined || typeof value['src'] === 'string';
 }
 
+function isGeometryPointData(value: unknown): boolean {
+  if (Array.isArray(value)) return value.length === 2 && value.every(isFiniteNumber);
+  return (
+    isRecord(value) &&
+    typeof value['id'] === 'string' &&
+    value['id'].length > 0 &&
+    isFiniteNumber(value['x']) &&
+    isFiniteNumber(value['y'])
+  );
+}
+
+function migrateGeometryPoints(object: Record<string, unknown>): SceneObject {
+  const points = object['geometryPoints'];
+  if (!Array.isArray(points)) return object as unknown as SceneObject;
+  const legacyTuples = points.every(Array.isArray);
+  const pathWidth = Math.max(
+    ...points.map((point) => (Array.isArray(point) ? (point[0] as number) : point.x)),
+    0,
+  );
+  const pathHeight = Math.max(
+    ...points.map((point) => (Array.isArray(point) ? (point[1] as number) : point.y)),
+    0,
+  );
+  const scaleX = pathWidth > 1e-8 ? Number(object['width']) / pathWidth : 1;
+  const scaleY = pathHeight > 1e-8 ? Number(object['height']) / pathHeight : 1;
+  const geometryPoints: GeometryPoint[] = points.map((point, index) =>
+    Array.isArray(point)
+      ? {
+          id: `${String(object['id'])}-point-${index + 1}`,
+          x: (point[0] as number) * scaleX,
+          y: (point[1] as number) * scaleY,
+        }
+      : (point as GeometryPoint),
+  );
+  if (
+    new Set(geometryPoints.map((point) => point.id)).size !== geometryPoints.length ||
+    (!legacyTuples && points.some((point) => Array.isArray(point)))
+  ) {
+    throw new Error('Project contains invalid geometry point identifiers.');
+  }
+  return { ...(object as unknown as SceneObject), geometryPoints };
+}
+
 function parseCurrentAction(value: unknown, projectDuration: number): AnimationAction | undefined {
   if (!isRecord(value) || typeof value['id'] !== 'string' || typeof value['target'] !== 'string')
     return undefined;
@@ -160,6 +214,36 @@ function parseCurrentAction(value: unknown, projectDuration: number): AnimationA
     value['duration'] < 0
   )
     return undefined;
+  if (value['kind'] === 'point') {
+    if (
+      typeof value['pointId'] !== 'string' ||
+      typeof value['locked'] !== 'boolean' ||
+      !Array.isArray(value['keyframes']) ||
+      value['keyframes'].length === 0
+    )
+      return undefined;
+    const keyframes = value['keyframes'].map(parsePositionKeyframe);
+    if (keyframes.some((keyframe) => !keyframe)) return undefined;
+    const ordered = (keyframes as PointAnimationAction['keyframes']).sort(
+      (first, second) => first.time - second.time,
+    );
+    if (
+      ordered.some((keyframe) => keyframe.time > projectDuration) ||
+      ordered.some((keyframe, index) => index > 0 && keyframe.time - ordered[index - 1]!.time < 1e-8) ||
+      new Set(ordered.map((keyframe) => keyframe.id)).size !== ordered.length
+    )
+      return undefined;
+    return {
+      id: value['id'],
+      target: value['target'],
+      kind: 'point',
+      pointId: value['pointId'],
+      keyframes: ordered,
+      locked: value['locked'],
+      start: ordered[0]!.time,
+      duration: ordered.at(-1)!.time - ordered[0]!.time,
+    };
+  }
   if (value['kind'] === 'move') {
     if (
       !Array.isArray(value['keyframes']) ||

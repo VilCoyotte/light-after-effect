@@ -32,6 +32,7 @@ export class PixiSceneRenderer {
   private readonly root = new Container();
   private readonly selectionOverlay = new Graphics();
   private readonly drawingOverlay = new Graphics();
+  private readonly pointLabels = new Map<string, PixiText>();
   private readonly displayObjects = new Map<string, DisplayRecord>();
   private readonly loadedTextures = new Map<string, Texture>();
   private readonly textureLoads = new Map<string, Promise<Texture>>();
@@ -39,6 +40,7 @@ export class PixiSceneRenderer {
   private zoom = 1;
   private selectedId: string | null = null;
   private pivotEditing = false;
+  private pointEditing = false;
   private drawingPreview?: DrawingPreview;
 
   async initialize(canvas: HTMLCanvasElement): Promise<void> {
@@ -87,12 +89,18 @@ export class PixiSceneRenderer {
     if (!this.app) return this.zoom;
     this.zoom = Math.min(viewportWidth / project.width, viewportHeight / project.height);
     this.app.renderer.resize(viewportWidth, viewportHeight);
-    this.root.scale.set(this.zoom);
-    this.root.position.set(
+    this.setView(
+      this.zoom,
       (viewportWidth - project.width * this.zoom) / 2,
       (viewportHeight - project.height * this.zoom) / 2,
     );
     return this.zoom;
+  }
+
+  setView(zoom: number, offsetX: number, offsetY: number): void {
+    this.zoom = zoom;
+    this.root.scale.set(zoom);
+    this.root.position.set(offsetX, offsetY);
   }
 
   setSelection(id: string | null): void {
@@ -101,6 +109,32 @@ export class PixiSceneRenderer {
 
   setPivotEditing(editing: boolean): void {
     this.pivotEditing = editing;
+  }
+
+  setPointEditing(editing: boolean): void {
+    this.pointEditing = editing;
+  }
+
+  geometryPointHandleAt(
+    project: Project,
+    time: number,
+    id: string,
+    screenX: number,
+    screenY: number,
+    preferredPointId?: string | null,
+  ): string | undefined {
+    const object = evaluateScene(project, time).find((item) => item.id === id && item.visible);
+    if (!object || (object.kind !== 'line' && object.kind !== 'arrow')) return undefined;
+    const hits = (object.geometryPoints ?? []).filter((point) => {
+      const world = localPointToWorld(object, point);
+      return (
+        Math.hypot(
+          this.root.x + world.x * this.zoom - screenX,
+          this.root.y + world.y * this.zoom - screenY,
+        ) <= 12
+      );
+    });
+    return hits.find((point) => point.id === preferredPointId)?.id ?? hits[0]?.id;
   }
 
   setDrawingPreview(preview: DrawingPreview | undefined): void {
@@ -268,16 +302,23 @@ export class PixiSceneRenderer {
   async extractFrame(): Promise<HTMLCanvasElement> {
     if (!this.app) throw new Error('Pixi renderer has not been initialized.');
     const wasVisible = this.selectionOverlay.visible;
+    const pointLabelVisibility = new Map(
+      [...this.pointLabels].map(([id, label]) => [id, label.visible] as const),
+    );
     this.selectionOverlay.visible = false;
+    this.pointLabels.forEach((label) => (label.visible = false));
     try {
       return (await this.app.renderer.extract.canvas({ target: this.app.stage })) as HTMLCanvasElement;
     } finally {
       this.selectionOverlay.visible = wasVisible;
+      this.pointLabels.forEach((label, id) => (label.visible = pointLabelVisibility.get(id) ?? false));
       this.app.renderer.render(this.app.stage);
     }
   }
 
   destroy(): void {
+    this.pointLabels.forEach((label) => label.destroy());
+    this.pointLabels.clear();
     this.app?.destroy(true);
     this.app = undefined;
     this.displayObjects.clear();
@@ -542,11 +583,36 @@ export class PixiSceneRenderer {
 
   private drawSelection(object?: SceneObject): void {
     this.selectionOverlay.clear();
+    this.pointLabels.forEach((label) => (label.visible = false));
     if (!object) return;
     const corners = this.getCorners(object);
     this.selectionOverlay.moveTo(corners[0].x, corners[0].y);
     for (const corner of corners.slice(1)) this.selectionOverlay.lineTo(corner.x, corner.y);
     this.selectionOverlay.closePath().stroke({ color: 0xa18dff, width: 1 });
+    if (this.pointEditing && (object.kind === 'line' || object.kind === 'arrow')) {
+      (object.geometryPoints ?? []).forEach((point, index) => {
+        const world = localPointToWorld(object, point);
+        const x = this.root.x + world.x * this.zoom;
+        const y = this.root.y + world.y * this.zoom;
+        this.selectionOverlay
+          .circle(x, y, 7)
+          .fill(index === 0 ? 0x45d6bd : 0xffb454)
+          .stroke({ color: 0x20202a, width: 2 });
+        let label = this.pointLabels.get(point.id);
+        if (!label) {
+          label = new PixiText({
+            text: String.fromCharCode(65 + index),
+            style: { fontFamily: 'Arial', fontSize: 12, fontWeight: 'bold', fill: 0xffffff },
+          });
+          this.pointLabels.set(point.id, label);
+          this.app?.stage.addChild(label);
+        }
+        label.text = String.fromCharCode(65 + index);
+        label.position.set(x + 9, y - 10);
+        label.visible = true;
+      });
+      return;
+    }
     if (!this.pivotEditing) {
       for (const point of Object.values(this.getSelectionHandles(object))) {
         this.selectionOverlay
@@ -588,11 +654,16 @@ export class PixiSceneRenderer {
   }
 
   private getCorners(object: SceneObject): { x: number; y: number }[] {
+    const points = object.kind === 'line' || object.kind === 'arrow' ? (object.geometryPoints ?? []) : [];
+    const left = points.length ? Math.min(...points.map((point) => point.x)) : 0;
+    const top = points.length ? Math.min(...points.map((point) => point.y)) : 0;
+    const right = points.length ? Math.max(...points.map((point) => point.x)) : object.width;
+    const bottom = points.length ? Math.max(...points.map((point) => point.y)) : object.height;
     return [
-      { x: 0, y: 0 },
-      { x: object.width, y: 0 },
-      { x: object.width, y: object.height },
-      { x: 0, y: object.height },
+      { x: left, y: top },
+      { x: right, y: top },
+      { x: right, y: bottom },
+      { x: left, y: bottom },
     ].map((local) => {
       const world = localPointToWorld(object, local);
       return { x: this.root.x + world.x * this.zoom, y: this.root.y + world.y * this.zoom };
@@ -634,12 +705,7 @@ function defaultTriangle(object: SceneObject): DrawingPoint[] {
 }
 
 function localGeometryPoints(object: SceneObject): DrawingPoint[] {
-  const points = object.geometryPoints ?? [];
-  const pathWidth = Math.max(...points.map(([x]) => x), 0);
-  const pathHeight = Math.max(...points.map(([, y]) => y), 0);
-  const scaleX = pathWidth > 1e-8 ? object.width / pathWidth : 1;
-  const scaleY = pathHeight > 1e-8 ? object.height / pathHeight : 1;
-  return points.map(([x, y]) => ({ x: x * scaleX, y: y * scaleY }));
+  return (object.geometryPoints ?? []).map(({ x, y }) => ({ x, y }));
 }
 
 function ellipsePoints(width: number, height: number, count = 48): DrawingPoint[] {

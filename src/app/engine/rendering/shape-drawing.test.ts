@@ -10,9 +10,9 @@ test('drawing tools complete only after their required clicks and remain active'
   const triangle = controller.click({ x: 20, y: 0 });
   assert.equal(triangle?.kind, 'triangle');
   assert.deepEqual(triangle?.geometryPoints, [
-    [0, 20],
-    [20, 20],
-    [10, 0],
+    { id: triangle?.geometryPoints?.[0]?.id, x: 0, y: 20 },
+    { id: triangle?.geometryPoints?.[1]?.id, x: 20, y: 20 },
+    { id: triangle?.geometryPoints?.[2]?.id, x: 10, y: 0 },
   ]);
   assert.equal(controller.tool, 'triangle');
   assert.equal(controller.hasConstruction, false);
@@ -22,8 +22,8 @@ test('drawing tools complete only after their required clicks and remain active'
   const arrow = controller.click({ x: 48, y: 32 });
   assert.equal(arrow?.kind, 'arrow');
   assert.deepEqual(arrow?.geometryPoints, [
-    [0, 0],
-    [40, 20],
+    { id: arrow?.geometryPoints?.[0]?.id, x: 0, y: 0 },
+    { id: arrow?.geometryPoints?.[1]?.id, x: 40, y: 20 },
   ]);
 });
 
@@ -47,8 +47,8 @@ test('horizontal and vertical line tools constrain the opposite coordinate and p
   const horizontal = controller.click({ x: 60, y: 90 });
   assert.deepEqual([horizontal?.width, horizontal?.height], [50, 0]);
   assert.deepEqual(horizontal?.geometryPoints, [
-    [0, 0],
-    [50, 0],
+    { id: horizontal?.geometryPoints?.[0]?.id, x: 0, y: 0 },
+    { id: horizontal?.geometryPoints?.[1]?.id, x: 50, y: 0 },
   ]);
 
   controller.activate('vertical-line');
@@ -56,8 +56,8 @@ test('horizontal and vertical line tools constrain the opposite coordinate and p
   const vertical = controller.click({ x: 90, y: 70 });
   assert.deepEqual([vertical?.width, vertical?.height], [0, 60]);
   assert.deepEqual(vertical?.geometryPoints, [
-    [0, 0],
-    [0, 60],
+    { id: vertical?.geometryPoints?.[0]?.id, x: 0, y: 0 },
+    { id: vertical?.geometryPoints?.[1]?.id, x: 0, y: 60 },
   ]);
 });
 

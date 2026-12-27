@@ -3,7 +3,12 @@ import test from 'node:test';
 import { createDemoProject } from '../../core/models/demo-project';
 import { parseProjectData } from '../../core/models/project-migration';
 import { evaluateScene } from '../animation/animation-evaluator';
-import { localPointToWorld, pivotCompensationDelta, pivotPercent } from './pivot-transform';
+import {
+  localPointToWorld,
+  pivotCompensationDelta,
+  pivotPercent,
+  worldPointToLocal,
+} from './pivot-transform';
 
 test('pivot compensation preserves transformed points with rotation and non-uniform scale', () => {
   const project = createDemoProject();
@@ -84,4 +89,22 @@ test('legacy objects default to a centered and locked pivot', () => {
   assert.ok(object);
   assert.deepEqual(pivotPercent(object), { x: 50, y: 50 });
   assert.equal(object.pivotLocked ?? true, true);
+});
+
+test('geometry point coordinates round-trip through transformed objects and custom pivots', () => {
+  const project = createDemoProject();
+  const object = structuredClone(project.objects[0]!);
+  object.kind = 'line';
+  object.rotation = 61;
+  object.scaleX = 1.8;
+  object.scaleY = 0.55;
+  object.pivotX = 28;
+  object.pivotY = 72;
+  object.pivotOffsetX = 17;
+  object.pivotOffsetY = -9;
+  const local = { x: 124.5, y: -35.25 };
+  const world = localPointToWorld(object, local);
+  const restored = worldPointToLocal(object, world);
+  assert.ok(Math.abs(restored.x - local.x) < 1e-8);
+  assert.ok(Math.abs(restored.y - local.y) < 1e-8);
 });

@@ -3,7 +3,8 @@ import type { AnimationAction, AnimationKind } from '../../core/models/project.m
 export interface AnimationInterval {
   id?: string;
   target: string;
-  kind: AnimationKind;
+  kind: AnimationAction['kind'];
+  pointId?: string;
   start: number;
   duration: number;
 }
@@ -19,6 +20,12 @@ const animatedProperties: Record<AnimationKind, readonly string[]> = {
   typewriter: ['text'],
 };
 
+function propertiesFor(action: AnimationAction | AnimationInterval): readonly string[] {
+  return action.kind === 'point'
+    ? [`geometryPoint:${action.pointId ?? ''}`]
+    : animatedProperties[action.kind];
+}
+
 export function findAnimationConflict(
   actions: readonly AnimationAction[],
   candidate: AnimationInterval,
@@ -31,11 +38,11 @@ export function findAnimationConflicts(
   candidate: AnimationInterval,
 ): AnimationAction[] {
   const candidateEnd = candidate.start + candidate.duration;
-  const properties = animatedProperties[candidate.kind];
+  const properties = propertiesFor(candidate);
 
   return actions.filter((action) => {
     if (action.target !== candidate.target || action.id === candidate.id) return false;
-    if (!properties.some((property) => animatedProperties[action.kind].includes(property))) return false;
+    if (!properties.some((property) => propertiesFor(action).includes(property))) return false;
     return candidate.start < action.start + action.duration && action.start < candidateEnd;
   });
 }

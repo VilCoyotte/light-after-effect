@@ -14,7 +14,6 @@ import { FormsModule } from '@angular/forms';
 import type {
   AnimationAction,
   AnimationKeyframe,
-  AnimationKind,
   KeyframedAnimationAction,
   Project,
 } from '../../core/models/project.model';
@@ -173,7 +172,9 @@ export class TimelinePanelComponent implements OnDestroy {
     const minimumDuration = this.project.actions.reduce((minimum, action) => {
       const animationEnd = action.start + action.duration;
       const lastKeyframe =
-        action.kind === 'move' ? Math.max(...action.keyframes.map((keyframe) => keyframe.time)) : 0;
+        action.kind === 'move' || action.kind === 'point'
+          ? Math.max(...action.keyframes.map((keyframe) => keyframe.time))
+          : 0;
       return Math.max(minimum, animationEnd, lastKeyframe);
     }, 0);
     if (requestedDuration + 1e-8 < minimumDuration) {
@@ -328,7 +329,7 @@ export class TimelinePanelComponent implements OnDestroy {
     keyframe: AnimationKeyframe<readonly number[]>,
   ): void {
     event.stopPropagation();
-    if (event.detail === 0) this.selectKeyframe.emit({ actionId: action.id, keyframeId: keyframe.id });
+    this.selectKeyframe.emit({ actionId: action.id, keyframeId: keyframe.id });
   }
 
   toggleTrackLock(event: MouseEvent, action: AnimationAction): void {
@@ -365,12 +366,18 @@ export class TimelinePanelComponent implements OnDestroy {
   isKeyframedAction(action: AnimationAction): action is KeyframedAnimationAction {
     return (
       action.kind === 'move' ||
+      action.kind === 'point' ||
       ((action.kind === 'rotate' || action.kind === 'scale' || action.kind === 'fade') &&
         Array.isArray(action.keyframes))
     );
   }
 
   actionLabel(action: AnimationAction): string {
+    if (action.kind === 'point') {
+      const object = this.project.objects.find((item) => item.id === action.target);
+      const index = object?.geometryPoints?.findIndex((point) => point.id === action.pointId) ?? -1;
+      return `Point ${index === 0 ? 'A' : 'B'} · Position`;
+    }
     const matching = this.actionsFor(action.target)
       .filter((item) => item.kind === action.kind)
       .sort((first, second) => first.start - second.start || first.id.localeCompare(second.id));
@@ -378,7 +385,7 @@ export class TimelinePanelComponent implements OnDestroy {
     return `${this.actionName(action.kind)} ${index + 1}`;
   }
 
-  actionName(kind: AnimationKind): string {
+  actionName(kind: AnimationAction['kind']): string {
     return {
       move: 'Déplacer',
       rotate: 'Rotation',
@@ -388,6 +395,7 @@ export class TimelinePanelComponent implements OnDestroy {
       pulse: 'Pulsation',
       shake: 'Tremblement',
       typewriter: 'Écriture',
+      point: 'Position du point',
     }[kind];
   }
 

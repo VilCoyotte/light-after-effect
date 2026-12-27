@@ -114,6 +114,7 @@
                 class="block"
                 [class.selected-action]="selectedActionId === action.id"
                 [class.position-block]="action.kind === 'move'"
+                [class.point-block]="action.kind === 'point'"
                 [class.position-locked]="action.locked"
                 [style.left.%]="(action.start / durationScale) * 100"
                 [style.width.%]="(action.duration / durationScale) * 100"

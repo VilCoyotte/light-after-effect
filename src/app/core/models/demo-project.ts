@@ -2,7 +2,7 @@ import type { Project } from './project.model';
 
 export function createDemoProject(): Project {
   return {
-    version: 2,
+    version: 3,
     name: 'Animation de démonstration',
     width: 1920,
     height: 1080,

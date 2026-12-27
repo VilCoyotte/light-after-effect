@@ -221,6 +221,24 @@ lae-timeline-panel {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 5px;
 }
+
+.point-choice-list {
+  display: flex;
+  gap: 6px;
+  margin: 8px 0;
+}
+
+.point-choice-list button.selected {
+  border-color: #9c87ff;
+  color: #c8bbff;
+  background: #302943;
+}
+
+.point-animation-name {
+  flex: 1;
+  color: #c8bbff;
+  font-size: 12px;
+}
 .layer-list {
   flex: 1 1 auto;
   min-width: 0;
@@ -818,6 +836,9 @@ lae-timeline-panel {
 .block.position-block {
   background: #435d68;
   cursor: pointer;
+}
+.block.point-block {
+  background: #6b5484;
 }
 .block.position-block.position-locked {
   background: #4a4654;

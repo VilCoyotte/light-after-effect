@@ -9,13 +9,17 @@ import type {
 /** Evaluates each action against the base object state so scrubbing is deterministic. */
 export function evaluateScene(project: Project, time: number): SceneObject[] {
   return project.objects.map((object) => {
-    const state = { ...object };
+    const state = {
+      ...object,
+      geometryPoints: object.geometryPoints?.map((point) => ({ ...point })),
+    };
     const actions = project.actions
       .filter((action) => action.target === object.id)
       .sort((first, second) => first.start - second.start || first.id.localeCompare(second.id));
     const claimedProperties = new Set<string>();
 
     for (const action of actions) {
+      if (action.kind === 'point') continue;
       const properties = propertiesFor(action.kind);
       if (time < action.start && properties.some((property) => claimedProperties.has(property))) continue;
       properties.forEach((property) => claimedProperties.add(property));
@@ -35,14 +39,30 @@ export function evaluateScene(project: Project, time: number): SceneObject[] {
       applyAction(state, object, action, values, progress, time);
     }
 
+    const claimedGeometryPoints = new Set<string>();
+    for (const action of actions) {
+      if (action.kind !== 'point') continue;
+      if (time < action.start && claimedGeometryPoints.has(action.pointId)) continue;
+      claimedGeometryPoints.add(action.pointId);
+      const point = state.geometryPoints?.find((item) => item.id === action.pointId);
+      if (!point) continue;
+      const value = interpolatePosition(action.keyframes, time);
+      if (value) {
+        point.x = value[0];
+        point.y = value[1];
+      }
+    }
+
     return state;
   });
 }
 
-function propertiesFor(kind: TweenAnimationAction['kind'] | 'move'): string[] {
+function propertiesFor(kind: TweenAnimationAction['kind'] | 'move' | 'point'): string[] {
   switch (kind) {
     case 'move':
       return ['positionX', 'positionY'];
+    case 'point':
+      return ['geometryPoint'];
     case 'rotate':
       return ['rotation'];
     case 'scale':

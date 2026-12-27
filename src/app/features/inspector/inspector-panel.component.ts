@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import type {
   AnimationAction,
   AnimationKind,
+  GeometryPoint,
   KeyframedAnimationAction,
   Project,
   SceneObject,
@@ -35,6 +36,9 @@ export class InspectorPanelComponent {
   @Input() pivotYValue = 50;
   @Input() pivotEditing = false;
   @Input() pivotLocked = true;
+  @Input() pointEditing = false;
+  @Input() selectedGeometryPointId: string | null = null;
+  @Input() selectedGeometryPoint?: GeometryPoint;
   @Output() changed = new EventEmitter<void>();
   @Output() removeObject = new EventEmitter<string>();
   @Output() loadDemo = new EventEmitter<void>();
@@ -58,6 +62,11 @@ export class InspectorPanelComponent {
     value: number;
   }>();
   @Output() togglePivotEditing = new EventEmitter<void>();
+  @Output() togglePointEditing = new EventEmitter<void>();
+  @Output() finishPointEditing = new EventEmitter<void>();
+  @Output() selectGeometryPoint = new EventEmitter<string>();
+  @Output() pointChanged = new EventEmitter<{ x?: number; y?: number }>();
+  @Output() addPointAnimation = new EventEmitter<void>();
   @Output() pivotChanged = new EventEmitter<{ x?: number; y?: number }>();
   newActionKind: AnimationKind = 'move';
 
@@ -132,7 +141,7 @@ export class InspectorPanelComponent {
       scale: ['scale', 'pulse'],
       opacity: ['fade'],
     };
-    return kinds[property].includes(action.kind);
+    return action.kind !== 'point' && kinds[property].includes(action.kind);
   }
 
   parameterName(kind: AnimationKind, index: number): string {
@@ -145,11 +154,11 @@ export class InspectorPanelComponent {
   }
 
   parameterValues(action: AnimationAction, endpoint: 'from' | 'to'): number[] {
-    return action.kind === 'move' ? [] : action[endpoint];
+    return action.kind === 'move' || action.kind === 'point' ? [] : action[endpoint];
   }
 
   updateParameter(action: AnimationAction, endpoint: 'from' | 'to', index: number, value: number): void {
-    if (action.kind === 'move' || action.locked) return;
+    if (action.kind === 'move' || action.kind === 'point' || action.locked) return;
     action[endpoint][index] = value;
     const frame = endpoint === 'from' ? action.keyframes?.[0] : action.keyframes?.at(-1);
     if (frame) frame.value[index] = value;
@@ -159,6 +168,7 @@ export class InspectorPanelComponent {
   isKeyframedAction(action: AnimationAction): action is KeyframedAnimationAction {
     return (
       action.kind === 'move' ||
+      action.kind === 'point' ||
       ((action.kind === 'rotate' || action.kind === 'scale' || action.kind === 'fade') &&
         Array.isArray(action.keyframes))
     );
@@ -170,5 +180,12 @@ export class InspectorPanelComponent {
       start: property === 'start' ? value : action.start,
       duration: property === 'duration' ? value : action.duration,
     });
+  }
+
+  actionLabel(action: AnimationAction): string {
+    if (action.kind !== 'point') return action.kind;
+    const object = this.project.objects.find((item) => item.id === action.target);
+    const index = object?.geometryPoints?.findIndex((point) => point.id === action.pointId) ?? -1;
+    return `Point ${index === 0 ? 'A' : 'B'} · Position`;
   }
 }
