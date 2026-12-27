@@ -6,6 +6,7 @@ export function createDemoProject(): Project {
     name: 'Animation de démonstration',
     width: 1920,
     height: 1080,
+    backgroundColor: null,
     fps: 30,
     duration: 10,
     objects: [

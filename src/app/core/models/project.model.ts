@@ -97,6 +97,8 @@ export interface Project {
   name: string;
   width: number;
   height: number;
+  /** null or missing means transparent composition background. */
+  backgroundColor?: string | null;
   fps: number;
   duration: number;
   objects: SceneObject[];

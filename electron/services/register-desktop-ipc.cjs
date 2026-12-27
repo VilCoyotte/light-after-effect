@@ -2,8 +2,10 @@ const { ipcMain, dialog } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { VideoExportService } = require('./video-export.cjs');
 
 function registerDesktopIpc(window) {
+  const videoExport = new VideoExportService();
   ipcMain.handle('project:open', async () => {
     const result = await dialog.showOpenDialog(window, {
       filters: [{ name: 'Projet Light After Effect', extensions: ['json'] }],
@@ -49,19 +51,14 @@ function registerDesktopIpc(window) {
     return { directory, fps, frames: frames.length };
   });
 
-  ipcMain.handle(
-    'ffmpeg:check',
-    () =>
-      new Promise((resolve) => {
-        const process = spawn('ffmpeg', ['-version']);
-        let output = '';
-        process.stdout.on('data', (data) => {
-          output += data;
-        });
-        process.on('close', (code) => resolve({ available: code === 0, version: output.split('\n')[0] }));
-        process.on('error', () => resolve({ available: false }));
-      }),
-  );
+  ipcMain.handle('ffmpeg:check', () => videoExport.checkTools());
+
+  ipcMain.handle('video-export:start', (_event, options) => videoExport.start(window, options));
+  ipcMain.handle('video-export:frame', (_event, frame) => videoExport.writeFrame(frame));
+  ipcMain.handle('video-export:finish', () => videoExport.finish());
+  ipcMain.handle('video-export:cancel', () => videoExport.cancel());
+  ipcMain.handle('video-export:open-folder', (_event, filePath) => videoExport.openFolder(filePath));
+  window.on('closed', () => void videoExport.cancel());
 }
 
 module.exports = { registerDesktopIpc };

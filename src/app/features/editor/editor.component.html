@@ -1,7 +1,7 @@
 <div class="app-shell" [class.pivot-editing]="pivotEditing" [style.--timeline-height.px]="timelineHeight">
   <header class="topbar">
     <div class="brand">
-      <div class="logo">✳</div>
+      <img class="logo" src="assets/branding/logo.png" alt="" aria-hidden="true" />
       <b>light<span> after effect</span></b>
     </div>
     <div class="project-name">{{ project.name }}{{ dirty ? ' •' : '' }}</div>
@@ -44,6 +44,14 @@
         ↖ Sélection
       </button>
       <button class="export" (click)="exportPng()">Exporter PNG</button>
+      <button
+        class="export video-export-trigger"
+        type="button"
+        title="Exporter une vidéo MOV ou MP4"
+        (click)="openVideoExport()"
+      >
+        Exporter vidéo
+      </button>
       <button title="Annuler" [disabled]="!canUndo" (click)="undo()">↶</button>
       <button title="Rétablir" [disabled]="!canRedo" (click)="redo()">↷</button>
       <button title="Dupliquer le calque sélectionné" [disabled]="!selected" (click)="duplicateSelected()">
@@ -66,6 +74,24 @@
     <section class="stage-area">
       <div class="stage-head">
         <span>SCÈNE · {{ project.width }} × {{ project.height }}</span>
+        <label class="composition-background-control">
+          Fond de composition
+          <select
+            aria-label="Fond de composition"
+            [value]="project.backgroundColor ?? ''"
+            (change)="setCompositionBackground($any($event.target).value)"
+          >
+            <option value="">Transparent</option>
+            <option [value]="project.backgroundColor || '#ffffff'">Couleur</option>
+          </select>
+          <input
+            *ngIf="project.backgroundColor"
+            type="color"
+            aria-label="Couleur du fond de composition"
+            [value]="project.backgroundColor"
+            (change)="setCompositionBackground($any($event.target).value)"
+          />
+        </label>
       </div>
       <div #stageHolder class="stage-holder">
         <div class="checker">
@@ -209,6 +235,205 @@
         <button type="button" (click)="cancelPivotConfirmation()">Annuler</button>
         <button type="button" class="primary" (click)="confirmPivotEditing()">Continuer</button>
       </div>
+    </section>
+  </div>
+  <div
+    *ngIf="videoExportOpen"
+    class="video-export-backdrop"
+    role="presentation"
+    (click)="$event.target === $event.currentTarget && closeVideoExport()"
+  >
+    <section class="video-export-dialog" role="dialog" aria-modal="true" aria-labelledby="video-export-title">
+      <header class="video-export-header">
+        <div>
+          <span class="eyebrow">RENDU DÉTERMINISTE</span>
+          <h2 id="video-export-title">Exporter la vidéo</h2>
+        </div>
+        <button
+          type="button"
+          aria-label="Fermer la fenêtre d’export"
+          [disabled]="videoExportStatus === 'rendering' || videoExportStatus === 'finalizing'"
+          (click)="closeVideoExport()"
+        >
+          ×
+        </button>
+      </header>
+      <ng-container *ngIf="videoExportStatus === 'configuring'">
+        <div class="video-export-options">
+          <label>
+            Format
+            <select [value]="videoFormat" (change)="videoFormat = $any($event.target).value">
+              <option value="mov">MOV · Avec transparence</option>
+              <option value="mp4">MP4 · Vidéo classique</option>
+            </select>
+          </label>
+          <label>
+            Résolution maximale
+            <select [value]="videoResolution" (change)="videoResolution = $any($event.target).value">
+              <option value="hd">HD · 1280 × 720</option>
+              <option value="fullHd">Full HD · 1920 × 1080</option>
+              <option value="qhd">QHD · 2560 × 1440</option>
+              <option value="uhd">4K · 3840 × 2160</option>
+            </select>
+          </label>
+          <label>
+            Fréquence d’images
+            <select [value]="videoFps" (change)="videoFps = +$any($event.target).value">
+              <option *ngFor="let fps of [24, 25, 30, 50, 60]" [value]="fps" [selected]="videoFps === fps">
+                {{ fps }} FPS
+              </option>
+            </select>
+          </label>
+          <ng-container *ngIf="videoFormat === 'mp4'">
+            <label>
+              Qualité
+              <select [value]="videoQuality" (change)="videoQuality = $any($event.target).value">
+                <option value="standard">Standard · CRF 23</option>
+                <option value="high">Élevée · CRF 18</option>
+                <option value="maximum">Maximale · CRF 14</option>
+              </select>
+            </label>
+            <label>
+              Remplacer la transparence par
+              <span class="video-color-input">
+                <input
+                  type="color"
+                  [value]="videoBackgroundColor"
+                  (input)="videoBackgroundColor = $any($event.target).value"
+                />
+                <input
+                  type="text"
+                  aria-label="Couleur de remplacement hexadécimale"
+                  pattern="^#[0-9a-fA-F]{6}$"
+                  maxlength="7"
+                  [value]="videoBackgroundColor"
+                  (input)="videoBackgroundColor = $any($event.target).value"
+                />
+              </span>
+            </label>
+          </ng-container>
+        </div>
+        <dl class="video-export-summary">
+          <div>
+            <dt>Format / codec</dt>
+            <dd>{{ videoFormat.toUpperCase() }} · {{ videoCodecLabel }}</dd>
+          </div>
+          <div>
+            <dt>Dimensions effectives</dt>
+            <dd>{{ videoEffectiveDimensions.width }} × {{ videoEffectiveDimensions.height }}</dd>
+          </div>
+          <div>
+            <dt>Fréquence</dt>
+            <dd>{{ videoFps }} FPS</dd>
+          </div>
+          <div>
+            <dt>Durée</dt>
+            <dd>{{ project.duration.toFixed(2) }} s</dd>
+          </div>
+          <div>
+            <dt>Images</dt>
+            <dd>{{ videoFrameCount }}</dd>
+          </div>
+          <div>
+            <dt>Transparence</dt>
+            <dd>{{ videoFormat === 'mov' ? 'Conservée' : 'Remplacée par le fond choisi' }}</dd>
+          </div>
+        </dl>
+        <p *ngIf="videoTools && !videoTools.available" class="video-export-error">
+          FFmpeg et FFprobe sont requis. Sous Linux Mint, installez-les avec
+          <code>sudo apt install ffmpeg</code>.
+        </p>
+        <p
+          *ngIf="videoTools && videoFormat === 'mov' && !videoTools.qtrleAvailable"
+          class="video-export-error"
+        >
+          L’encodeur QTRLE n’est pas disponible dans cette installation de FFmpeg.
+        </p>
+        <p
+          *ngIf="videoTools && videoFormat === 'mp4' && !videoTools.libx264Available"
+          class="video-export-error"
+        >
+          L’encodeur libx264 n’est pas disponible dans cette installation de FFmpeg.
+        </p>
+        <p *ngIf="!videoTools" class="video-export-note">
+          L’export vidéo est disponible dans la version desktop.
+        </p>
+        <p *ngIf="videoExportError" class="video-export-error">{{ videoExportError }}</p>
+        <footer class="video-export-actions">
+          <button type="button" (click)="closeVideoExport()">Annuler</button>
+          <button
+            type="button"
+            class="primary"
+            [disabled]="
+              !videoTools?.available ||
+              (videoFormat === 'mov' && !videoTools?.qtrleAvailable) ||
+              (videoFormat === 'mp4' && !videoTools?.libx264Available)
+            "
+            (click)="exportVideo()"
+          >
+            Exporter…
+          </button>
+        </footer>
+      </ng-container>
+      <ng-container *ngIf="videoExportStatus === 'rendering' || videoExportStatus === 'finalizing'">
+        <p class="video-export-status">
+          {{
+            videoExportStatus === 'rendering'
+              ? 'Génération et encodage des images…'
+              : 'Finalisation du fichier vidéo…'
+          }}
+        </p>
+        <progress max="100" [value]="videoProgress.percent"></progress>
+        <div class="video-progress-details">
+          <strong>{{ videoProgress.percent | number: '1.0-1' }} %</strong>
+          <span
+            >{{ videoProgress.generatedFrames }} images générées · {{ videoProgress.encodedFrames }} encodées
+            / {{ videoProgress.totalFrames }}</span
+          >
+          <span
+            >Écoulé {{ formatElapsed(videoProgress.elapsedSeconds) }} · restant
+            {{
+              videoProgress.remainingSeconds === null ? '—' : formatElapsed(videoProgress.remainingSeconds)
+            }}</span
+          >
+        </div>
+        <footer class="video-export-actions">
+          <button type="button" class="danger" (click)="cancelVideoExport()">Annuler l’export</button>
+        </footer>
+      </ng-container>
+      <ng-container *ngIf="videoExportStatus === 'complete' && videoResult">
+        <p class="video-export-success">Export terminé avec succès.</p>
+        <p class="video-export-path">{{ videoResult.outputPath }}</p>
+        <dl class="video-export-summary">
+          <div>
+            <dt>Fichier</dt>
+            <dd>{{ formatFileSize(videoResult.size) }}</dd>
+          </div>
+          <div>
+            <dt>Durée</dt>
+            <dd>{{ videoResult.duration.toFixed(3) }} s</dd>
+          </div>
+          <div>
+            <dt>Dimensions</dt>
+            <dd>{{ videoResult.width }} × {{ videoResult.height }}</dd>
+          </div>
+          <div>
+            <dt>Fréquence</dt>
+            <dd>{{ videoResult.fps }} FPS · {{ videoResult.frameCount }} images</dd>
+          </div>
+        </dl>
+        <footer class="video-export-actions">
+          <button type="button" (click)="closeVideoExport()">Fermer</button>
+          <button type="button" class="primary" (click)="openExportFolder()">Ouvrir le dossier</button>
+        </footer>
+      </ng-container>
+      <ng-container *ngIf="videoExportStatus === 'error'">
+        <p class="video-export-error">{{ videoExportError }}</p>
+        <footer class="video-export-actions">
+          <button type="button" (click)="closeVideoExport()">Fermer</button>
+          <button type="button" class="primary" (click)="videoExportStatus = 'configuring'">Réessayer</button>
+        </footer>
+      </ng-container>
     </section>
   </div>
   <input

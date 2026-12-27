@@ -3,15 +3,15 @@
 ## Source tree
 
 - `src/app/core/models/` defines the JSON project schema and built-in demonstration scene. These files have no Angular or PixiJS dependency.
-- `src/app/core/services/` owns project file operations and the typed contract for the Electron preload bridge.
+- `src/app/core/services/` owns project file operations, deterministic video frame scheduling, output dimensions and the typed contract for the Electron preload bridge.
 - `src/app/engine/animation/animation-evaluator.ts` computes the scene at an absolute time. Actions apply in project order; later actions override the same property. Evaluating a frame never mutates base object data.
-- `src/app/engine/rendering/pixi-scene-renderer.ts` preloads image textures, reuses PixiJS display objects, performs scene hit testing and selection overlays, and renders export frames at composition resolution.
+- `src/app/engine/rendering/pixi-scene-renderer.ts` preloads image textures and fonts, reuses PixiJS display objects, performs scene hit testing and selection overlays, and renders isolated export frames using the shared evaluator.
 - `src/app/engine/rendering/shape-drawing.ts` owns click-by-click vector construction state, Shift constraints, cancellation, and geometry bounds. The editor commits completed geometry as project objects; PixiJS keeps its temporary preview in a separate overlay.
 - `src/app/features/editor/` coordinates project state, file actions, playback, and the canvas interaction.
 - `src/app/features/layers/`, `inspector/`, and `timeline/` each contain a focused Angular component with separate TypeScript and template files.
 - `src/styles/` contains the shared editor presentation; editor-specific host styling is in the editor component SCSS.
-- `electron/main/` boots the desktop window, `electron/preload/` exposes approved calls, and `electron/services/` handles file dialogs and FFmpeg detection.
-- `scripts/test-model.sh` compiles the focused TypeScript tests to the operating system temporary directory and runs them with Node’s built-in test runner.
+- `electron/main/` boots the desktop window, `electron/preload/` exposes a narrow typed IPC surface, and `electron/services/video-export.cjs` streams one RGBA frame at a time to FFmpeg with pipe backpressure. FFprobe verifies the completed temporary file before it atomically replaces the selected destination.
+- `scripts/test-model.sh` compiles focused TypeScript tests to the system temporary directory and also runs real FFmpeg/FFprobe integration checks against generated MOV/MP4 files.
 
 ## Data flow
 
@@ -22,6 +22,8 @@ Position animation is represented by a generic `AnimationKeyframe<TValue>` data 
 Image files are decoded and their PixiJS textures loaded before the image object is inserted into the project. This keeps asynchronous resource errors visible and lets the layer list and renderer update together. Canvas objects are retained by project object ID and updated from evaluated state. Selection graphics are rendered in a separate overlay and excluded from export frames.
 
 Vector objects persist their path points and fill/stroke settings in the project model. Closed shapes use fill and optional stroke; lines and arrows use the stroke settings. Drawing previews are transient PixiJS graphics and are not added to project state or exported frames.
+
+Composition background color is project data; a missing field migrates to transparent to preserve legacy appearance. The checkerboard remains an editor-only style. Video frame sessions have their own PixiJS application and canvas, share the deterministic scene evaluator, and release their resources after export. They emit unpremultiplied RGBA pixels one frame at a time. Electron pipes each frame to FFmpeg; the MOV path uses QTRLE/ARGB, while MP4 composites transparency onto the user-selected color before H.264/YUV420P encoding. Frame count is `ceil(duration × FPS)` and sampled timestamps are `index / FPS`, so the terminal duration itself is excluded.
 
 ## Object pivots
 

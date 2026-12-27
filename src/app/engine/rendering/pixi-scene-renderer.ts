@@ -24,12 +24,18 @@ type DisplayRecord = {
   imageSrc?: string;
 };
 
+export interface VideoFrameSession {
+  render(time: number): Promise<Uint8Array>;
+  destroy(): void;
+}
+
 export type SelectionHandle =
   'top-left' | 'top' | 'top-right' | 'right' | 'bottom-right' | 'bottom' | 'bottom-left' | 'left' | 'rotate';
 
 /** PixiJS adapter: evaluates domain data and updates reusable display objects. */
 export class PixiSceneRenderer {
   private readonly root = new Container();
+  private readonly compositionBackground = new Graphics();
   private readonly selectionOverlay = new Graphics();
   private readonly drawingOverlay = new Graphics();
   private readonly pointLabels = new Map<string, PixiText>();
@@ -155,6 +161,8 @@ export class PixiSceneRenderer {
     }
 
     this.root.removeChildren();
+    this.updateCompositionBackground(project);
+    this.root.addChild(this.compositionBackground);
     for (const object of evaluated) {
       if (!object.visible || object.kind === 'empty') continue;
       const record = this.getRecord(object);
@@ -169,6 +177,7 @@ export class PixiSceneRenderer {
 
   async exportFrames(project: Project, frameCount: number): Promise<string[]> {
     await this.prepareImages(project);
+    await prepareTextFonts(project);
     const canvas = document.createElement('canvas');
     const exportApp = new Application();
     await exportApp.init({
@@ -181,6 +190,7 @@ export class PixiSceneRenderer {
       resolution: 1,
     });
     const exportRoot = new Container();
+    const sceneBackground = new Graphics();
     exportApp.stage.addChild(exportRoot);
     const records = new Map<string, DisplayRecord>();
     const frames: string[] = [];
@@ -188,6 +198,13 @@ export class PixiSceneRenderer {
     try {
       for (let index = 0; index < frameCount; index += 1) {
         exportRoot.removeChildren();
+        sceneBackground.clear();
+        if (project.backgroundColor) {
+          sceneBackground
+            .rect(0, 0, project.width, project.height)
+            .fill({ color: Number.parseInt(project.backgroundColor.slice(1), 16) });
+        }
+        exportRoot.addChild(sceneBackground);
         for (const object of evaluateScene(project, index / project.fps)) {
           if (!object.visible || object.kind === 'empty') continue;
           let record = records.get(object.id);
@@ -208,6 +225,7 @@ export class PixiSceneRenderer {
         const extracted = await exportApp.renderer.extract.canvas({
           target: exportApp.stage,
           frame: new Rectangle(0, 0, project.width, project.height),
+          clearColor: [0, 0, 0, 0],
         });
         frames.push(await canvasToDataUrl(extracted));
       }
@@ -215,6 +233,85 @@ export class PixiSceneRenderer {
       exportApp.destroy({ removeView: true }, { children: true });
     }
     return frames;
+  }
+
+  /** Creates an isolated output renderer that shares the deterministic scene evaluator. */
+  async createVideoFrameSession(
+    project: Project,
+    width: number,
+    height: number,
+    outputBackground: string | null,
+  ): Promise<VideoFrameSession> {
+    await this.prepareImages(project);
+    await prepareTextFonts(project);
+    const exportApp = new Application();
+    const canvas = document.createElement('canvas');
+    await exportApp.init({
+      canvas,
+      width,
+      height,
+      backgroundAlpha: 0,
+      antialias: true,
+      autoDensity: true,
+      resolution: 1,
+    });
+    const outputBackgroundGraphic = new Graphics();
+    const exportRoot = new Container();
+    const sceneBackground = new Graphics();
+    const scale = Math.min(width / project.width, height / project.height);
+    exportRoot.scale.set(scale);
+    exportRoot.position.set((width - project.width * scale) / 2, (height - project.height * scale) / 2);
+    if (outputBackground) {
+      outputBackgroundGraphic
+        .rect(0, 0, width, height)
+        .fill({ color: Number.parseInt(outputBackground.slice(1), 16) });
+      exportApp.stage.addChild(outputBackgroundGraphic);
+    }
+    exportApp.stage.addChild(exportRoot);
+    const records = new Map<string, DisplayRecord>();
+    let destroyed = false;
+
+    return {
+      render: async (time: number) => {
+        if (destroyed) throw new Error('Video frame session has already been released.');
+        exportRoot.removeChildren();
+        sceneBackground.clear();
+        if (project.backgroundColor) {
+          sceneBackground
+            .rect(0, 0, project.width, project.height)
+            .fill({ color: Number.parseInt(project.backgroundColor.slice(1), 16) });
+        }
+        exportRoot.addChild(sceneBackground);
+        for (const object of evaluateScene(project, time)) {
+          if (!object.visible || object.kind === 'empty') continue;
+          let record = records.get(object.id);
+          if (
+            !record ||
+            record.kind !== object.kind ||
+            (object.kind === 'image' && record.imageSrc !== object.src)
+          ) {
+            record?.container.destroy({ children: true });
+            record = this.createRecord(object);
+            if (record) records.set(object.id, record);
+          }
+          if (!record) continue;
+          this.updateDisplayObject(record, object);
+          exportRoot.addChild(record.container);
+        }
+        exportApp.renderer.render(exportApp.stage);
+        const extracted = exportApp.renderer.extract.pixels({
+          target: exportApp.stage,
+          frame: new Rectangle(0, 0, width, height),
+          clearColor: [0, 0, 0, 0],
+        });
+        return new Uint8Array(extracted.pixels);
+      },
+      destroy: () => {
+        if (destroyed) return;
+        destroyed = true;
+        exportApp.destroy({ removeView: true }, { children: true });
+      },
+    };
   }
 
   pickObject(project: Project, time: number, screenX: number, screenY: number): SceneObject | undefined {
@@ -337,6 +434,15 @@ export class PixiSceneRenderer {
     const record = this.createRecord(object);
     if (record) this.displayObjects.set(object.id, record);
     return record;
+  }
+
+  private updateCompositionBackground(project: Project): void {
+    this.compositionBackground.clear();
+    if (project.backgroundColor) {
+      this.compositionBackground
+        .rect(0, 0, project.width, project.height)
+        .fill({ color: Number.parseInt(project.backgroundColor.slice(1), 16) });
+    }
   }
 
   private createRecord(object: SceneObject): DisplayRecord | undefined {
@@ -702,6 +808,16 @@ function defaultTriangle(object: SceneObject): DrawingPoint[] {
     { x: object.width, y: object.height },
     { x: 0, y: object.height },
   ];
+}
+
+async function prepareTextFonts(project: Project): Promise<void> {
+  if (!document.fonts) return;
+  await Promise.all(
+    project.objects
+      .filter((object) => object.kind === 'text' && object.fontFamily)
+      .map((object) => document.fonts.load(`16px "${object.fontFamily}"`, object.text)),
+  );
+  await document.fonts.ready;
 }
 
 function localGeometryPoints(object: SceneObject): DrawingPoint[] {

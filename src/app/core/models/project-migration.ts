@@ -88,7 +88,22 @@ export function parseProjectData(value: unknown): Project {
   if (new Set(keyframeIds).size !== keyframeIds.length) {
     throw new Error('Project contains duplicate keyframe identifiers.');
   }
-  return { ...(value as unknown as Project), version: 3, objects: parsedObjects, actions: parsedActions };
+  const backgroundColor = value['backgroundColor'];
+  if (
+    backgroundColor !== undefined &&
+    backgroundColor !== null &&
+    (typeof backgroundColor !== 'string' || !/^#[0-9a-f]{6}$/i.test(backgroundColor))
+  ) {
+    throw new Error('Project contains an invalid composition background color.');
+  }
+  const compositionBackgroundColor = typeof backgroundColor === 'string' ? backgroundColor : null;
+  return {
+    ...(value as unknown as Project),
+    version: 3,
+    backgroundColor: compositionBackgroundColor,
+    objects: parsedObjects,
+    actions: parsedActions,
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

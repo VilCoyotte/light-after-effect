@@ -385,6 +385,17 @@ test('version 2 persists a locked position track and rejects duplicate key times
   assert.throws(() => parseProjectData(invalid), /invalid animation action/i);
 });
 
+test('legacy projects stay transparent while configured composition backgrounds persist', () => {
+  const project = structuredClone(createDemoProject());
+  project.backgroundColor = undefined;
+  const legacy = { ...project, version: 2 };
+  const migrated = parseProjectData(legacy);
+  assert.equal(migrated.backgroundColor, null);
+
+  project.backgroundColor = '#26384a';
+  assert.equal(parseProjectData(JSON.parse(JSON.stringify(project))).backgroundColor, '#26384a');
+});
+
 test('successive movements retain their state and different properties compose at the same time', () => {
   const project = createDemoProject();
   const object = project.objects.find((item) => item.id === 'card');

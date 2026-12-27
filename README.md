@@ -5,7 +5,7 @@ Prototype local d’animation 2D pour Linux. Le modèle métier est stocké en J
 ## Prérequis
 
 - Node.js 20.19+ et npm
-- FFmpeg (présent sur Linux Mint ; le prototype actuel exporte une séquence PNG)
+- FFmpeg et FFprobe avec les encodeurs QTRLE et libx264 (`sudo apt install ffmpeg` sous Linux Mint)
 - Environnement graphique compatible avec Electron
 
 ## Installation et démarrage
@@ -41,9 +41,12 @@ Les tests du moteur sont compilés dans le répertoire temporaire du système pu
 - Blocs d’animation déplaçables et redimensionnables dans la timeline.
 - Démonstration prête à lire, ouverture et enregistrement de projets JSON avec validation des données.
 - Export de séquence PNG avec transparence à la résolution de composition en mode desktop.
+- Export vidéo MOV/QTRLE avec canal alpha et MP4/H.264 sans audio, avec progression, annulation et contrôle FFprobe en mode desktop.
+- Fond de composition transparent ou coloré, distinct du damier d’édition.
 
 ## Limites connues
 
 - En mode navigateur, l’export ne télécharge que la première image de la séquence. L’export complet est disponible dans Electron.
-- L’export vidéo MP4/MOV/WebM et le parentage des objets ne sont pas implémentés. FFmpeg est seulement détecté par Electron.
-- L’export desktop et les séquences longues n’ont pas encore été validés dans une session Electron/Linux réelle.
+- L’export vidéo est disponible en mode desktop; le mode navigateur ne peut pas lancer FFmpeg local.
+- L’export n’a pas encore été vérifié manuellement dans Kdenlive 23.08.5 ni dans une session Electron Linux réelle.
+- L’export produit une image finale partielle lorsque la durée n’est pas un multiple exact de l’intervalle d’image : le nombre d’images est `ceil(durée × FPS)` et les instants rendus restent strictement inférieurs à la durée.

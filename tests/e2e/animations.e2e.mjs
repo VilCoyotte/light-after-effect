@@ -163,6 +163,24 @@ try {
     page.evaluate(
       `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) throw new Error('Missing ${selector}'); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`,
     );
+  await click('.video-export-trigger');
+  const videoDialogState = await page.evaluate(
+    `(() => ({ visible: Boolean(document.querySelector('.video-export-dialog')), selectedFormat: document.querySelector('.video-export-options select')?.value, selectedResolution: document.querySelectorAll('.video-export-options select')[1]?.value, selectedFps: document.querySelectorAll('.video-export-options select')[2]?.value, desktopNotice: document.querySelector('.video-export-note')?.textContent }))()`,
+  );
+  assert.equal(videoDialogState.visible, true, 'video export opens a visible configuration dialog');
+  assert.equal(videoDialogState.selectedFormat, 'mov', 'MOV is selected by default');
+  assert.equal(videoDialogState.selectedResolution, 'fullHd', 'Full HD is selected by default');
+  assert.equal(videoDialogState.selectedFps, '30', '30 FPS is selected by default');
+  assert.match(videoDialogState.desktopNotice, /version desktop/);
+  await setSelect('.video-export-options select', 'mp4');
+  assert.equal(
+    await page.evaluate(
+      `Boolean(document.querySelector('[aria-label="Couleur de remplacement hexadécimale"]'))`,
+    ),
+    true,
+  );
+  await setSelect('.video-export-options select', 'mov');
+  await click('.video-export-header button');
   const appState = () =>
     page.evaluate(
       `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { duration: app.project.duration, actions: app.project.actions, time: app.time, message: app.animationMessage, objects: app.project.objects, dirty: app.dirty, evaluated: app.evaluatedSelected, selectedId: app.selectedId, selectedActionId: app.selectedActionId, selectedKeyframeId: app.selectedKeyframeId, pivotEditing: app.pivotEditing, pointEditing: app.pointEditing, selectedGeometryPointId: app.selectedGeometryPointId, playing: app.playing, undoDepth: app.undoHistory.length, drawingTool: app.drawingTool, desktop: !!window.lae }; })()`,
@@ -2001,6 +2019,7 @@ try {
     pointAction.keyframes.at(-1).id,
     'second timeline click reselects final keyframe',
   );
+  await delay(50);
   const finalPoint = await compositionPoint(890, 350);
   await dragCanvasPoint(finalPoint, await compositionPoint(890, 365));
   state = await appState();
@@ -2205,10 +2224,16 @@ try {
   assert.ok(state.objects.some((object) => object.kind === 'arrow'));
   assert.ok(state.objects.some((object) => object.kind === 'triangle'));
   assert.deepEqual(
-    state.actions,
-    vectorProject.actions,
+    state.actions.map(({ duration: _duration, ...action }) => action),
+    vectorProject.actions.map(({ duration: _duration, ...action }) => action),
     'reopening retains vector animations and other project actions',
   );
+  state.actions.forEach((action, index) => {
+    assert.ok(
+      Math.abs(action.duration - vectorProject.actions[index].duration) < 1e-8,
+      'reopened animation duration matches its saved keyframe span',
+    );
+  });
   assert.ok(
     state.objects
       .find((object) => object.id === drawnHorizontal.id)
@@ -2499,10 +2524,12 @@ try {
   await clickAt('.topbar button[title="Mode sélection"]');
   await clickAt('.canvas-zoom-controls button[title="Ajuster et centrer la composition"]');
   await setCanvasZoomPercent(50);
+  await delay(50);
   const selectAtFifty = await safeObjectPoint(selectableShape.id);
   await clickAtPoint(selectAtFifty);
   state = await appState();
   assert.equal(state.selectedId, selectableShape.id, 'objects remain selectable at 50 percent zoom');
+  await delay(50);
   const handleSizeAtFifty = await page.evaluate(
     `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const handles = app.renderer.getSelectionHandles(app.evaluatedSelected); return Math.hypot(handles.rotate.x - handles.top.x, handles.rotate.y - handles.top.y); })()`,
   );
@@ -2518,10 +2545,11 @@ try {
     state.objects.find((object) => object.id === selectableShape.id).x - objectBeforeScaledMove.x;
   assert.ok(
     Math.abs(scaledMoveDelta - 20) < 0.1,
-    'object movement maps screen pixels to scene coordinates at 50 percent',
+    `object movement maps screen pixels to scene coordinates at 50 percent (delta=${scaledMoveDelta})`,
   );
 
   await setCanvasZoomPercent(400);
+  await delay(50);
   const handleSizeAtFourHundred = await page.evaluate(
     `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const handles = app.renderer.getSelectionHandles(app.evaluatedSelected); return Math.hypot(handles.rotate.x - handles.top.x, handles.rotate.y - handles.top.y); })()`,
   );
@@ -2542,8 +2570,9 @@ try {
     'object movement maps screen pixels to scene coordinates at 400 percent',
   );
 
+  await verifyRealVideoEncoding(page, profile);
   console.log(
-    'E2E passed: timeline, rotation, pivot and vector regressions; canvas zoom, centered wheel, limits, controls, panning, scale-independent handles, drawing across view changes and export independence.',
+    'E2E passed: timeline, rotation, pivot, vector and point regressions; canvas navigation; video dialog; Pixi scene frames encoded and probed as real transparent MOV and opaque MP4.',
   );
 } finally {
   if (browser) {
@@ -2563,4 +2592,277 @@ async function waitForApp(page) {
     await delay(100);
   }
   throw new Error('Angular app did not become ready.');
+}
+
+async function verifyRealVideoEncoding(page, profile) {
+  const demoMode = Boolean(process.env.LAE_VIDEO_DEMO_DIR);
+  const outputWidth = demoMode ? 640 : 120;
+  const outputHeight = demoMode ? 360 : 100;
+  const outputFps = demoMode ? 24 : 10;
+  const outputFrameCount = demoMode ? 24 : 3;
+  const projectDuration = demoMode ? 1 : 0.3;
+  const animationDuration = demoMode ? 0.8 : 0.2;
+  const frameSet = await page.evaluate(`(async () => {
+    const outputWidth = ${outputWidth};
+    const outputHeight = ${outputHeight};
+    const outputFps = ${outputFps};
+    const outputFrameCount = ${outputFrameCount};
+    const projectDuration = ${projectDuration};
+    const animationDuration = ${animationDuration};
+    const app = window.ng.getComponent(document.querySelector('lae-root'));
+    const pngCanvas = document.createElement('canvas');
+    pngCanvas.width = 8; pngCanvas.height = 8;
+    const pngContext = pngCanvas.getContext('2d');
+    pngContext.fillStyle = '#22aa55'; pngContext.fillRect(0, 0, 8, 8);
+    pngContext.clearRect(0, 0, 2, 8);
+    pngContext.globalAlpha = 0.5; pngContext.fillStyle = '#ffffff'; pngContext.fillRect(2, 0, 2, 8);
+    const imageSrc = pngCanvas.toDataURL('image/png');
+    const object = (id, kind, x, y, width, height, color) => ({
+      id, name: id, kind, x, y, width, height, scaleX: 1, scaleY: 1, rotation: 0,
+      pivotX: 50, pivotY: 50, pivotOffsetX: 0, pivotOffsetY: 0, pivotLocked: false,
+      opacity: 1, color, text: '', visible: true, locked: false, fillEnabled: true,
+      strokeEnabled: false, strokeColor: '#ffffff', strokeWidth: 2, strokeStyle: 'solid',
+    });
+    const solid = object('solid', 'rect', 10, 10, 30, 30, '#e02814');
+    solid.rotation = 0.12;
+    const semi = object('semi', 'circle', 60, 12, 30, 30, '#30c0e0');
+    semi.opacity = 0.5; semi.pivotX = 25; semi.pivotY = 70; semi.pivotLocked = false;
+    const image = object('png', 'image', 88, 8, 24, 24, '#ffffff'); image.src = imageSrc;
+    const text = object('text', 'text', 12, 50, 55, 24, '#ffffff'); text.text = 'Export'; text.fontFamily = 'Arial';
+    const line = object('line', 'line', 10, 82, 45, 0, '#f2b77f');
+    line.fillEnabled = false; line.strokeEnabled = true;
+    line.geometryPoints = [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 45, y: 0 }];
+    const project = {
+      version: 3, name: 'video reference', width: 120, height: 100, fps: outputFps, duration: projectDuration,
+      backgroundColor: null, objects: [solid, semi, image, text, line], actions: [
+        { id: 'move', kind: 'move', target: 'solid', start: 0, duration: animationDuration, locked: false,
+          keyframes: [{ id: 'm0', time: 0, value: [10, 10] }, { id: 'm1', time: animationDuration, value: [15, 10] }] },
+        { id: 'rotate', kind: 'rotate', target: 'semi', start: 0, duration: animationDuration,
+          from: [0], to: [0.7], ease: 'linear' },
+        { id: 'fade', kind: 'fade', target: 'text', start: 0, duration: animationDuration,
+          from: [1], to: [0.5], ease: 'linear' },
+        { id: 'point-b', kind: 'point', target: 'line', pointId: 'b', start: 0, duration: animationDuration,
+          locked: false, keyframes: [{ id: 'p0', time: 0, value: [45, 0] }, { id: 'p1', time: animationDuration, value: [45, 12] }] },
+      ],
+    };
+    const render = async (backgroundColor) => {
+      const session = await app.renderer.createVideoFrameSession(project, outputWidth, outputHeight, backgroundColor);
+      try {
+        const frames = [];
+        for (let index = 0; index < outputFrameCount; index += 1) {
+          const bytes = await session.render(index / outputFps);
+          let binary = '';
+          for (let offset = 0; offset < bytes.length; offset += 32_768) {
+            binary += String.fromCharCode(...bytes.subarray(offset, offset + 32_768));
+          }
+          frames.push(btoa(binary));
+        }
+        return frames;
+      } finally { session.destroy(); }
+    };
+    const emptyProject = { ...project, objects: [], actions: [] };
+    const emptySession = await app.renderer.createVideoFrameSession(emptyProject, outputWidth, outputHeight, null);
+    let emptyPixel;
+    try { emptyPixel = Array.from((await emptySession.render(0)).subarray(0, 4)); }
+    finally { emptySession.destroy(); }
+    return { mov: await render(null), mp4: await render('#203040'), emptyPixel,
+      width: outputWidth, height: outputHeight, fps: outputFps, frameCount: outputFrameCount };
+  })()`);
+  assert.equal(frameSet.mov.length, frameSet.frameCount, 'deterministic composition frames are rendered');
+  const firstFramePixels = Buffer.from(frameSet.mov[0], 'base64');
+  assert.equal(
+    firstFramePixels[(frameSet.height - 1) * frameSet.width * 4 + (frameSet.width - 1) * 4 + 3],
+    0,
+    `Pixi video frames keep transparent background pixels (empty RGBA=${frameSet.emptyPixel})`,
+  );
+  const directory = process.env.LAE_VIDEO_DEMO_DIR ?? join(profile, 'video-reference');
+  await mkdir(directory, { recursive: true });
+  const movPath = join(directory, 'référence alpha.mov');
+  const mp4Path = join(directory, 'référence opaque.mp4');
+  await encodeRawFrames(frameSet.mov, movPath, 'mov', frameSet.width, frameSet.height, frameSet.fps);
+  await encodeRawFrames(frameSet.mp4, mp4Path, 'mp4', frameSet.width, frameSet.height, frameSet.fps);
+
+  const movProbe = JSON.parse(
+    await runCapture('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', movPath]),
+  );
+  const movVideo = movProbe.streams.find((stream) => stream.codec_type === 'video');
+  assert.equal(movVideo.codec_name, 'qtrle');
+  assert.equal(movVideo.pix_fmt, 'argb');
+  assert.equal(movVideo.width, frameSet.width);
+  assert.equal(movVideo.height, frameSet.height);
+  assert.equal(movVideo.avg_frame_rate, `${frameSet.fps}/1`);
+  assert.equal(movVideo.nb_frames, String(frameSet.frameCount));
+  assert.deepEqual(
+    movProbe.streams.map((stream) => stream.codec_type),
+    ['video'],
+  );
+  const movPixels = await runCaptureBuffer('ffmpeg', [
+    '-v',
+    'error',
+    '-i',
+    movPath,
+    '-frames:v',
+    '1',
+    '-f',
+    'rawvideo',
+    '-pix_fmt',
+    'rgba',
+    'pipe:1',
+  ]);
+  const pixel = (buffer, x, y, channels = 4) => [
+    ...buffer.subarray((y * frameSet.width + x) * channels, (y * frameSet.width + x + 1) * channels),
+  ];
+  const pixelInComposition = (buffer, x, y, channels = 4) => {
+    const scale = Math.min(frameSet.width / 120, frameSet.height / 100);
+    const offsetX = (frameSet.width - 120 * scale) / 2;
+    const offsetY = (frameSet.height - 100 * scale) / 2;
+    return pixel(buffer, Math.round(offsetX + x * scale), Math.round(offsetY + y * scale), channels);
+  };
+  assert.equal(
+    pixelInComposition(movPixels, 119, 99)[3],
+    0,
+    'transparent composition background is preserved',
+  );
+  assert.equal(pixelInComposition(movPixels, 15, 15)[3], 255, 'opaque vector content stays opaque');
+  const pngRegionAlpha = [];
+  for (let y = 0; y < 22; y += 1) {
+    for (let x = 74; x < 104; x += 1) pngRegionAlpha.push(pixelInComposition(movPixels, x, y)[3]);
+  }
+  assert.ok(pngRegionAlpha.includes(0), 'transparent pixels in the imported PNG remain transparent');
+  assert.ok(
+    pngRegionAlpha.some((alpha) => alpha > 110 && alpha < 145),
+    'partially transparent pixels in the imported PNG remain partially transparent',
+  );
+  const semiAlpha = pixelInComposition(movPixels, 60, 12)[3];
+  const semiPixel = pixelInComposition(movPixels, 60, 12);
+  assert.ok(
+    semiAlpha > 110 &&
+      semiAlpha < 145 &&
+      Math.abs(semiPixel[0] - 48) < 10 &&
+      Math.abs(semiPixel[1] - 192) < 10 &&
+      Math.abs(semiPixel[2] - 224) < 10,
+    `semi-transparent vector content retains straight RGB and alpha (${semiPixel})`,
+  );
+  const opacity = semiPixel[3] / 255;
+  for (const background of [16, 240]) {
+    const expected = [48, 192, 224].map((component) => component * opacity + background * (1 - opacity));
+    const composed = semiPixel
+      .slice(0, 3)
+      .map((component) => component * opacity + background * (1 - opacity));
+    assert.ok(
+      composed.every((component, index) => Math.abs(component - expected[index]) < 8),
+      `MOV partially transparent pixels composite cleanly over ${background < 100 ? 'dark' : 'light'} backgrounds`,
+    );
+  }
+  const edgeAlphas = [];
+  for (let y = 0; y < 34; y += 1)
+    for (let x = 0; x < 34; x += 1) {
+      const alpha = pixelInComposition(movPixels, x, y)[3];
+      if (alpha > 0 && alpha < 255) edgeAlphas.push(alpha);
+    }
+  assert.ok(edgeAlphas.length > 0, 'antialiased vector edges retain partial alpha');
+
+  const mp4Probe = JSON.parse(
+    await runCapture('ffprobe', ['-v', 'error', '-show_streams', '-show_format', '-of', 'json', mp4Path]),
+  );
+  const mp4Video = mp4Probe.streams.find((stream) => stream.codec_type === 'video');
+  assert.equal(mp4Video.codec_name, 'h264');
+  assert.equal(mp4Video.pix_fmt, 'yuv420p');
+  assert.equal(mp4Video.width, frameSet.width);
+  assert.equal(mp4Video.height, frameSet.height);
+  assert.equal(mp4Video.avg_frame_rate, `${frameSet.fps}/1`);
+  assert.equal(mp4Video.nb_frames, String(frameSet.frameCount));
+  assert.deepEqual(
+    mp4Probe.streams.map((stream) => stream.codec_type),
+    ['video'],
+  );
+  const mp4Pixels = await runCaptureBuffer('ffmpeg', [
+    '-v',
+    'error',
+    '-i',
+    mp4Path,
+    '-frames:v',
+    '1',
+    '-f',
+    'rawvideo',
+    '-pix_fmt',
+    'rgb24',
+    'pipe:1',
+  ]);
+  const background = pixelInComposition(mp4Pixels, 119, 99, 3);
+  assert.ok(
+    Math.abs(background[0] - 32) < 8 && Math.abs(background[1] - 48) < 8 && Math.abs(background[2] - 64) < 8,
+    `transparent pixels are composed onto the selected MP4 color (${background})`,
+  );
+  assert.equal(frameSet.mov[0].length > 0, true);
+}
+
+async function encodeRawFrames(encodedFrames, outputPath, format, width, height, fps) {
+  const args = [
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-y',
+    '-f',
+    'rawvideo',
+    '-pixel_format',
+    'rgba',
+    '-video_size',
+    `${width}x${height}`,
+    '-framerate',
+    String(fps),
+    '-i',
+    'pipe:0',
+    '-frames:v',
+    String(encodedFrames.length),
+    '-an',
+  ];
+  if (format === 'mov') args.push('-c:v', 'qtrle', '-pix_fmt', 'argb', '-f', 'mov');
+  else
+    args.push(
+      '-c:v',
+      'libx264',
+      '-pix_fmt',
+      'yuv420p',
+      '-crf',
+      '18',
+      '-preset',
+      'medium',
+      '-movflags',
+      '+faststart',
+      '-f',
+      'mp4',
+    );
+  args.push(outputPath);
+  const child = spawn('ffmpeg', args, { stdio: ['pipe', 'ignore', 'pipe'] });
+  let stderr = '';
+  child.stderr.on('data', (chunk) => (stderr += chunk));
+  const closed = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code) => (code === 0 ? resolve() : reject(new Error(`FFmpeg failed: ${stderr}`))));
+  });
+  for (const encodedFrame of encodedFrames) {
+    if (!child.stdin.write(Buffer.from(encodedFrame, 'base64')))
+      await new Promise((resolve) => child.stdin.once('drain', resolve));
+  }
+  child.stdin.end();
+  await closed;
+}
+
+function runCapture(command, args) {
+  return runCaptureBuffer(command, args).then((output) => output.toString('utf8'));
+}
+
+function runCaptureBuffer(command, args) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const output = [];
+    let stderr = '';
+    child.stdout.on('data', (chunk) => output.push(chunk));
+    child.stderr.on('data', (chunk) => (stderr += chunk));
+    child.once('error', reject);
+    child.once('close', (code) =>
+      code === 0 ? resolve(Buffer.concat(output)) : reject(new Error(`${command} failed: ${stderr}`)),
+    );
+  });
 }

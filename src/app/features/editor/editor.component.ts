@@ -15,6 +15,13 @@ import type {
 } from '../../core/models/project.model';
 import { createDemoProject } from '../../core/models/demo-project';
 import { ProjectFileService } from '../../core/services/project-file.service';
+import {
+  VideoExportService,
+  type VideoExportResult,
+  type VideoFormat,
+  type VideoQuality,
+  type VideoResolutionPreset,
+} from '../../core/services/video-export.service';
 import { evaluateScene } from '../../engine/animation/animation-evaluator';
 import {
   createAnimationKeyframe,
@@ -110,6 +117,30 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   zoom = 0.56;
   zoomInput = '56';
   timelineHeight = 250;
+  videoExportOpen = false;
+  videoFormat: VideoFormat = 'mov';
+  videoResolution: VideoResolutionPreset = 'fullHd';
+  videoFps = 30;
+  videoQuality: VideoQuality = 'high';
+  videoBackgroundColor = '#000000';
+  videoTools: {
+    available: boolean;
+    ffprobeAvailable: boolean;
+    qtrleAvailable: boolean;
+    libx264Available: boolean;
+  } | null = null;
+  videoExportStatus: 'configuring' | 'rendering' | 'finalizing' | 'complete' | 'error' = 'configuring';
+  videoExportError = '';
+  videoExportPath = '';
+  videoProgress = {
+    generatedFrames: 0,
+    encodedFrames: 0,
+    totalFrames: 0,
+    elapsedSeconds: 0,
+    remainingSeconds: null as number | null,
+    percent: 0,
+  };
+  videoResult: VideoExportResult | null = null;
   shapeMenuOpen = false;
   shapeMenuLeft = 8;
   shapeMenuTop = 58;
@@ -130,6 +161,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private interaction: CanvasInteraction | null = null;
   private readonly renderer = new PixiSceneRenderer();
   private readonly projectFiles = inject(ProjectFileService);
+  private readonly videoExports = inject(VideoExportService);
   private readonly host = inject(ElementRef<HTMLElement>);
   private readonly zone = inject(NgZone);
   private readonly changeDetector = inject(ChangeDetectorRef);
@@ -1412,6 +1444,129 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       this.changeDetector.detectChanges();
     }
     this.timelinePanel?.syncProjectState(this.project, this.time);
+  }
+
+  async openVideoExport(): Promise<void> {
+    this.videoExportOpen = true;
+    this.videoExportStatus = 'configuring';
+    this.videoExportError = '';
+    this.videoResult = null;
+    try {
+      this.videoTools = window.lae ? await window.lae.checkFfmpeg() : null;
+    } catch (error) {
+      this.videoTools = {
+        available: false,
+        ffprobeAvailable: false,
+        qtrleAvailable: false,
+        libx264Available: false,
+      };
+      this.videoExportError = error instanceof Error ? error.message : 'La vérification de FFmpeg a échoué.';
+    }
+  }
+
+  closeVideoExport(): void {
+    if (this.videoExportStatus === 'rendering' || this.videoExportStatus === 'finalizing') return;
+    this.videoExportOpen = false;
+  }
+
+  get videoEffectiveDimensions() {
+    return this.videoExports.calculateDimensions(
+      this.project.width,
+      this.project.height,
+      this.videoResolution,
+    );
+  }
+
+  get videoFrameCount(): number {
+    return this.videoExports.frameCount(this.project.duration, this.videoFps);
+  }
+
+  get videoCodecLabel(): string {
+    return this.videoFormat === 'mov' ? 'QTRLE · ARGB' : 'H.264 / libx264 · YUV420P';
+  }
+
+  setCompositionBackground(value: string): void {
+    const color = value || null;
+    if (this.project.backgroundColor === color) return;
+    this.project.backgroundColor = color;
+    this.changed();
+  }
+
+  async exportVideo(): Promise<void> {
+    if (this.videoExportStatus === 'rendering' || this.videoExportStatus === 'finalizing') return;
+    this.videoExportError = '';
+    this.videoResult = null;
+    this.videoExportStatus = 'rendering';
+    this.videoProgress = {
+      generatedFrames: 0,
+      encodedFrames: 0,
+      totalFrames: this.videoFrameCount,
+      elapsedSeconds: 0,
+      remainingSeconds: null,
+      percent: 0,
+    };
+    try {
+      const result = await this.videoExports.export(
+        this.project,
+        this.renderer,
+        {
+          format: this.videoFormat,
+          quality: this.videoQuality,
+          resolution: this.videoResolution,
+          fps: this.videoFps,
+          backgroundColor: this.videoBackgroundColor,
+        },
+        (outputPath, _width, _height, frameCount) => {
+          this.videoExportPath = outputPath;
+          this.videoProgress.totalFrames = frameCount;
+        },
+        (progress) => {
+          this.videoProgress = progress;
+          if (progress.percent >= 99 && progress.generatedFrames >= progress.totalFrames) {
+            this.videoExportStatus = 'finalizing';
+          }
+          this.changeDetector.detectChanges();
+        },
+      );
+      if (!result) {
+        this.videoExportStatus = 'configuring';
+        return;
+      }
+      this.videoResult = result;
+      this.videoProgress.percent = 100;
+      this.videoExportStatus = 'complete';
+    } catch (error) {
+      this.videoExportStatus = 'error';
+      this.videoExportError = error instanceof Error ? error.message : 'L’export vidéo a échoué.';
+    }
+    this.changeDetector.detectChanges();
+  }
+
+  async cancelVideoExport(): Promise<void> {
+    if (this.videoExportStatus !== 'rendering' && this.videoExportStatus !== 'finalizing') return;
+    this.videoExportStatus = 'finalizing';
+    try {
+      await window.lae?.cancelVideoExport();
+    } finally {
+      this.videoExportStatus = 'error';
+      this.videoExportError = 'Export annulé. Le fichier temporaire a été supprimé.';
+      this.changeDetector.detectChanges();
+    }
+  }
+
+  async openExportFolder(): Promise<void> {
+    if (this.videoResult) await window.lae?.openExportFolder(this.videoResult.outputPath);
+  }
+
+  formatElapsed(seconds: number): string {
+    if (!Number.isFinite(seconds)) return '—';
+    const minutes = Math.floor(seconds / 60);
+    return `${minutes}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+  }
+
+  formatFileSize(bytes: number): string {
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} Ko`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
   }
   seek(t: number) {
     if (this.pivotEditing) return;

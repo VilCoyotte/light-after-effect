@@ -77,14 +77,11 @@ button:hover,
   font-weight: 500;
 }
 .logo {
-  width: 26px;
-  height: 26px;
-  background: #9682ff;
-  color: #15151b;
-  display: grid;
-  place-items: center;
-  border-radius: 8px;
-  font-size: 19px;
+  display: block;
+  flex: 0 0 auto;
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
 }
 .project-name {
   flex: 0 0 auto;
