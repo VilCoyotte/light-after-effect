@@ -15,7 +15,7 @@ npm install
 npm run electron
 ```
 
-Pour le développement de l’interface : `npm start`, puis ouvrir l’adresse locale affichée. Les dialogues natifs et l’export de séquence sont disponibles en mode desktop.
+Pour lancer l’application Angular : `npm start`, puis ouvrir l’adresse locale affichée. Cette commande démarre l’interface Angular et le service FFmpeg local requis pour l’export vidéo. MOV conserve l’alpha de la composition ; MP4 applique le fond sélectionné.
 
 ## Vérification et qualité
 
@@ -41,12 +41,12 @@ Les tests du moteur sont compilés dans le répertoire temporaire du système pu
 - Blocs d’animation déplaçables et redimensionnables dans la timeline.
 - Démonstration prête à lire, ouverture et enregistrement de projets JSON avec validation des données.
 - Export de séquence PNG avec transparence à la résolution de composition en mode desktop.
-- Export vidéo MOV/QTRLE avec canal alpha et MP4/H.264 sans audio, avec progression, annulation et contrôle FFprobe en mode desktop.
+- Export vidéo depuis Angular via FFmpeg local : MOV/QTRLE avec canal alpha et MP4/H.264, avec progression, annulation et téléchargement.
 - Fond de composition transparent ou coloré, distinct du damier d’édition.
 
 ## Limites connues
 
-- En mode navigateur, l’export ne télécharge que la première image de la séquence. L’export complet est disponible dans Electron.
-- L’export vidéo est disponible en mode desktop; le mode navigateur ne peut pas lancer FFmpeg local.
+- En mode navigateur, l’export de séquence PNG ne télécharge que la première image.
+- L’export vidéo Angular nécessite FFmpeg avec les encodeurs QTRLE pour MOV et libx264 pour MP4.
 - L’export n’a pas encore été vérifié manuellement dans Kdenlive 23.08.5 ni dans une session Electron Linux réelle.
 - L’export produit une image finale partielle lorsque la durée n’est pas un multiple exact de l’intervalle d’image : le nombre d’images est `ceil(durée × FPS)` et les instants rendus restent strictement inférieurs à la durée.

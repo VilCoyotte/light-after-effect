@@ -118,11 +118,15 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   zoomInput = '56';
   timelineHeight = 250;
   videoExportOpen = false;
+  videoFileName = '';
   videoFormat: VideoFormat = 'mov';
   videoResolution: VideoResolutionPreset = 'fullHd';
   videoFps = 30;
   videoQuality: VideoQuality = 'high';
   videoBackgroundColor = '#000000';
+  videoExportDesktopMode = false;
+  browserVideoFormats: VideoFormat[] = [];
+  videoToolsChecking = false;
   videoTools: {
     available: boolean;
     ffprobeAvailable: boolean;
@@ -1448,11 +1452,41 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
 
   async openVideoExport(): Promise<void> {
     this.videoExportOpen = true;
+    this.videoFileName = this.project.name;
     this.videoExportStatus = 'configuring';
     this.videoExportError = '';
     this.videoResult = null;
+    this.videoExportDesktopMode = Boolean(window.lae);
+    this.videoTools = null;
+    this.videoToolsChecking = false;
+    this.browserVideoFormats = [];
+    if (!this.videoExportDesktopMode) {
+      this.videoToolsChecking = true;
+      try {
+        this.videoTools = await this.videoExports.checkBrowserEncoder();
+        if (this.videoTools.qtrleAvailable) this.browserVideoFormats.push('mov');
+        if (this.videoTools.libx264Available) this.browserVideoFormats.push('mp4');
+      } catch (error) {
+        this.videoTools = {
+          available: false,
+          ffprobeAvailable: false,
+          qtrleAvailable: false,
+          libx264Available: false,
+        };
+        this.videoExportError =
+          error instanceof Error ? error.message : 'Le service vidéo local est indisponible.';
+      } finally {
+        this.videoToolsChecking = false;
+        this.changeDetector.detectChanges();
+      }
+      if (!this.browserVideoFormats.includes(this.videoFormat)) {
+        this.videoFormat = this.browserVideoFormats[0] ?? 'mov';
+      }
+      return;
+    }
+    this.videoToolsChecking = true;
     try {
-      this.videoTools = window.lae ? await window.lae.checkFfmpeg() : null;
+      this.videoTools = await window.lae!.checkFfmpeg();
     } catch (error) {
       this.videoTools = {
         available: false,
@@ -1461,6 +1495,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         libx264Available: false,
       };
       this.videoExportError = error instanceof Error ? error.message : 'La vérification de FFmpeg a échoué.';
+    } finally {
+      this.videoToolsChecking = false;
+      this.changeDetector.detectChanges();
     }
   }
 
@@ -1482,7 +1519,15 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   get videoCodecLabel(): string {
-    return this.videoFormat === 'mov' ? 'QTRLE · ARGB' : 'H.264 / libx264 · YUV420P';
+    if (this.videoFormat === 'mov') return 'QTRLE · ARGB';
+    return 'H.264 / libx264 · YUV420P';
+  }
+
+  get canExportConfiguredVideo(): boolean {
+    return Boolean(
+      this.videoTools?.available &&
+      (this.videoFormat === 'mov' ? this.videoTools.qtrleAvailable : this.videoTools.libx264Available),
+    );
   }
 
   setCompositionBackground(value: string): void {
@@ -1511,6 +1556,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         this.renderer,
         {
           format: this.videoFormat,
+          fileName: this.videoFileName,
           quality: this.videoQuality,
           resolution: this.videoResolution,
           fps: this.videoFps,
@@ -1545,6 +1591,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   async cancelVideoExport(): Promise<void> {
     if (this.videoExportStatus !== 'rendering' && this.videoExportStatus !== 'finalizing') return;
     this.videoExportStatus = 'finalizing';
+    await this.videoExports.cancelBrowserExport();
     try {
       await window.lae?.cancelVideoExport();
     } finally {

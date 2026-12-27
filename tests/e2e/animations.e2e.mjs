@@ -126,10 +126,14 @@ const debugPort = await unusedPort();
 const profile = await mkdtemp(join(tmpdir(), 'lae-e2e-'));
 const downloads = join(profile, 'downloads');
 await mkdir(downloads);
-const app = spawn('./node_modules/.bin/ng', ['serve', '--host', '127.0.0.1', '--port', String(serverPort)], {
-  cwd: root,
-  stdio: 'ignore',
-});
+const app = spawn(
+  process.execPath,
+  ['scripts/start-angular.cjs', '--host', '127.0.0.1', '--port', String(serverPort)],
+  {
+    cwd: root,
+    stdio: 'ignore',
+  },
+);
 let browser;
 try {
   await waitFor(`http://127.0.0.1:${serverPort}`, app);
@@ -165,22 +169,92 @@ try {
     );
   await click('.video-export-trigger');
   const videoDialogState = await page.evaluate(
-    `(() => ({ visible: Boolean(document.querySelector('.video-export-dialog')), selectedFormat: document.querySelector('.video-export-options select')?.value, selectedResolution: document.querySelectorAll('.video-export-options select')[1]?.value, selectedFps: document.querySelectorAll('.video-export-options select')[2]?.value, desktopNotice: document.querySelector('.video-export-note')?.textContent }))()`,
+    `(async () => { const app = window.ng.getComponent(document.querySelector('lae-root')); for (let attempt = 0; attempt < 100 && app.videoToolsChecking; attempt++) await new Promise(resolve => setTimeout(resolve, 50)); const select = document.querySelector('.video-export-options select'); return { visible: Boolean(document.querySelector('.video-export-dialog')), selectedFormat: select?.value, formatOptions: [...(select?.options ?? [])].map(option => ({ value: option.value, selected: option.selected, text: option.textContent })), componentFormat: app.videoFormat, selectedResolution: document.querySelectorAll('.video-export-options select')[1]?.value, selectedFps: document.querySelectorAll('.video-export-options select')[2]?.value, browserFormats: app.browserVideoFormats, desktopMode: app.videoExportDesktopMode, encoderAvailable: app.videoTools?.available }; })()`,
   );
   assert.equal(videoDialogState.visible, true, 'video export opens a visible configuration dialog');
-  assert.equal(videoDialogState.selectedFormat, 'mov', 'MOV is selected by default');
+  assert.equal(videoDialogState.desktopMode, false, 'browser mode is detected without an Electron bridge');
+  assert.equal(videoDialogState.encoderAvailable, true, 'the local FFmpeg service is available to Angular');
+  assert.ok(
+    videoDialogState.browserFormats.includes('mov'),
+    `transparent MOV is offered in Angular mode (${JSON.stringify(videoDialogState)})`,
+  );
+  assert.equal(videoDialogState.selectedFormat, 'mov', JSON.stringify(videoDialogState));
   assert.equal(videoDialogState.selectedResolution, 'fullHd', 'Full HD is selected by default');
   assert.equal(videoDialogState.selectedFps, '30', '30 FPS is selected by default');
-  assert.match(videoDialogState.desktopNotice, /version desktop/);
-  await setSelect('.video-export-options select', 'mp4');
-  assert.equal(
-    await page.evaluate(
-      `Boolean(document.querySelector('[aria-label="Couleur de remplacement hexadécimale"]'))`,
-    ),
-    true,
-  );
   await setSelect('.video-export-options select', 'mov');
-  await click('.video-export-header button');
+  await setSelect('.video-export-options label:nth-of-type(2) select', 'hd');
+  const originalProjectDuration = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const duration = app.project.duration; app.project.duration = 0.1; app.videoFps = 24; app.changeDetector.detectChanges(); return duration; })()`,
+  );
+  await click('.video-export-actions button.primary');
+  const browserExportState = await page.evaluate(
+    `(async () => { const app = window.ng.getComponent(document.querySelector('lae-root')); for (let attempt = 0; attempt < 400 && app.videoExportStatus !== 'complete' && app.videoExportStatus !== 'error'; attempt++) await new Promise(resolve => setTimeout(resolve, 25)); return { status: app.videoExportStatus, error: app.videoExportError, result: app.videoResult }; })()`,
+  );
+  assert.equal(
+    browserExportState.status,
+    'complete',
+    `browser transparent MOV export completes: ${browserExportState.error}`,
+  );
+  assert.equal(browserExportState.result.frameCount, 3, 'browser export renders the requested frame count');
+  const browserVideoPath = join(downloads, 'Animation de démonstration.mov');
+  let browserVideo;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    try {
+      browserVideo = await readFile(browserVideoPath);
+      break;
+    } catch {
+      await delay(100);
+    }
+  }
+  assert.ok(browserVideo?.length, 'browser export downloads a non-empty MOV file');
+  let browserVideoProbe;
+  for (let attempt = 0; attempt < 30; attempt++) {
+    try {
+      browserVideoProbe = JSON.parse(
+        await runCapture('ffprobe', [
+          '-v',
+          'error',
+          '-select_streams',
+          'v:0',
+          '-show_entries',
+          'stream=codec_name,width,height,pix_fmt',
+          '-of',
+          'json',
+          browserVideoPath,
+        ]),
+      );
+      break;
+    } catch {
+      await delay(100);
+    }
+  }
+  assert.ok(browserVideoProbe?.streams?.length, 'downloaded browser video is a valid, probeable file');
+  assert.equal(browserVideoProbe.streams[0].codec_name, 'qtrle');
+  assert.equal(browserVideoProbe.streams[0].pix_fmt, 'argb');
+  assert.equal(browserVideoProbe.streams[0].width, 1280);
+  assert.equal(browserVideoProbe.streams[0].height, 720);
+  const browserVideoPixels = await runCaptureBuffer('ffmpeg', [
+    '-v',
+    'error',
+    '-i',
+    browserVideoPath,
+    '-frames:v',
+    '1',
+    '-f',
+    'rawvideo',
+    '-pix_fmt',
+    'rgba',
+    'pipe:1',
+  ]);
+  assert.equal(browserVideoPixels.length, 1280 * 720 * 4, 'the decoded browser MOV has a full RGBA frame');
+  assert.equal(browserVideoPixels[3], 0, 'transparent composition pixels remain alpha zero in browser MOV');
+  assert.ok(
+    browserVideoPixels.some((alpha, index) => index % 4 === 3 && alpha > 0),
+    'visible scene content remains present in the transparent browser MOV',
+  );
+  await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); app.project.duration = ${originalProjectDuration}; app.videoExportOpen = false; app.changeDetector.detectChanges(); })()`,
+  );
   const appState = () =>
     page.evaluate(
       `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { duration: app.project.duration, actions: app.project.actions, time: app.time, message: app.animationMessage, objects: app.project.objects, dirty: app.dirty, evaluated: app.evaluatedSelected, selectedId: app.selectedId, selectedActionId: app.selectedActionId, selectedKeyframeId: app.selectedKeyframeId, pivotEditing: app.pivotEditing, pointEditing: app.pointEditing, selectedGeometryPointId: app.selectedGeometryPointId, playing: app.playing, undoDepth: app.undoHistory.length, drawingTool: app.drawingTool, desktop: !!window.lae }; })()`,

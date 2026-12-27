@@ -4,11 +4,11 @@
   "private": true,
   "description": "Éditeur d'animation 2D local",
   "scripts": {
-    "start": "ng serve",
+    "start": "node scripts/start-angular.cjs",
     "build": "ng build",
     "electron": "ng build && electron .",
     "desktop": "electron .",
-    "start:desktop": "ng serve --host 127.0.0.1",
+    "start:desktop": "node scripts/start-angular.cjs --host 127.0.0.1",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

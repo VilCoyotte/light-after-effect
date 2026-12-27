@@ -260,11 +260,35 @@
       </header>
       <ng-container *ngIf="videoExportStatus === 'configuring'">
         <div class="video-export-options">
+          <label class="video-export-filename">
+            Nom du fichier
+            <input
+              type="text"
+              aria-label="Nom du fichier vidéo"
+              maxlength="120"
+              autocomplete="off"
+              [value]="videoFileName"
+              (input)="videoFileName = $any($event.target).value"
+            />
+            <small>L’extension .{{ videoFormat }} sera ajoutée automatiquement.</small>
+          </label>
           <label>
             Format
             <select [value]="videoFormat" (change)="videoFormat = $any($event.target).value">
-              <option value="mov">MOV · Avec transparence</option>
-              <option value="mp4">MP4 · Vidéo classique</option>
+              <option *ngIf="videoExportDesktopMode" value="mov" [selected]="videoFormat === 'mov'">
+                MOV · Avec transparence
+              </option>
+              <option *ngIf="videoExportDesktopMode" value="mp4" [selected]="videoFormat === 'mp4'">
+                MP4 · Vidéo classique
+              </option>
+              <option
+                *ngFor="let format of browserVideoFormats"
+                [value]="format"
+                [selected]="videoFormat === format"
+              >
+                {{ format.toUpperCase() }} ·
+                {{ format === 'mov' ? 'QTRLE · Transparence' : 'H.264 · Vidéo classique' }}
+              </option>
             </select>
           </label>
           <label>
@@ -284,13 +308,17 @@
               </option>
             </select>
           </label>
-          <ng-container *ngIf="videoFormat === 'mp4'">
+          <ng-container *ngIf="videoFormat !== 'mov'">
             <label>
-              Qualité
+              Qualité indicative
               <select [value]="videoQuality" (change)="videoQuality = $any($event.target).value">
-                <option value="standard">Standard · CRF 23</option>
-                <option value="high">Élevée · CRF 18</option>
-                <option value="maximum">Maximale · CRF 14</option>
+                <option value="standard">
+                  {{ videoExportDesktopMode ? 'Standard · CRF 23' : 'Standard' }}
+                </option>
+                <option value="high">{{ videoExportDesktopMode ? 'Élevée · CRF 18' : 'Élevée' }}</option>
+                <option value="maximum">
+                  {{ videoExportDesktopMode ? 'Maximale · CRF 14' : 'Maximale' }}
+                </option>
               </select>
             </label>
             <label>
@@ -336,7 +364,7 @@
           </div>
           <div>
             <dt>Transparence</dt>
-            <dd>{{ videoFormat === 'mov' ? 'Conservée' : 'Remplacée par le fond choisi' }}</dd>
+            <dd>{{ videoFormat === 'mov' ? 'Conservée' : 'Fond appliqué' }}</dd>
           </div>
         </dl>
         <p *ngIf="videoTools && !videoTools.available" class="video-export-error">
@@ -344,19 +372,27 @@
           <code>sudo apt install ffmpeg</code>.
         </p>
         <p
-          *ngIf="videoTools && videoFormat === 'mov' && !videoTools.qtrleAvailable"
+          *ngIf="videoTools && videoTools.available && videoFormat === 'mov' && !videoTools.qtrleAvailable"
           class="video-export-error"
         >
           L’encodeur QTRLE n’est pas disponible dans cette installation de FFmpeg.
         </p>
         <p
-          *ngIf="videoTools && videoFormat === 'mp4' && !videoTools.libx264Available"
+          *ngIf="videoTools && videoTools.available && videoFormat === 'mp4' && !videoTools.libx264Available"
           class="video-export-error"
         >
           L’encodeur libx264 n’est pas disponible dans cette installation de FFmpeg.
         </p>
-        <p *ngIf="!videoTools" class="video-export-note">
-          L’export vidéo est disponible dans la version desktop.
+        <p *ngIf="videoToolsChecking" class="video-export-note video-export-loading" role="status">
+          <span class="video-export-spinner" aria-hidden="true"></span>
+          Vérification de FFmpeg et de ses encodeurs…
+        </p>
+        <p *ngIf="!videoExportDesktopMode && browserVideoFormats.length" class="video-export-note">
+          L’encodage utilise FFmpeg en local. MOV conserve l’alpha ; le fichier sera téléchargé par le
+          navigateur.
+        </p>
+        <p *ngIf="!videoExportDesktopMode && !browserVideoFormats.length" class="video-export-error">
+          Aucun encodeur vidéo compatible n’est disponible dans le service local.
         </p>
         <p *ngIf="videoExportError" class="video-export-error">{{ videoExportError }}</p>
         <footer class="video-export-actions">
@@ -364,11 +400,7 @@
           <button
             type="button"
             class="primary"
-            [disabled]="
-              !videoTools?.available ||
-              (videoFormat === 'mov' && !videoTools?.qtrleAvailable) ||
-              (videoFormat === 'mp4' && !videoTools?.libx264Available)
-            "
+            [disabled]="videoToolsChecking || !canExportConfiguredVideo"
             (click)="exportVideo()"
           >
             Exporter…
@@ -376,7 +408,8 @@
         </footer>
       </ng-container>
       <ng-container *ngIf="videoExportStatus === 'rendering' || videoExportStatus === 'finalizing'">
-        <p class="video-export-status">
+        <p class="video-export-status video-export-loading" role="status" aria-live="polite">
+          <span class="video-export-spinner" aria-hidden="true"></span>
           {{
             videoExportStatus === 'rendering'
               ? 'Génération et encodage des images…'
@@ -404,6 +437,9 @@
       <ng-container *ngIf="videoExportStatus === 'complete' && videoResult">
         <p class="video-export-success">Export terminé avec succès.</p>
         <p class="video-export-path">{{ videoResult.outputPath }}</p>
+        <p *ngIf="!videoExportDesktopMode" class="video-export-note">
+          Le navigateur a envoyé le fichier dans tes téléchargements.
+        </p>
         <dl class="video-export-summary">
           <div>
             <dt>Fichier</dt>
@@ -424,7 +460,9 @@
         </dl>
         <footer class="video-export-actions">
           <button type="button" (click)="closeVideoExport()">Fermer</button>
-          <button type="button" class="primary" (click)="openExportFolder()">Ouvrir le dossier</button>
+          <button *ngIf="videoExportDesktopMode" type="button" class="primary" (click)="openExportFolder()">
+            Ouvrir le dossier
+          </button>
         </footer>
       </ng-container>
       <ng-container *ngIf="videoExportStatus === 'error'">
