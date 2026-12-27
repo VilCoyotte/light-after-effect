@@ -1,4 +1,5 @@
-export type SceneObjectKind = 'empty' | 'rect' | 'circle' | 'line' | 'text' | 'image';
+export type SceneObjectKind = 'empty' | 'rect' | 'circle' | 'triangle' | 'line' | 'arrow' | 'text' | 'image';
+export type StrokeStyle = 'solid' | 'dashed' | 'dotted';
 export type AnimationKind =
   'move' | 'rotate' | 'scale' | 'fade' | 'bounce' | 'pulse' | 'shake' | 'typewriter';
 export type EasingKind = 'linear' | 'easeIn' | 'easeOut' | 'easeInOut';
@@ -20,6 +21,22 @@ export interface SceneObject {
   scaleX: number;
   scaleY: number;
   rotation: number;
+  /** Local pivot position as percentages of the object's unscaled dimensions. */
+  pivotX?: number;
+  pivotY?: number;
+  /** Composition-space correction to the pivot position, retained after pivot changes. */
+  pivotOffsetX?: number;
+  pivotOffsetY?: number;
+  /** Missing values in older projects are treated as a centered, locked pivot. */
+  pivotLocked?: boolean;
+  /** Local path vertices for triangles, lines and arrows. */
+  geometryPoints?: [number, number][];
+  fillEnabled?: boolean;
+  fillColor?: string;
+  strokeEnabled?: boolean;
+  strokeColor?: string;
+  strokeWidth?: number;
+  strokeStyle?: StrokeStyle;
   opacity: number;
   color: string;
   text: string;

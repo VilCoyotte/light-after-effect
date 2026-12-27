@@ -1,4 +1,4 @@
-<footer class="timeline">
+<footer class="timeline" [class.pivot-editing]="pivotEditing">
   <div class="transport">
     <button title="Retour au début" (click)="seekTime.emit(0)">|◀</button>
     <button title="Image précédente" (click)="seekTime.emit(time - 1 / project.fps)">◂</button>

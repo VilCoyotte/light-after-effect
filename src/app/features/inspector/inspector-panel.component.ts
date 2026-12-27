@@ -8,6 +8,7 @@ import type {
   Project,
   SceneObject,
   SceneObjectKind,
+  StrokeStyle,
 } from '../../core/models/project.model';
 
 @Component({
@@ -30,6 +31,10 @@ export class InspectorPanelComponent {
   @Input() scaleXValue = 1;
   @Input() scaleYValue = 1;
   @Input() opacityValue = 1;
+  @Input() pivotXValue = 50;
+  @Input() pivotYValue = 50;
+  @Input() pivotEditing = false;
+  @Input() pivotLocked = true;
   @Output() changed = new EventEmitter<void>();
   @Output() removeObject = new EventEmitter<string>();
   @Output() loadDemo = new EventEmitter<void>();
@@ -52,7 +57,53 @@ export class InspectorPanelComponent {
     property: 'rotation' | 'scaleX' | 'scaleY' | 'opacity';
     value: number;
   }>();
+  @Output() togglePivotEditing = new EventEmitter<void>();
+  @Output() pivotChanged = new EventEmitter<{ x?: number; y?: number }>();
   newActionKind: AnimationKind = 'move';
+
+  isVectorShape(object: SceneObject): boolean {
+    return ['rect', 'circle', 'triangle', 'line', 'arrow'].includes(object.kind);
+  }
+
+  isClosedShape(object: SceneObject): boolean {
+    return object.kind === 'rect' || object.kind === 'circle' || object.kind === 'triangle';
+  }
+
+  fillIsEnabled(object: SceneObject): boolean {
+    return object.fillEnabled ?? this.isClosedShape(object);
+  }
+
+  strokeIsEnabled(object: SceneObject): boolean {
+    return object.strokeEnabled ?? (object.kind === 'line' || object.kind === 'arrow');
+  }
+
+  vectorColor(object: SceneObject, property: 'fillColor' | 'strokeColor'): string {
+    return object[property] ?? object.color;
+  }
+
+  setVectorColor(object: SceneObject, property: 'fillColor' | 'strokeColor', color: string): void {
+    if (!/^#[0-9a-f]{6}$/i.test(color)) return;
+    object[property] = color;
+    this.changed.emit();
+  }
+
+  setManualVectorColor(object: SceneObject, property: 'fillColor' | 'strokeColor', value: string): void {
+    if (!/^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(value)) return;
+    const expanded =
+      value.length === 4 ? `#${value[1]}${value[1]}${value[2]}${value[2]}${value[3]}${value[3]}` : value;
+    this.setVectorColor(object, property, expanded);
+  }
+
+  setStrokeStyle(object: SceneObject, style: StrokeStyle): void {
+    object.strokeStyle = style;
+    this.changed.emit();
+  }
+
+  setStrokeWidth(object: SceneObject, width: number): void {
+    if (!Number.isFinite(width) || width < 0) return;
+    object.strokeWidth = width;
+    this.changed.emit();
+  }
 
   get positionLocked(): boolean {
     const selectedAction = this.selectedActions.find((action) => action.id === this.selectedActionId);

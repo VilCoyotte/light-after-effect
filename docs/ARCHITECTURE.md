@@ -6,6 +6,7 @@
 - `src/app/core/services/` owns project file operations and the typed contract for the Electron preload bridge.
 - `src/app/engine/animation/animation-evaluator.ts` computes the scene at an absolute time. Actions apply in project order; later actions override the same property. Evaluating a frame never mutates base object data.
 - `src/app/engine/rendering/pixi-scene-renderer.ts` preloads image textures, reuses PixiJS display objects, performs scene hit testing and selection overlays, and renders export frames at composition resolution.
+- `src/app/engine/rendering/shape-drawing.ts` owns click-by-click vector construction state, Shift constraints, cancellation, and geometry bounds. The editor commits completed geometry as project objects; PixiJS keeps its temporary preview in a separate overlay.
 - `src/app/features/editor/` coordinates project state, file actions, playback, and the canvas interaction.
 - `src/app/features/layers/`, `inspector/`, and `timeline/` each contain a focused Angular component with separate TypeScript and template files.
 - `src/styles/` contains the shared editor presentation; editor-specific host styling is in the editor component SCSS.
@@ -19,6 +20,16 @@ The project model is the source of truth. The editor sends a project and time to
 Position animation is represented by a generic `AnimationKeyframe<TValue>` data shape, currently instantiated with an `[x, y]` tuple. The evaluator sorts and linearly interpolates those frames at absolute project time. Keyframe edits are routed through the editor so scene dragging, inspector edits, timeline edits, lock checks, and undo/redo share the same project data. Other animation kinds retain their existing from/to tween representation.
 
 Image files are decoded and their PixiJS textures loaded before the image object is inserted into the project. This keeps asynchronous resource errors visible and lets the layer list and renderer update together. Canvas objects are retained by project object ID and updated from evaluated state. Selection graphics are rendered in a separate overlay and excluded from export frames.
+
+Vector objects persist their path points and fill/stroke settings in the project model. Closed shapes use fill and optional stroke; lines and arrows use the stroke settings. Drawing previews are transient PixiJS graphics and are not added to project state or exported frames.
+
+## Object pivots
+
+Objects default to a local pivot at `(50%, 50%)`; projects without pivot fields keep this behavior. The optional `pivotX` and `pivotY` fields are percentages of the unscaled local width and height. `x` and `y` remain the world position of the pivot, while `pivotOffsetX` and `pivotOffsetY` store a composition-space correction applied after animation evaluation.
+
+When a pivot changes, the editor computes the local pivot displacement, applies the object's effective scale and rotation at the current playhead time, then adds that transformed displacement to the stored correction. This keeps the rendered geometry fixed at the edit time without changing animation IDs, keyframes, timing, easing, or lock state. Position actions still evaluate `x` and `y`; the pivot correction is preserved on the object state and added by PixiJS after evaluation, so a move keyframe cannot overwrite it. At other times, animated rotation, scale, and position use the same stored pivot and correction. Preview and export share the same evaluator and PixiJS transform setup.
+
+Pivot editing is one history transaction. The editor snapshots the project when entering the mode, commits the final pivot correction once, or restores that snapshot on Escape. New and legacy objects are treated as centered and locked until the user enters pivot edit mode.
 
 Project file operations pass through the typed preload bridge in desktop mode. Imported images remain embedded as data URLs in this prototype’s JSON format; loaded project files are checked against the supported version and model shape before use. Timeline action blocks use per-object lanes so simultaneous actions remain independently visible and editable. A drag or resize is committed as one undoable history operation.
 

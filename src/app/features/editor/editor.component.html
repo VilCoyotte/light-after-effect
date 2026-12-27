@@ -1,4 +1,4 @@
-<div class="app-shell" [style.--timeline-height.px]="timelineHeight">
+<div class="app-shell" [class.pivot-editing]="pivotEditing" [style.--timeline-height.px]="timelineHeight">
   <header class="topbar">
     <div class="brand">
       <div class="logo">✳</div>
@@ -11,7 +11,38 @@
       <button class="primary" title="Enregistrer le projet" (click)="save()">⇩ Enregistrer</button>
       <button title="Enregistrer sous" (click)="saveAs()">Enregistrer sous…</button>
       <button title="Importer une image" (click)="openImagePickerFromToolbar()">＋ Image</button>
-      <button (click)="addText()">T Texte</button><button (click)="addShape()">◧ Forme</button>
+      <button (click)="addText()">T Texte</button>
+      <div class="shape-tool-control">
+        <button
+          #shapeMenuButton
+          type="button"
+          title="Outils de forme"
+          [attr.aria-expanded]="shapeMenuOpen"
+          (click)="addShape()"
+        >
+          ◧ Forme
+        </button>
+        <div
+          class="shape-tool-menu"
+          *ngIf="shapeMenuOpen"
+          role="menu"
+          aria-label="Outils de dessin"
+          [style.left.px]="shapeMenuLeft"
+          [style.top.px]="shapeMenuTop"
+        >
+          <button
+            *ngFor="let item of drawingTools"
+            type="button"
+            role="menuitem"
+            (click)="activateDrawingTool(item.tool)"
+          >
+            <span aria-hidden="true">{{ item.icon }}</span>{{ item.label }}
+          </button>
+        </div>
+      </div>
+      <button type="button" [class.active-tool]="!drawingTool" title="Mode sélection" (click)="selectMode()">
+        ↖ Sélection
+      </button>
       <button class="export" (click)="exportPng()">Exporter PNG</button>
       <button title="Annuler" [disabled]="!canUndo" (click)="undo()">↶</button>
       <button title="Rétablir" [disabled]="!canRedo" (click)="redo()">↷</button>
@@ -45,6 +76,9 @@
           <div class="empty-hint" *ngIf="!hasRenderableObjects">
             Ajoutez un texte, une forme ou une image pour commencer.
           </div>
+          <div class="drawing-status" *ngIf="drawingInstruction" aria-live="polite">
+            {{ drawingInstruction }} · Échap pour annuler
+          </div>
         </div>
       </div>
       <div class="stage-foot">
@@ -58,6 +92,10 @@
       [positionX]="positionX"
       [positionY]="positionY"
       [rotationValue]="rotationValue"
+      [pivotXValue]="pivotXValue"
+      [pivotYValue]="pivotYValue"
+      [pivotEditing]="pivotEditing"
+      [pivotLocked]="pivotLocked"
       [scaleXValue]="scaleXValue"
       [scaleYValue]="scaleYValue"
       [opacityValue]="opacityValue"
@@ -78,6 +116,8 @@
       (moveKeyframe)="moveAnimationKeyframe($event.actionId, $event.keyframeId, $event.time)"
       (actionTimingChange)="changeActionTiming($event.actionId, $event.start, $event.duration)"
       (updateProperty)="updateAnimatedProperty($event.property, $event.value)"
+      (togglePivotEditing)="togglePivotEditing()"
+      (pivotChanged)="updatePivot($event)"
       (toggleActionLock)="togglePositionLock($event)"
       (assignContent)="assignContent($event)"
     />
@@ -99,13 +139,14 @@
     [project]="project"
     [time]="time"
     [playing]="playing"
+    [pivotEditing]="pivotEditing"
     [loop]="loop"
     [selectedKeyframeId]="selectedKeyframeId"
     [selectedActionId]="selectedActionId"
     [animationMessage]="animationMessage"
     (durationChange)="changeProjectDuration($event)"
     (seekTime)="seek($event)"
-    (togglePlayback)="playing = !playing"
+    (togglePlayback)="togglePlayback()"
     (loopChange)="loop = $event"
     (selectObject)="select($event)"
     (actionChanged)="changed()"
@@ -117,6 +158,23 @@
     (moveKeyframe)="moveAnimationKeyframe($event.actionId, $event.keyframeId, $event.time)"
     (toggleActionLock)="togglePositionLock($event)"
   />
+  <div *ngIf="pivotConfirmationOpen" class="pivot-confirmation-backdrop" role="presentation">
+    <section class="pivot-confirmation" role="dialog" aria-modal="true" aria-labelledby="pivot-dialog-title">
+      <h2 id="pivot-dialog-title">Modification du point de pivot</h2>
+      <p>
+        Cet objet possède des animations susceptibles d'être affectées par la modification de son point de
+        pivot.
+        <br /><br />
+        Les trajectoires et les transformations de l'objet seront recalculées en fonction du nouveau pivot.
+        <br /><br />
+        Les images clés existantes seront conservées.
+      </p>
+      <div class="pivot-confirmation-actions">
+        <button type="button" (click)="cancelPivotConfirmation()">Annuler</button>
+        <button type="button" class="primary" (click)="confirmPivotEditing()">Continuer</button>
+      </div>
+    </section>
+  </div>
   <input
     #imageInput
     class="visually-hidden"

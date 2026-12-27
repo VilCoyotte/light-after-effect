@@ -26,11 +26,19 @@ import {
 } from '../../engine/animation/animation-conflicts';
 import type { SelectionHandle } from '../../engine/rendering/pixi-scene-renderer';
 import { PixiSceneRenderer } from '../../engine/rendering/pixi-scene-renderer';
+import { ShapeDrawingController } from '../../engine/rendering/shape-drawing';
+import type { DrawingTool, DrawnShapeGeometry } from '../../engine/rendering/shape-drawing';
+import {
+  pivotCompensationDelta,
+  pivotPercent,
+  worldPointToLocal,
+} from '../../engine/rendering/pivot-transform';
 import { LayersPanelComponent } from '../layers/layers-panel.component';
 import { InspectorPanelComponent } from '../inspector/inspector-panel.component';
 import { TimelinePanelComponent } from '../timeline/timeline-panel.component';
 
 type CanvasInteraction =
+  | { type: 'pivot'; id: string }
   | {
       type: 'move';
       id: string;
@@ -72,6 +80,7 @@ type CanvasInteraction =
 })
 export class EditorComponent implements AfterViewInit, OnDestroy {
   @ViewChild('canvas', { static: true }) canvasRef!: ElementRef<HTMLCanvasElement>;
+  @ViewChild('shapeMenuButton', { static: true }) shapeMenuButtonRef!: ElementRef<HTMLButtonElement>;
   @ViewChild('imageInput', { static: true }) imageInputRef!: ElementRef<HTMLInputElement>;
   @ViewChild('timelineResizer', { static: true }) timelineResizerRef!: ElementRef<HTMLDivElement>;
   @ViewChild(TimelinePanelComponent) timelinePanel?: TimelinePanelComponent;
@@ -80,12 +89,27 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   selectedActionId: string | null = null;
   selectedKeyframeId: string | null = null;
   animationMessage: string | null = null;
+  pivotEditing = false;
+  pivotConfirmationOpen = false;
   time = 0;
   playing = false;
   loop = true;
   dirty = false;
   zoom = 0.56;
   timelineHeight = 250;
+  shapeMenuOpen = false;
+  shapeMenuLeft = 8;
+  shapeMenuTop = 58;
+  private readonly shapeDrawing = new ShapeDrawingController();
+  readonly drawingTools: { tool: DrawingTool; label: string; icon: string }[] = [
+    { tool: 'rectangle', label: 'Rectangle', icon: '▭' },
+    { tool: 'ellipse', label: 'Ellipse', icon: '◯' },
+    { tool: 'triangle', label: 'Triangle', icon: '△' },
+    { tool: 'free-line', label: 'Ligne libre', icon: '╱' },
+    { tool: 'horizontal-line', label: 'Ligne horizontale', icon: '─' },
+    { tool: 'vertical-line', label: 'Ligne verticale', icon: '│' },
+    { tool: 'arrow', label: 'Flèche', icon: '➜' },
+  ];
   readonly minimumTimelineHeight = 150;
   private readonly minimumPreviewHeight = 240;
   Math = Math;
@@ -106,6 +130,10 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private historySnapshot = '';
   private transactionSnapshot: string | null = null;
   private imageAssignmentTarget: string | null = null;
+  private pivotEditSnapshot: string | null = null;
+  private pivotEditDirtyBefore = false;
+  private pivotEditWasPlaying = false;
+  private pivotEditInitial?: { x: number; y: number; offsetX: number; offsetY: number };
 
   constructor() {
     this.historySnapshot = this.serializeProject();
@@ -137,8 +165,23 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   get opacityValue(): number {
     return this.evaluatedSelected?.opacity ?? 1;
   }
+  get pivotXValue(): number {
+    return this.selected?.pivotX ?? 50;
+  }
+  get pivotYValue(): number {
+    return this.selected?.pivotY ?? 50;
+  }
+  get pivotLocked(): boolean {
+    return this.pivotEditing ? false : (this.selected?.pivotLocked ?? true);
+  }
   get hasRenderableObjects(): boolean {
     return this.project.objects.some((object) => object.kind !== 'empty' && object.visible);
+  }
+  get drawingTool(): DrawingTool | null {
+    return this.shapeDrawing.tool;
+  }
+  get drawingInstruction(): string | null {
+    return this.shapeDrawing.instruction;
   }
   get canUndo(): boolean {
     return this.undoHistory.length > 0;
@@ -179,9 +222,66 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.renderer.destroy();
   }
   private bindShortcuts(): void {
+    window.addEventListener(
+      'resize',
+      () => {
+        if (this.shapeMenuOpen) this.updateShapeMenuPosition();
+      },
+      { signal: this.listenerController.signal },
+    );
+    this.host.nativeElement.querySelector('.toolbar')?.addEventListener(
+      'scroll',
+      () => {
+        if (this.shapeMenuOpen) this.updateShapeMenuPosition();
+      },
+      { signal: this.listenerController.signal },
+    );
+    document.addEventListener(
+      'pointerdown',
+      (event) => {
+        const target = event.target;
+        if (
+          !(target instanceof Element) ||
+          !this.host.nativeElement.contains(target) ||
+          !target.closest('.shape-tool-control')
+        ) {
+          this.zone.run(() => {
+            this.shapeMenuOpen = false;
+            this.changeDetector.detectChanges();
+          });
+        }
+      },
+      { signal: this.listenerController.signal },
+    );
     document.addEventListener(
       'keydown',
       (event) => {
+        if (this.pivotConfirmationOpen && event.key === 'Escape') {
+          event.preventDefault();
+          this.cancelPivotConfirmation();
+          return;
+        }
+        if (this.pivotEditing && event.key === 'Escape') {
+          event.preventDefault();
+          this.cancelPivotEditing();
+          return;
+        }
+        if (this.pivotEditing) return;
+        if (event.key === 'Escape') {
+          if (this.shapeMenuOpen) {
+            this.shapeMenuOpen = false;
+            this.changeDetector.detectChanges();
+            return;
+          }
+          if (this.shapeDrawing.tool) {
+            event.preventDefault();
+            if (this.shapeDrawing.hasConstruction) this.shapeDrawing.cancelConstruction();
+            else this.shapeDrawing.deactivate();
+            this.updateDrawingPreview();
+            this.changeDetector.detectChanges();
+            return;
+          }
+        }
         const target = event.target;
         const editingText =
           target instanceof HTMLElement &&
@@ -317,6 +417,15 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         const r = el.getBoundingClientRect();
         const x = e.clientX - r.left;
         const y = e.clientY - r.top;
+        if (this.shapeDrawing.tool) {
+          e.preventDefault();
+          this.zone.run(() => {
+            const geometry = this.shapeDrawing.click(this.screenToComposition(x, y), e.shiftKey);
+            if (geometry) this.createDrawnShape(geometry);
+            this.updateDrawingPreview();
+          });
+          return;
+        }
         const selected = this.selected;
         const selectedPositionAction = selected ? this.positionAction(selected.id) : undefined;
         const selectedRotationAction = selected
@@ -328,6 +437,14 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         const handle = selected
           ? this.renderer.selectionHandleAt(this.project, this.time, selected.id, x, y)
           : undefined;
+
+        if (this.pivotEditing) {
+          if (selected && this.renderer.pivotHandleAt(this.project, this.time, selected.id, x, y)) {
+            this.interaction = { type: 'pivot', id: selected.id };
+            el.setPointerCapture(e.pointerId);
+          }
+          return;
+        }
 
         if (handle && selected && !selected.locked) {
           if (
@@ -346,11 +463,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
               this.interaction = {
                 type: 'rotate',
                 id: selected.id,
-                centerX: current.x,
-                centerY: current.y,
+                centerX: current.x + (current.pivotOffsetX ?? 0),
+                centerY: current.y + (current.pivotOffsetY ?? 0),
                 previousAngle: Math.atan2(
-                  y - (this.renderer.viewOffset.y + current.y * this.zoom),
-                  x - (this.renderer.viewOffset.x + current.x * this.zoom),
+                  y - (this.renderer.viewOffset.y + (current.y + (current.pivotOffsetY ?? 0)) * this.zoom),
+                  x - (this.renderer.viewOffset.x + (current.x + (current.pivotOffsetX ?? 0)) * this.zoom),
                 ),
                 accumulatedAngle: 0,
                 rotation: current.rotation,
@@ -436,13 +553,24 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     el.addEventListener(
       'pointermove',
       (e) => {
-        if (!this.interaction) return;
         const r = el.getBoundingClientRect();
         const x = e.clientX - r.left;
         const y = e.clientY - r.top;
+        if (this.shapeDrawing.tool && !this.interaction) {
+          this.zone.run(() => {
+            this.shapeDrawing.move(this.screenToComposition(x, y), e.shiftKey);
+            this.updateDrawingPreview();
+          });
+          return;
+        }
+        if (!this.interaction) return;
         const interaction = this.interaction;
         const o = this.project.objects.find((object) => object.id === interaction.id);
         if (!o) return;
+        if (interaction.type === 'pivot') {
+          this.zone.run(() => this.updatePivotFromPointer(x, y));
+          return;
+        }
         this.zone.run(() => {
           if (interaction.type === 'move') {
             const world = this.screenToComposition(x, y);
@@ -558,8 +686,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     );
     const stopInteraction = () => {
       if (!this.interaction) return;
+      const wasPivotEdit = this.interaction.type === 'pivot';
       this.interaction = null;
-      this.endHistoryTransaction();
+      if (!wasPivotEdit) this.endHistoryTransaction();
     };
     el.addEventListener('pointerup', stopInteraction, { signal: this.listenerController.signal });
     el.addEventListener('lostpointercapture', stopInteraction, { signal: this.listenerController.signal });
@@ -593,8 +722,10 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       signs[1] === 0
         ? base.height * Math.abs(base.scaleY)
         : Math.max(8, Math.abs(pointY - interaction.anchorY));
-    const ratio = (base.width * Math.abs(base.scaleX)) / (base.height * Math.abs(base.scaleY));
-    if (preserveRatio) {
+    const baseWidth = base.width * Math.abs(base.scaleX);
+    const baseHeight = base.height * Math.abs(base.scaleY);
+    const ratio = baseHeight > 1e-8 ? baseWidth / baseHeight : 0;
+    if (preserveRatio && baseWidth > 1e-8 && baseHeight > 1e-8) {
       if (signs[0] === 0) width = height * ratio;
       else if (signs[1] === 0) height = width / ratio;
       else if (width / height > ratio) width = height * ratio;
@@ -681,6 +812,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     return Math.min(this.maximumTimelineHeight, Math.max(this.minimumTimelineHeight, height));
   }
   select(id: string) {
+    if (this.pivotEditing) return;
     this.selectedId = id || null;
     this.selectedActionId = null;
     this.selectedKeyframeId = null;
@@ -688,6 +820,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.changeDetector.detectChanges();
   }
   selectAnimation(actionId: string): void {
+    if (this.pivotEditing) return;
     const action = this.project.actions.find((item) => item.id === actionId);
     if (!action) return;
     this.selectedId = action.target;
@@ -698,10 +831,143 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   selectTimelineAnimation(objectId: string, actionId: string): void {
+    if (this.pivotEditing) return;
     const action = this.project.actions.find((item) => item.id === actionId && item.target === objectId);
     if (!action) return;
     this.selectAnimation(action.id);
   }
+
+  togglePivotEditing(): void {
+    if (this.pivotEditing) {
+      this.finishPivotEditing();
+      return;
+    }
+    if (!this.selected) return;
+    const hasTransformAnimation = this.selectedActions.some((action) =>
+      ['rotate', 'scale', 'pulse'].includes(action.kind),
+    );
+    if (hasTransformAnimation) {
+      this.pivotConfirmationOpen = true;
+      this.changeDetector.detectChanges();
+      return;
+    }
+    this.startPivotEditing();
+  }
+
+  cancelPivotConfirmation(): void {
+    this.pivotConfirmationOpen = false;
+    this.changeDetector.detectChanges();
+  }
+
+  confirmPivotEditing(): void {
+    this.pivotConfirmationOpen = false;
+    this.startPivotEditing();
+  }
+
+  private startPivotEditing(): void {
+    const object = this.selected;
+    if (!object) return;
+    this.endHistoryTransaction();
+    this.pivotEditSnapshot = this.serializeProject();
+    this.pivotEditDirtyBefore = this.dirty;
+    this.pivotEditWasPlaying = this.playing;
+    this.pivotEditInitial = {
+      x: object.pivotX ?? 50,
+      y: object.pivotY ?? 50,
+      offsetX: object.pivotOffsetX ?? 0,
+      offsetY: object.pivotOffsetY ?? 0,
+    };
+    this.beginHistoryTransaction();
+    this.playing = false;
+    this.pivotEditing = true;
+    this.renderer.setPivotEditing(true);
+    this.render();
+    this.changeDetector.detectChanges();
+  }
+
+  private finishPivotEditing(): void {
+    const object = this.selected;
+    const snapshot = this.pivotEditSnapshot;
+    if (!object || !snapshot || !this.pivotEditInitial) return;
+    const percent = pivotPercent(object);
+    const initial = this.pivotEditInitial;
+    const unchanged =
+      Math.abs(percent.x - initial.x) < 1e-8 &&
+      Math.abs(percent.y - initial.y) < 1e-8 &&
+      Math.abs((object.pivotOffsetX ?? 0) - initial.offsetX) < 1e-8 &&
+      Math.abs((object.pivotOffsetY ?? 0) - initial.offsetY) < 1e-8;
+    if (unchanged) {
+      this.project = JSON.parse(snapshot) as Project;
+      this.transactionSnapshot = null;
+      this.historySnapshot = snapshot;
+      this.dirty = this.pivotEditDirtyBefore;
+    } else {
+      object.pivotLocked = true;
+      this.endHistoryTransaction();
+      this.dirty = true;
+    }
+    this.clearPivotEditState();
+    this.render();
+    this.changeDetector.detectChanges();
+    this.timelinePanel?.syncProjectState(this.project, this.time);
+  }
+
+  cancelPivotEditing(): void {
+    const snapshot = this.pivotEditSnapshot;
+    if (!snapshot) return;
+    this.project = JSON.parse(snapshot) as Project;
+    this.transactionSnapshot = null;
+    this.historySnapshot = snapshot;
+    this.dirty = this.pivotEditDirtyBefore;
+    this.playing = this.pivotEditWasPlaying;
+    this.interaction = null;
+    this.clearPivotEditState();
+    this.render();
+    this.changeDetector.detectChanges();
+    this.timelinePanel?.syncProjectState(this.project, this.time);
+  }
+
+  private clearPivotEditState(): void {
+    this.pivotEditing = false;
+    this.pivotConfirmationOpen = false;
+    this.pivotEditSnapshot = null;
+    this.pivotEditInitial = undefined;
+    this.renderer.setPivotEditing(false);
+  }
+
+  updatePivot(changes: { x?: number; y?: number }): void {
+    if (!this.pivotEditing) return;
+    const object = this.selected;
+    const current = this.evaluatedSelected;
+    if (!object || !current) return;
+    const previous = pivotPercent(current);
+    const next = {
+      x: changes.x ?? previous.x,
+      y: changes.y ?? previous.y,
+    };
+    if (!Number.isFinite(next.x) || !Number.isFinite(next.y)) return;
+    if (next.x === previous.x && next.y === previous.y) return;
+    const compensation = pivotCompensationDelta(current, previous, next);
+    object.pivotX = next.x;
+    object.pivotY = next.y;
+    object.pivotOffsetX = (object.pivotOffsetX ?? 0) + compensation.x;
+    object.pivotOffsetY = (object.pivotOffsetY ?? 0) + compensation.y;
+    this.changed();
+  }
+
+  private updatePivotFromPointer(screenX: number, screenY: number): void {
+    const current = this.evaluatedSelected;
+    if (!current) return;
+    const world = this.screenToComposition(screenX, screenY);
+    const local = worldPointToLocal(current, world);
+    this.updatePivot({ x: (local.x / current.width) * 100, y: (local.y / current.height) * 100 });
+  }
+
+  togglePlayback(): void {
+    if (this.pivotEditing) return;
+    this.playing = !this.playing;
+  }
+
   changed() {
     this.dirty = true;
     if (!this.transactionSnapshot) {
@@ -724,6 +990,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.timelinePanel?.syncProjectState(this.project, this.time);
   }
   seek(t: number) {
+    if (this.pivotEditing) return;
     this.time = Math.max(0, Math.min(this.project.duration, t));
     this.clearSelectedKeyframeIfTimeChanged(this.time);
     this.render();
@@ -740,9 +1007,102 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.changed();
   }
   addShape() {
-    this.addObject('rect');
+    this.shapeMenuOpen = !this.shapeMenuOpen;
+    if (this.shapeMenuOpen) {
+      this.changeDetector.detectChanges();
+      this.updateShapeMenuPosition();
+    }
+  }
+  private updateShapeMenuPosition(): void {
+    const menu = this.host.nativeElement.querySelector('.shape-tool-menu') as HTMLElement | null;
+    if (!menu) return;
+    const button = this.shapeMenuButtonRef.nativeElement.getBoundingClientRect();
+    const menuBounds = menu.getBoundingClientRect();
+    this.shapeMenuLeft = Math.max(8, Math.min(button.left, window.innerWidth - menuBounds.width - 8));
+    this.shapeMenuTop = Math.max(8, Math.min(button.bottom + 6, window.innerHeight - menuBounds.height - 8));
+    this.changeDetector.detectChanges();
+  }
+  activateDrawingTool(tool: DrawingTool): void {
+    if (this.pivotEditing) return;
+    this.shapeDrawing.activate(tool);
+    this.shapeMenuOpen = false;
+    this.canvasRef.nativeElement.style.cursor = 'crosshair';
+    this.updateDrawingPreview();
+    this.changeDetector.detectChanges();
+  }
+  selectMode(): void {
+    this.shapeDrawing.deactivate();
+    this.shapeMenuOpen = false;
+    this.canvasRef.nativeElement.style.cursor = '';
+    this.updateDrawingPreview();
+    this.changeDetector.detectChanges();
+  }
+  private updateDrawingPreview(): void {
+    this.renderer.setDrawingPreview(this.shapeDrawing.preview);
+    this.canvasRef.nativeElement.style.cursor = this.shapeDrawing.tool ? 'crosshair' : '';
+    this.render();
+  }
+  private createDrawnShape(geometry: DrawnShapeGeometry): void {
+    const closed = geometry.kind === 'rect' || geometry.kind === 'circle' || geometry.kind === 'triangle';
+    const id = crypto.randomUUID();
+    const label =
+      geometry.kind === 'rect'
+        ? 'Rectangle'
+        : geometry.kind === 'circle'
+          ? 'Ellipse'
+          : geometry.kind === 'triangle'
+            ? 'Triangle'
+            : geometry.kind === 'arrow'
+              ? 'Flèche'
+              : 'Ligne';
+    const object: SceneObject = {
+      id,
+      name: label,
+      kind: geometry.kind,
+      x: geometry.x,
+      y: geometry.y,
+      width: geometry.width,
+      height: geometry.height,
+      scaleX: 1,
+      scaleY: 1,
+      rotation: 0,
+      pivotX: 50,
+      pivotY: 50,
+      pivotLocked: true,
+      ...(geometry.geometryPoints ? { geometryPoints: geometry.geometryPoints } : {}),
+      fillEnabled: closed,
+      fillColor: '#8b75ff',
+      strokeEnabled: !closed,
+      strokeColor: '#8b75ff',
+      strokeWidth: 3,
+      strokeStyle: 'solid',
+      opacity: 1,
+      color: '#8b75ff',
+      text: '',
+      visible: true,
+      locked: false,
+    };
+    this.beginHistoryTransaction();
+    this.project.objects.push(object);
+    this.selectedId = id;
+    this.selectedActionId = null;
+    this.selectedKeyframeId = null;
+    this.changed();
+    this.endHistoryTransaction();
   }
   addObject(kind: SceneObjectKind) {
+    const toolByKind: Partial<Record<SceneObjectKind, DrawingTool>> = {
+      rect: 'rectangle',
+      circle: 'ellipse',
+      triangle: 'triangle',
+      line: 'free-line',
+      arrow: 'arrow',
+    };
+    const drawingTool = toolByKind[kind];
+    if (drawingTool) {
+      this.activateDrawingTool(drawingTool);
+      return;
+    }
     if (kind === 'image') {
       this.openImagePicker();
       return;
@@ -930,6 +1290,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   selectKeyframe(actionId: string, keyframeId: string): void {
+    if (this.pivotEditing) return;
     const action = this.project.actions.find((item) => item.id === actionId);
     if (!action || !this.isKeyframedAction(action)) return;
     const keyframe = action.keyframes.find((item) => item.id === keyframeId);

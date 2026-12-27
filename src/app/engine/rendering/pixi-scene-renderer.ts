@@ -11,6 +11,8 @@ import {
 import type { ICanvas, Texture } from 'pixi.js';
 import type { Project, SceneObject } from '../../core/models/project.model';
 import { evaluateScene } from '../animation/animation-evaluator';
+import type { DrawingPoint, DrawingPreview } from './shape-drawing';
+import { localPointToWorld, pivotLocal, pivotWorld, worldPointToLocal } from './pivot-transform';
 
 type DisplayRecord = {
   kind: SceneObject['kind'];
@@ -29,12 +31,15 @@ export type SelectionHandle =
 export class PixiSceneRenderer {
   private readonly root = new Container();
   private readonly selectionOverlay = new Graphics();
+  private readonly drawingOverlay = new Graphics();
   private readonly displayObjects = new Map<string, DisplayRecord>();
   private readonly loadedTextures = new Map<string, Texture>();
   private readonly textureLoads = new Map<string, Promise<Texture>>();
   private app?: Application;
   private zoom = 1;
   private selectedId: string | null = null;
+  private pivotEditing = false;
+  private drawingPreview?: DrawingPreview;
 
   async initialize(canvas: HTMLCanvasElement): Promise<void> {
     this.app = new Application();
@@ -45,7 +50,7 @@ export class PixiSceneRenderer {
       autoDensity: true,
       resolution: window.devicePixelRatio || 1,
     });
-    this.app.stage.addChild(this.root, this.selectionOverlay);
+    this.app.stage.addChild(this.root, this.selectionOverlay, this.drawingOverlay);
   }
 
   async loadImage(src: string): Promise<Texture> {
@@ -94,6 +99,14 @@ export class PixiSceneRenderer {
     this.selectedId = id;
   }
 
+  setPivotEditing(editing: boolean): void {
+    this.pivotEditing = editing;
+  }
+
+  setDrawingPreview(preview: DrawingPreview | undefined): void {
+    this.drawingPreview = preview;
+  }
+
   render(project: Project, time: number): void {
     if (!this.app) return;
     const evaluated = evaluateScene(project, time);
@@ -116,6 +129,7 @@ export class PixiSceneRenderer {
       this.root.addChild(record.container);
     }
     this.drawSelection(evaluated.find((object) => object.id === this.selectedId));
+    this.drawDrawingPreview();
     this.app.renderer.render(this.app.stage);
   }
 
@@ -184,13 +198,48 @@ export class PixiSceneRenderer {
           object.scaleY === 0
         )
           return false;
-        const radians = (object.rotation * Math.PI) / 180;
-        const dx = pointX - object.x;
-        const dy = pointY - object.y;
-        const localX = (dx * Math.cos(radians) + dy * Math.sin(radians)) / object.scaleX;
-        const localY = (-dx * Math.sin(radians) + dy * Math.cos(radians)) / object.scaleY;
-        return Math.abs(localX) <= object.width / 2 && Math.abs(localY) <= object.height / 2;
+        const local = worldPointToLocal(object, { x: pointX, y: pointY });
+        if (object.kind === 'line' && object.geometryPoints?.length) {
+          const worldPath = localGeometryPoints(object).map((point) => localPointToWorld(object, point));
+          const tolerance = Math.max(7 / this.zoom, (object.strokeWidth ?? 2) / 2);
+          return distanceToPolyline({ x: pointX, y: pointY }, worldPath) <= tolerance;
+        }
+        if (object.kind === 'arrow' && object.geometryPoints?.length) {
+          const points = localGeometryPoints(object);
+          const head = arrowHeadPoints(points, object.strokeWidth ?? 2);
+          if (head.length && pointInPolygon(local, head)) return true;
+          return (
+            distanceToPolyline(
+              { x: pointX, y: pointY },
+              points.map((point) => localPointToWorld(object, point)),
+            ) <= Math.max(7 / this.zoom, (object.strokeWidth ?? 2) / 2)
+          );
+        }
+        if (object.kind === 'triangle') {
+          const points = object.geometryPoints?.length
+            ? localGeometryPoints(object)
+            : defaultTriangle(object);
+          return pointInPolygon(local, points);
+        }
+        if (object.kind === 'circle') {
+          const normalizedX = (local.x - object.width / 2) / Math.max(object.width / 2, 1e-6);
+          const normalizedY = (local.y - object.height / 2) / Math.max(object.height / 2, 1e-6);
+          return normalizedX * normalizedX + normalizedY * normalizedY <= 1;
+        }
+        return local.x >= 0 && local.x <= object.width && local.y >= 0 && local.y <= object.height;
       });
+  }
+
+  pivotHandleAt(project: Project, time: number, id: string, screenX: number, screenY: number): boolean {
+    const object = evaluateScene(project, time).find((item) => item.id === id && item.visible);
+    if (!object) return false;
+    const point = this.pivotScreenPoint(object);
+    return Math.hypot(point.x - screenX, point.y - screenY) <= 11;
+  }
+
+  pivotScreenPoint(object: SceneObject): { x: number; y: number } {
+    const point = pivotWorld(object);
+    return { x: this.root.x + point.x * this.zoom, y: this.root.y + point.y * this.zoom };
   }
 
   selectionHandleAt(
@@ -273,9 +322,11 @@ export class PixiSceneRenderer {
 
   private updateDisplayObject(record: DisplayRecord, object: SceneObject): void {
     const { container } = record;
-    container.x = object.x;
-    container.y = object.y;
-    container.pivot.set(object.width / 2, object.height / 2);
+    const pivot = pivotLocal(object);
+    const position = pivotWorld(object);
+    container.x = position.x;
+    container.y = position.y;
+    container.pivot.set(pivot.x, pivot.y);
     container.scale.set(object.scaleX, object.scaleY);
     container.rotation = (object.rotation * Math.PI) / 180;
     container.alpha = object.opacity;
@@ -297,19 +348,184 @@ export class PixiSceneRenderer {
       record.sprite.width = object.width;
       record.sprite.height = object.height;
     } else if (record.graphic) {
-      record.graphic.clear();
-      if (object.kind === 'circle') {
-        record.graphic
+      this.drawVectorShape(record.graphic, object);
+    }
+  }
+
+  private drawVectorShape(graphic: Graphics, object: SceneObject): void {
+    graphic.clear();
+    const closed = object.kind === 'rect' || object.kind === 'circle' || object.kind === 'triangle';
+    const fillEnabled = object.fillEnabled ?? closed;
+    const fillColor = object.fillColor ?? object.color;
+    const strokeEnabled = object.strokeEnabled ?? (object.kind === 'line' || object.kind === 'arrow');
+    const strokeColor = object.strokeColor ?? object.color;
+    const strokeWidth = object.strokeWidth ?? 2;
+
+    if (object.kind === 'line' && !object.geometryPoints) {
+      graphic
+        .roundRect(0, 0, object.width, object.height, Math.min(object.width, object.height) / 2)
+        .fill(object.color);
+      return;
+    }
+
+    let path: DrawingPoint[];
+    if (object.kind === 'rect') {
+      path = [
+        { x: 0, y: 0 },
+        { x: object.width, y: 0 },
+        { x: object.width, y: object.height },
+        { x: 0, y: object.height },
+      ];
+      if (fillEnabled) {
+        if (object.fillEnabled === undefined)
+          graphic.roundRect(0, 0, object.width, object.height, 16).fill(fillColor);
+        else graphic.rect(0, 0, object.width, object.height).fill(fillColor);
+      }
+    } else if (object.kind === 'circle') {
+      path = ellipsePoints(object.width, object.height);
+      if (fillEnabled)
+        graphic
           .ellipse(object.width / 2, object.height / 2, object.width / 2, object.height / 2)
-          .fill(object.color);
-      } else if (object.kind === 'line') {
-        record.graphic
-          .roundRect(0, 0, object.width, object.height, Math.min(object.width, object.height) / 2)
-          .fill(object.color);
-      } else {
-        record.graphic.roundRect(0, 0, object.width, object.height, 16).fill(object.color);
+          .fill(fillColor);
+    } else if (object.kind === 'triangle') {
+      path = object.geometryPoints?.length ? localGeometryPoints(object) : defaultTriangle(object);
+      if (fillEnabled && path.length >= 3) fillPolygon(graphic, path, fillColor);
+    } else {
+      path = object.geometryPoints?.length
+        ? localGeometryPoints(object)
+        : [
+            { x: 0, y: object.height / 2 },
+            { x: object.width, y: object.height / 2 },
+          ];
+    }
+
+    if (strokeEnabled && strokeWidth > 0) {
+      this.drawStyledStroke(graphic, path, closed, strokeColor, strokeWidth, object.strokeStyle ?? 'solid');
+    }
+    if (object.kind === 'arrow' && path.length >= 2 && strokeWidth > 0) {
+      const head = arrowHeadPoints(path, strokeWidth);
+      if (head.length) fillPolygon(graphic, head, strokeColor);
+    }
+  }
+
+  private drawStyledStroke(
+    graphic: Graphics,
+    points: readonly DrawingPoint[],
+    closed: boolean,
+    color: string,
+    width: number,
+    style: 'solid' | 'dashed' | 'dotted',
+  ): void {
+    if (points.length < 2) return;
+    const edges = points.slice(1).map((point, index) => [points[index]!, point] as const);
+    if (closed) edges.push([points.at(-1)!, points[0]!] as const);
+    if (style === 'solid') {
+      graphic.moveTo(points[0]!.x, points[0]!.y);
+      for (const point of points.slice(1)) graphic.lineTo(point.x, point.y);
+      if (closed) graphic.closePath();
+      graphic.stroke({ color, width });
+      return;
+    }
+
+    for (const [start, end] of edges) {
+      const dx = end.x - start.x;
+      const dy = end.y - start.y;
+      const length = Math.hypot(dx, dy);
+      if (length <= 1e-8) continue;
+      const interval = style === 'dotted' ? Math.max(width * 2.4, 2) : Math.max(width * 5, 6);
+      const segmentLength = style === 'dotted' ? 0 : Math.max(width * 3, 4);
+      for (let distance = 0; distance <= length; distance += interval) {
+        const ratio = Math.min(1, distance / length);
+        const x = start.x + dx * ratio;
+        const y = start.y + dy * ratio;
+        if (style === 'dotted') {
+          graphic.circle(x, y, width / 2).fill(color);
+        } else {
+          const endRatio = Math.min(1, (distance + segmentLength) / length);
+          graphic.moveTo(x, y).lineTo(start.x + dx * endRatio, start.y + dy * endRatio);
+        }
       }
     }
+    if (style === 'dashed') graphic.stroke({ color, width });
+  }
+
+  private drawDrawingPreview(): void {
+    const preview = this.drawingPreview;
+    this.drawingOverlay.clear();
+    if (!preview) return;
+    const toCanvas = (point: DrawingPoint) => ({
+      x: this.root.x + point.x * this.zoom,
+      y: this.root.y + point.y * this.zoom,
+    });
+    const placed = preview.placed.map(toCanvas);
+    const cursor = preview.cursor ? toCanvas(preview.cursor) : undefined;
+    if (preview.tool === 'rectangle' || preview.tool === 'ellipse') {
+      const start = placed[0];
+      if (start && cursor) {
+        const left = Math.min(start.x, cursor.x);
+        const top = Math.min(start.y, cursor.y);
+        const width = Math.abs(cursor.x - start.x);
+        const height = Math.abs(cursor.y - start.y);
+        if (preview.tool === 'rectangle') {
+          this.drawingOverlay.rect(left, top, width, height).fill({ color: 0xff9a42, alpha: 0.12 });
+          this.drawPreviewStroke(
+            [start, { x: cursor.x, y: start.y }, cursor, { x: start.x, y: cursor.y }],
+            true,
+          );
+        } else {
+          this.drawingOverlay
+            .ellipse(left + width / 2, top + height / 2, width / 2, height / 2)
+            .fill({ color: 0xff9a42, alpha: 0.12 });
+          this.drawPreviewStroke(
+            ellipsePoints(width, height).map((point) => ({ x: left + point.x, y: top + point.y })),
+            true,
+          );
+        }
+      }
+    } else if (preview.tool === 'triangle') {
+      const points = cursor ? [...placed, cursor] : placed;
+      if (points.length >= 3)
+        this.drawingOverlay
+          .moveTo(points[0]!.x, points[0]!.y)
+          .lineTo(points[1]!.x, points[1]!.y)
+          .lineTo(points[2]!.x, points[2]!.y)
+          .closePath()
+          .fill({ color: 0xff9a42, alpha: 0.12 });
+      this.drawPreviewStroke(points, points.length >= 3);
+    } else {
+      const start = placed[0];
+      if (start && cursor) {
+        this.drawPreviewStroke([start, cursor], false);
+        if (preview.tool === 'arrow') {
+          const head = arrowHeadPoints([start, cursor], 2, 14);
+          if (head.length) fillPolygon(this.drawingOverlay, head, '#ff9a42');
+        }
+      }
+    }
+    if (cursor) {
+      this.drawingOverlay.moveTo(cursor.x - 8, cursor.y).lineTo(cursor.x + 8, cursor.y);
+      this.drawingOverlay.moveTo(cursor.x, cursor.y - 8).lineTo(cursor.x, cursor.y + 8);
+      this.drawingOverlay.stroke({ color: 0xff9a42, width: 1.5 });
+    }
+  }
+
+  private drawPreviewStroke(points: readonly DrawingPoint[], closed: boolean): void {
+    if (points.length < 2) return;
+    const edges = points.slice(1).map((point, index) => [points[index]!, point] as const);
+    if (closed) edges.push([points.at(-1)!, points[0]!] as const);
+    for (const [start, end] of edges) {
+      const dx = end.x - start.x;
+      const dy = end.y - start.y;
+      const length = Math.hypot(dx, dy);
+      for (let distance = 0; distance < length; distance += 10) {
+        const first = distance / length;
+        const last = Math.min(1, (distance + 6) / length);
+        this.drawingOverlay
+          .moveTo(start.x + dx * first, start.y + dy * first)
+          .lineTo(start.x + dx * last, start.y + dy * last);
+      }
+    }
+    this.drawingOverlay.stroke({ color: 0xff9a42, width: 2 });
   }
 
   private createTextStyle(object: SceneObject): TextStyle {
@@ -331,9 +547,20 @@ export class PixiSceneRenderer {
     this.selectionOverlay.moveTo(corners[0].x, corners[0].y);
     for (const corner of corners.slice(1)) this.selectionOverlay.lineTo(corner.x, corner.y);
     this.selectionOverlay.closePath().stroke({ color: 0xa18dff, width: 1 });
-    for (const point of Object.values(this.getSelectionHandles(object))) {
-      this.selectionOverlay.circle(point.x, point.y, 4).fill(0xffffff).stroke({ color: 0x806aff, width: 1 });
+    if (!this.pivotEditing) {
+      for (const point of Object.values(this.getSelectionHandles(object))) {
+        this.selectionOverlay
+          .circle(point.x, point.y, 4)
+          .fill(0xffffff)
+          .stroke({ color: 0x806aff, width: 1 });
+      }
     }
+    const pivot = this.pivotScreenPoint(object);
+    const color = this.pivotEditing ? 0xff8a26 : 0xffffff;
+    this.selectionOverlay.circle(pivot.x, pivot.y, 7).fill(color).stroke({ color: 0x20202a, width: 2 });
+    this.selectionOverlay.moveTo(pivot.x - 10, pivot.y).lineTo(pivot.x + 10, pivot.y);
+    this.selectionOverlay.moveTo(pivot.x, pivot.y - 10).lineTo(pivot.x, pivot.y + 10);
+    this.selectionOverlay.stroke({ color: this.pivotEditing ? 0xff8a26 : 0x806aff, width: 2 });
   }
 
   private getSelectionHandles(object: SceneObject): Record<SelectionHandle, { x: number; y: number }> {
@@ -343,10 +570,9 @@ export class PixiSceneRenderer {
       y: (first.y + second.y) / 2,
     });
     const topCenter = midpoint(corners[0], corners[1]);
-    const centerX = this.root.x + object.x * this.zoom;
-    const centerY = this.root.y + object.y * this.zoom;
-    const dx = topCenter.x - centerX;
-    const dy = topCenter.y - centerY;
+    const pivot = this.pivotScreenPoint(object);
+    const dx = topCenter.x - pivot.x;
+    const dy = topCenter.y - pivot.y;
     const length = Math.hypot(dx, dy) || 1;
     return {
       'top-left': corners[0],
@@ -362,21 +588,14 @@ export class PixiSceneRenderer {
   }
 
   private getCorners(object: SceneObject): { x: number; y: number }[] {
-    const radians = (object.rotation * Math.PI) / 180;
-    const cosine = Math.cos(radians);
-    const sine = Math.sin(radians);
     return [
-      [-1, -1],
-      [1, -1],
-      [1, 1],
-      [-1, 1],
-    ].map(([horizontal, vertical]) => {
-      const localX = (horizontal * object.width * object.scaleX) / 2;
-      const localY = (vertical * object.height * object.scaleY) / 2;
-      return {
-        x: this.root.x + (object.x + localX * cosine - localY * sine) * this.zoom,
-        y: this.root.y + (object.y + localX * sine + localY * cosine) * this.zoom,
-      };
+      { x: 0, y: 0 },
+      { x: object.width, y: 0 },
+      { x: object.width, y: object.height },
+      { x: 0, y: object.height },
+    ].map((local) => {
+      const world = localPointToWorld(object, local);
+      return { x: this.root.x + world.x * this.zoom, y: this.root.y + world.y * this.zoom };
     });
   }
 }
@@ -404,4 +623,97 @@ async function canvasToDataUrl(canvas: ICanvas): Promise<string> {
     reader.onerror = () => reject(new Error('Unable to encode an exported frame.'));
     reader.readAsDataURL(blob);
   });
+}
+
+function defaultTriangle(object: SceneObject): DrawingPoint[] {
+  return [
+    { x: object.width / 2, y: 0 },
+    { x: object.width, y: object.height },
+    { x: 0, y: object.height },
+  ];
+}
+
+function localGeometryPoints(object: SceneObject): DrawingPoint[] {
+  const points = object.geometryPoints ?? [];
+  const pathWidth = Math.max(...points.map(([x]) => x), 0);
+  const pathHeight = Math.max(...points.map(([, y]) => y), 0);
+  const scaleX = pathWidth > 1e-8 ? object.width / pathWidth : 1;
+  const scaleY = pathHeight > 1e-8 ? object.height / pathHeight : 1;
+  return points.map(([x, y]) => ({ x: x * scaleX, y: y * scaleY }));
+}
+
+function ellipsePoints(width: number, height: number, count = 48): DrawingPoint[] {
+  return Array.from({ length: count }, (_, index) => {
+    const angle = (index / count) * Math.PI * 2;
+    return { x: width / 2 + (Math.cos(angle) * width) / 2, y: height / 2 + (Math.sin(angle) * height) / 2 };
+  });
+}
+
+function pointInPolygon(point: DrawingPoint, polygon: readonly DrawingPoint[]): boolean {
+  let inside = false;
+  for (let index = 0, previous = polygon.length - 1; index < polygon.length; previous = index, index += 1) {
+    const currentPoint = polygon[index]!;
+    const previousPoint = polygon[previous]!;
+    const crosses =
+      currentPoint.y > point.y !== previousPoint.y > point.y &&
+      point.x <
+        ((previousPoint.x - currentPoint.x) * (point.y - currentPoint.y)) /
+          (previousPoint.y - currentPoint.y || Number.EPSILON) +
+          currentPoint.x;
+    if (crosses) inside = !inside;
+  }
+  return inside;
+}
+
+function distanceToPolyline(point: DrawingPoint, path: readonly DrawingPoint[]): number {
+  if (!path.length) return Number.POSITIVE_INFINITY;
+  if (path.length === 1) return Math.hypot(point.x - path[0]!.x, point.y - path[0]!.y);
+  let minimum = Number.POSITIVE_INFINITY;
+  for (let index = 1; index < path.length; index += 1) {
+    const start = path[index - 1]!;
+    const end = path[index]!;
+    const dx = end.x - start.x;
+    const dy = end.y - start.y;
+    const lengthSquared = dx * dx + dy * dy;
+    const ratio =
+      lengthSquared === 0
+        ? 0
+        : Math.max(0, Math.min(1, ((point.x - start.x) * dx + (point.y - start.y) * dy) / lengthSquared));
+    minimum = Math.min(
+      minimum,
+      Math.hypot(point.x - (start.x + ratio * dx), point.y - (start.y + ratio * dy)),
+    );
+  }
+  return minimum;
+}
+
+function arrowHeadPoints(
+  path: readonly DrawingPoint[],
+  strokeWidth: number,
+  forcedLength?: number,
+): DrawingPoint[] {
+  if (path.length < 2) return [];
+  const end = path.at(-1)!;
+  const start = path.at(-2)!;
+  const dx = end.x - start.x;
+  const dy = end.y - start.y;
+  const length = Math.hypot(dx, dy);
+  if (length <= 1e-8) return [];
+  const headLength = Math.min(forcedLength ?? Math.max(strokeWidth * 4, 10), length * 0.45);
+  const halfWidth = Math.max(forcedLength ? 5 : strokeWidth * 2.5, 4);
+  const ux = dx / length;
+  const uy = dy / length;
+  const base = { x: end.x - ux * headLength, y: end.y - uy * headLength };
+  return [
+    end,
+    { x: base.x - uy * halfWidth, y: base.y + ux * halfWidth },
+    { x: base.x + uy * halfWidth, y: base.y - ux * halfWidth },
+  ];
+}
+
+function fillPolygon(graphic: Graphics, points: readonly DrawingPoint[], color: string | number): void {
+  if (points.length < 3) return;
+  graphic.moveTo(points[0]!.x, points[0]!.y);
+  for (const point of points.slice(1)) graphic.lineTo(point.x, point.y);
+  graphic.closePath().fill(color);
 }

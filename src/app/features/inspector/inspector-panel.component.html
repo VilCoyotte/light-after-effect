@@ -19,27 +19,35 @@
         >Position X<input
           type="number"
           [ngModel]="positionX"
-          [disabled]="positionLocked || propertyLocked('position')"
+          [disabled]="pivotEditing || positionLocked || propertyLocked('position')"
           (ngModelChange)="positionChanged.emit({ x: $event })"
       /></label>
       <label
         >Position Y<input
           type="number"
           [ngModel]="positionY"
-          [disabled]="positionLocked || propertyLocked('position')"
+          [disabled]="pivotEditing || positionLocked || propertyLocked('position')"
           (ngModelChange)="positionChanged.emit({ y: $event })"
       /></label>
       <label
-        >Largeur<input type="number" [(ngModel)]="object.width" (ngModelChange)="changed.emit()"
+        >Largeur<input
+          type="number"
+          [disabled]="pivotEditing"
+          [(ngModel)]="object.width"
+          (ngModelChange)="changed.emit()"
       /></label>
       <label
-        >Hauteur<input type="number" [(ngModel)]="object.height" (ngModelChange)="changed.emit()"
+        >Hauteur<input
+          type="number"
+          [disabled]="pivotEditing"
+          [(ngModel)]="object.height"
+          (ngModelChange)="changed.emit()"
       /></label>
       <label
         >Échelle X<input
           type="number"
           step="0.1"
-          [disabled]="propertyLocked('scale')"
+          [disabled]="pivotEditing || propertyLocked('scale')"
           [ngModel]="scaleXValue"
           (ngModelChange)="updateProperty.emit({ property: 'scaleX', value: $event })"
       /></label>
@@ -47,14 +55,14 @@
         >Échelle Y<input
           type="number"
           step="0.1"
-          [disabled]="propertyLocked('scale')"
+          [disabled]="pivotEditing || propertyLocked('scale')"
           [ngModel]="scaleYValue"
           (ngModelChange)="updateProperty.emit({ property: 'scaleY', value: $event })"
       /></label>
       <label
         >Rotation<input
           type="number"
-          [disabled]="propertyLocked('rotation')"
+          [disabled]="pivotEditing || propertyLocked('rotation')"
           [ngModel]="rotationValue"
           (ngModelChange)="updateProperty.emit({ property: 'rotation', value: $event })"
       /></label>
@@ -64,10 +72,48 @@
           min="0"
           max="1"
           step="0.05"
-          [disabled]="propertyLocked('opacity')"
+          [disabled]="pivotEditing || propertyLocked('opacity')"
           [ngModel]="opacityValue"
           (ngModelChange)="updateProperty.emit({ property: 'opacity', value: $event })"
       /></label>
+    </div>
+    <div class="property-section pivot-properties">
+      <label>Point de pivot</label>
+      <div class="grid2 compact">
+        <label
+          >X (%)<input
+            type="number"
+            step="any"
+            [ngModel]="pivotXValue"
+            [readonly]="!pivotEditing"
+            [disabled]="!pivotEditing"
+            (ngModelChange)="pivotChanged.emit({ x: $event })"
+        /></label>
+        <label
+          >Y (%)<input
+            type="number"
+            step="any"
+            [ngModel]="pivotYValue"
+            [readonly]="!pivotEditing"
+            [disabled]="!pivotEditing"
+            (ngModelChange)="pivotChanged.emit({ y: $event })"
+        /></label>
+      </div>
+      <div class="pivot-controls">
+        <span
+          class="pivot-lock"
+          [class.unlocked]="pivotEditing"
+          [attr.aria-label]="pivotLocked ? 'Pivot verrouillé' : 'Pivot déverrouillé'"
+        >
+          {{ pivotEditing ? '🔓 Édition' : '🔒 Verrouillé' }}
+        </span>
+        <button type="button" class="tiny" (click)="togglePivotEditing.emit()">
+          {{ pivotEditing ? 'Terminer' : 'Modifier le pivot' }}
+        </button>
+      </div>
+      <button *ngIf="pivotEditing" type="button" class="wide" (click)="pivotChanged.emit({ x: 50, y: 50 })">
+        Recentrer le pivot
+      </button>
     </div>
     <div class="property-section" *ngIf="object.kind === 'text'">
       <label>Contenu</label><textarea [(ngModel)]="object.text" (ngModelChange)="changed.emit()"></textarea>
@@ -76,7 +122,70 @@
       <label>Police</label
       ><input [(ngModel)]="object.fontFamily" (ngModelChange)="changed.emit()" placeholder="Arial" />
     </div>
-    <div class="property-section color-row">
+    <div class="property-section vector-style" *ngIf="isVectorShape(object)">
+      <label>Propriétés graphiques</label>
+      <label class="style-toggle" *ngIf="isClosedShape(object)">
+        <input
+          type="checkbox"
+          [ngModel]="fillIsEnabled(object)"
+          (ngModelChange)="object.fillEnabled = $event; changed.emit()"
+        />
+        Remplissage
+      </label>
+      <div class="style-color" *ngIf="isClosedShape(object) && fillIsEnabled(object)">
+        <span>Couleur du remplissage</span>
+        <input
+          type="color"
+          [ngModel]="vectorColor(object, 'fillColor')"
+          (ngModelChange)="setVectorColor(object, 'fillColor', $event)"
+        />
+        <input
+          aria-label="Code hexadécimal du remplissage"
+          [ngModel]="vectorColor(object, 'fillColor')"
+          (ngModelChange)="setManualVectorColor(object, 'fillColor', $event)"
+        />
+      </div>
+      <label class="style-toggle" *ngIf="isClosedShape(object)">
+        <input
+          type="checkbox"
+          [ngModel]="strokeIsEnabled(object)"
+          (ngModelChange)="object.strokeEnabled = $event; changed.emit()"
+        />
+        Contour
+      </label>
+      <ng-container *ngIf="!isClosedShape(object) || strokeIsEnabled(object)">
+        <div class="style-color">
+          <span>Couleur du contour</span>
+          <input
+            type="color"
+            [ngModel]="vectorColor(object, 'strokeColor')"
+            (ngModelChange)="setVectorColor(object, 'strokeColor', $event)"
+          />
+          <input
+            aria-label="Code hexadécimal du contour"
+            [ngModel]="vectorColor(object, 'strokeColor')"
+            (ngModelChange)="setManualVectorColor(object, 'strokeColor', $event)"
+          />
+        </div>
+        <label
+          >Épaisseur<input
+            type="number"
+            min="0"
+            step="0.5"
+            [ngModel]="object.strokeWidth ?? 2"
+            (ngModelChange)="setStrokeWidth(object, $event)"
+        /></label>
+        <label
+          >Style du contour
+          <select [ngModel]="object.strokeStyle || 'solid'" (ngModelChange)="setStrokeStyle(object, $event)">
+            <option value="solid">Continu</option>
+            <option value="dashed">Tirets</option>
+            <option value="dotted">Pointillé</option>
+          </select>
+        </label>
+      </ng-container>
+    </div>
+    <div class="property-section color-row" *ngIf="!isVectorShape(object)">
       <label>Couleur</label><input type="color" [(ngModel)]="object.color" (ngModelChange)="changed.emit()" />
     </div>
     <div class="property-section">

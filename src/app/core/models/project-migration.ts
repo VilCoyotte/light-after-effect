@@ -8,7 +8,16 @@ import type {
   TweenAnimationAction,
 } from './project.model';
 
-const objectKinds = new Set<SceneObjectKind>(['empty', 'rect', 'circle', 'line', 'text', 'image']);
+const objectKinds = new Set<SceneObjectKind>([
+  'empty',
+  'rect',
+  'circle',
+  'triangle',
+  'line',
+  'arrow',
+  'text',
+  'image',
+]);
 const animationKinds = new Set<AnimationAction['kind']>([
   'move',
   'rotate',
@@ -93,11 +102,49 @@ function isSceneObject(value: unknown): value is SceneObject {
     ].every(isFiniteNumber)
   )
     return false;
-  if ((value['width'] as number) <= 0 || (value['height'] as number) <= 0) return false;
+  const allowsZeroBounds =
+    value['kind'] === 'line' || value['kind'] === 'arrow' || value['kind'] === 'triangle';
+  if (
+    allowsZeroBounds
+      ? (value['width'] as number) < 0 || (value['height'] as number) < 0
+      : (value['width'] as number) <= 0 || (value['height'] as number) <= 0
+  )
+    return false;
   if ((value['opacity'] as number) < 0 || (value['opacity'] as number) > 1) return false;
   if (typeof value['color'] !== 'string' || typeof value['text'] !== 'string') return false;
   if (typeof value['visible'] !== 'boolean' || typeof value['locked'] !== 'boolean') return false;
   if (value['fontFamily'] !== undefined && typeof value['fontFamily'] !== 'string') return false;
+  if (
+    [value['pivotX'], value['pivotY'], value['pivotOffsetX'], value['pivotOffsetY']].some(
+      (field) => field !== undefined && !isFiniteNumber(field),
+    ) ||
+    (value['pivotLocked'] !== undefined && typeof value['pivotLocked'] !== 'boolean')
+  )
+    return false;
+  if (
+    value['geometryPoints'] !== undefined &&
+    (!Array.isArray(value['geometryPoints']) ||
+      !value['geometryPoints'].every(
+        (point) =>
+          Array.isArray(point) &&
+          point.length === 2 &&
+          point.every((coordinate) => isFiniteNumber(coordinate)),
+      ))
+  )
+    return false;
+  if (
+    [value['fillEnabled'], value['strokeEnabled']].some(
+      (field) => field !== undefined && typeof field !== 'boolean',
+    ) ||
+    [value['fillColor'], value['strokeColor']].some(
+      (field) => field !== undefined && typeof field !== 'string',
+    ) ||
+    (value['strokeWidth'] !== undefined &&
+      (!isFiniteNumber(value['strokeWidth']) || value['strokeWidth'] < 0)) ||
+    (value['strokeStyle'] !== undefined &&
+      !['solid', 'dashed', 'dotted'].includes(value['strokeStyle'] as string))
+  )
+    return false;
   if (value['kind'] === 'image' && typeof value['src'] !== 'string') return false;
   return value['src'] === undefined || typeof value['src'] === 'string';
 }

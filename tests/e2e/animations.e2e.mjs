@@ -48,8 +48,13 @@ class DevToolsPage {
       const pending = this.pending.get(message.id);
       if (!pending) return;
       this.pending.delete(message.id);
-      if (message.error) pending.reject(new Error(message.error.message));
-      else pending.resolve(message.result);
+      if (message.error) {
+        pending.reject(
+          new Error(
+            `${pending.method}: ${message.error.message}${pending.context ? ` [${pending.context}]` : ''}`,
+          ),
+        );
+      } else pending.resolve(message.result);
     });
   }
 
@@ -71,6 +76,11 @@ class DevToolsPage {
         reject(new Error(`Timed out waiting for DevTools command ${method}.`));
       }, 15000);
       this.pending.set(id, {
+        method,
+        context:
+          method === 'Runtime.evaluate' && typeof params.expression === 'string'
+            ? params.expression.slice(0, 180)
+            : undefined,
         resolve: (value) => {
           clearTimeout(timeout);
           resolve(value);
@@ -155,7 +165,7 @@ try {
     );
   const appState = () =>
     page.evaluate(
-      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { duration: app.project.duration, actions: app.project.actions, time: app.time, message: app.animationMessage, objects: app.project.objects, dirty: app.dirty, evaluated: app.evaluatedSelected, selectedId: app.selectedId, selectedActionId: app.selectedActionId, selectedKeyframeId: app.selectedKeyframeId, desktop: !!window.lae }; })()`,
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { duration: app.project.duration, actions: app.project.actions, time: app.time, message: app.animationMessage, objects: app.project.objects, dirty: app.dirty, evaluated: app.evaluatedSelected, selectedId: app.selectedId, selectedActionId: app.selectedActionId, selectedKeyframeId: app.selectedKeyframeId, pivotEditing: app.pivotEditing, playing: app.playing, undoDepth: app.undoHistory.length, drawingTool: app.drawingTool, desktop: !!window.lae }; })()`,
     );
   const clickAt = async (selector) => {
     const point = await page.evaluate(
@@ -178,7 +188,7 @@ try {
       clickCount: 1,
     });
   };
-  const clickAtPoint = async ({ x, y }) => {
+  const clickAtPoint = async ({ x, y, shift = false }) => {
     await page.command('Input.dispatchMouseEvent', {
       type: 'mousePressed',
       x,
@@ -186,6 +196,7 @@ try {
       button: 'left',
       buttons: 1,
       clickCount: 1,
+      modifiers: shift ? 8 : 0,
     });
     await page.command('Input.dispatchMouseEvent', {
       type: 'mouseReleased',
@@ -194,6 +205,7 @@ try {
       button: 'left',
       buttons: 0,
       clickCount: 1,
+      modifiers: shift ? 8 : 0,
     });
   };
   const pressDelete = async () => {
@@ -1324,8 +1336,651 @@ try {
     await setProperty('Rotation', 397);
   }
 
+  await page.evaluate(
+    `(() => { window.confirm = () => true; window.ng.getComponent(document.querySelector('lae-root')).newProject(); })()`,
+  );
+  const pivotImagePath = join(downloads, 'pivot-import.svg');
+  await writeFile(
+    pivotImagePath,
+    '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#ff6600"/><circle cx="25" cy="20" r="12" fill="#1111ee"/></svg>',
+  );
+  const pivotDocument = await page.command('DOM.getDocument');
+  const pivotImageInput = await page.command('DOM.querySelector', {
+    nodeId: pivotDocument.root.nodeId,
+    selector: 'input[type="file"][accept="image/png,image/jpeg,image/svg+xml"]',
+  });
+  await page.command('DOM.setFileInputFiles', { nodeId: pivotImageInput.nodeId, files: [pivotImagePath] });
+  await page.evaluate(
+    `(() => document.querySelector('input[type="file"][accept="image/png,image/jpeg,image/svg+xml"]').dispatchEvent(new Event('change', { bubbles: true })))()`,
+  );
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    state = await appState();
+    if (state.objects.some((object) => object.kind === 'image')) break;
+    await delay(50);
+  }
+  const pivotImage = state.objects.find((object) => object.kind === 'image');
+  assert.ok(pivotImage, 'pivot E2E uses an image imported through the application file input');
+  assert.equal(pivotImage.pivotX ?? 50, 50, 'new image pivot starts centered');
+  assert.equal(pivotImage.pivotY ?? 50, 50);
+  assert.equal(pivotImage.pivotLocked ?? true, true, 'new image pivot is locked by default');
+  await page.evaluate(
+    `(() => window.ng.getComponent(document.querySelector('lae-root')).select(${JSON.stringify(pivotImage.id)}))()`,
+  );
+
+  await setProperty('Rotation', 32);
+  await setProperty('Échelle X', 1.45);
+  await setProperty('Échelle Y', 0.7);
+  await addKind('rotate');
+  state = await appState();
+  let pivotRotation = state.actions.find((action) => action.kind === 'rotate');
+  await selectKeyframe(pivotRotation.keyframes.at(-1).id);
+  await setProperty('Rotation', 112);
+  await addKind('scale');
+  state = await appState();
+  let pivotScale = state.actions.find((action) => action.kind === 'scale');
+  await selectKeyframe(pivotScale.keyframes.at(-1).id);
+  await setProperty('Échelle X', 2.1);
+  await setProperty('Échelle Y', 1.15);
+  await addKind('move');
+  state = await appState();
+  let pivotMove = state.actions.find((action) => action.kind === 'move');
+  await selectKeyframe(pivotMove.keyframes.at(-1).id);
+  await setProperty('Position X', 1100);
+  await setProperty('Position Y', 620);
+  state = await appState();
+  pivotRotation = state.actions.find((action) => action.kind === 'rotate');
+  pivotScale = state.actions.find((action) => action.kind === 'scale');
+  pivotMove = state.actions.find((action) => action.kind === 'move');
+  const pivotActionsBefore = structuredClone(state.actions);
+  assert.ok(pivotActionsBefore.every((action) => action.target === pivotImage.id));
+  const pivotObjectBefore = structuredClone(state.objects.find((object) => object.kind === 'image'));
+  const pivotUndoBefore = state.undoDepth;
+  const pivotVisualSignature = async () =>
+    page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.renderer.extractFrame().then(canvas => { const context = canvas.getContext('2d'); const image = context.getImageData(0, 0, canvas.width, canvas.height).data; let hash = 2166136261; for (let index = 0; index < image.length; index += 1) hash = Math.imul(hash ^ image[index], 16777619); return { width: canvas.width, height: canvas.height, hash: hash >>> 0 }; }); })()`,
+    );
+
+  await click('lae-inspector-panel .pivot-controls button');
+  assert.match(
+    await page.evaluate(`document.querySelector('.pivot-confirmation').textContent`),
+    /Modification du point de pivot/,
+  );
+  assert.match(
+    await page.evaluate(`document.querySelector('.pivot-confirmation').textContent`),
+    /Les images clés existantes seront conservées\./,
+  );
+  await click('.pivot-confirmation button:not(.primary)');
+  state = await appState();
+  assert.deepEqual(
+    state.objects.find((object) => object.kind === 'image'),
+    pivotObjectBefore,
+    'canceling warning changes nothing',
+  );
+  assert.equal(state.pivotEditing, false);
+
+  const visualBeforePivotDrag = await pivotVisualSignature();
+  await click('lae-inspector-panel .pivot-controls button');
+  await click('.pivot-confirmation .primary');
+  state = await appState();
+  assert.equal(state.pivotEditing, true);
+  assert.equal(state.playing, false, 'pivot editing pauses playback');
+  await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); app.togglePlayback(); app.seek(0); })()`,
+  );
+  assert.equal((await appState()).playing, false, 'playback and seeking are disabled during pivot editing');
+
+  const dragPivotToPercent = async (percentX, percentY) => {
+    const geometry = await page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.evaluatedSelected; const pivot = app.renderer.pivotScreenPoint(object); const rect = document.querySelector('canvas').getBoundingClientRect(); const localX = object.width * ${JSON.stringify(percentX)} / 100; const localY = object.height * ${JSON.stringify(percentY)} / 100; const px = object.width * (object.pivotX ?? 50) / 100; const py = object.height * (object.pivotY ?? 50) / 100; const dx = (localX - px) * object.scaleX; const dy = (localY - py) * object.scaleY; const radians = object.rotation * Math.PI / 180; const targetWorld = { x: object.x + (object.pivotOffsetX ?? 0) + dx * Math.cos(radians) - dy * Math.sin(radians), y: object.y + (object.pivotOffsetY ?? 0) + dx * Math.sin(radians) + dy * Math.cos(radians) }; const view = app.renderer.viewOffset; return { start: { x: rect.left + pivot.x, y: rect.top + pivot.y }, end: { x: rect.left + view.x + targetWorld.x * app.zoom, y: rect.top + view.y + targetWorld.y * app.zoom } }; })()`,
+    );
+    await page.command('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x: geometry.start.x,
+      y: geometry.start.y,
+      button: 'left',
+      buttons: 1,
+      clickCount: 1,
+    });
+    for (let step = 1; step <= 16; step += 1) {
+      await page.command('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: geometry.start.x + ((geometry.end.x - geometry.start.x) * step) / 16,
+        y: geometry.start.y + ((geometry.end.y - geometry.start.y) * step) / 16,
+        button: 'left',
+        buttons: 1,
+      });
+    }
+    await page.command('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x: geometry.end.x,
+      y: geometry.end.y,
+      button: 'left',
+      buttons: 0,
+      clickCount: 1,
+    });
+  };
+  await dragPivotToPercent(130, -20);
+  state = await appState();
+  const draggedPivot = state.objects.find((object) => object.kind === 'image');
+  assert.ok(
+    Math.abs(draggedPivot.pivotX - 130) < 0.1,
+    `pointer pivot X should reach 130% (state=${JSON.stringify({ draggedPivot, selectedId: state.selectedId, pivotEditing: state.pivotEditing })})`,
+  );
+  assert.ok(
+    Math.abs(draggedPivot.pivotY + 20) < 0.1,
+    `pointer pivot Y should reach -20% (${draggedPivot.pivotY})`,
+  );
+  assert.deepEqual(
+    await pivotVisualSignature(),
+    visualBeforePivotDrag,
+    'moving the pivot preserves rendered image pixels',
+  );
+  assert.deepEqual(state.actions, pivotActionsBefore, 'pivot editing preserves every animation and keyframe');
+  assert.ok(Number.isFinite(draggedPivot.pivotOffsetX) && Number.isFinite(draggedPivot.pivotOffsetY));
+  await dragPivotToPercent(80, 40);
+  state = await appState();
+  assert.ok(Math.abs(state.objects.find((object) => object.kind === 'image').pivotX - 80) < 0.1);
+  assert.ok(Math.abs(state.objects.find((object) => object.kind === 'image').pivotY - 40) < 0.1);
+  assert.deepEqual(
+    await pivotVisualSignature(),
+    visualBeforePivotDrag,
+    'a pivot outside the image remains draggable without moving the image',
+  );
+
+  await click('lae-inspector-panel .pivot-controls button');
+  state = await appState();
+  assert.equal(state.pivotEditing, false);
+  assert.equal(state.objects.find((object) => object.kind === 'image').pivotLocked, true);
+  assert.equal(
+    state.undoDepth,
+    pivotUndoBefore + 1,
+    'a completed multi-move pivot edit creates one undo entry',
+  );
+  const pivotTransformAt = async (time) =>
+    page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); app.seek(${JSON.stringify(time)}); const object = app.evaluatedSelected; const record = app.renderer.displayObjects.get(object.id); const pivot = record.container.toGlobal(record.container.pivot); const corner = record.container.toGlobal({ x: 0, y: 0 }); const expected = app.renderer.pivotScreenPoint(object); return { pivot: { x: pivot.x, y: pivot.y }, expected, vector: { x: corner.x - pivot.x, y: corner.y - pivot.y }, rotation: object.rotation, scaleX: object.scaleX, scaleY: object.scaleY, x: object.x }; })()`,
+    );
+  const pivotTransformStart = await pivotTransformAt(0);
+  const pivotTransformEnd = await pivotTransformAt(1);
+  assert.ok(
+    Math.hypot(
+      pivotTransformStart.pivot.x - pivotTransformStart.expected.x,
+      pivotTransformStart.pivot.y - pivotTransformStart.expected.y,
+    ) < 1e-4,
+  );
+  assert.ok(
+    Math.hypot(
+      pivotTransformEnd.pivot.x - pivotTransformEnd.expected.x,
+      pivotTransformEnd.pivot.y - pivotTransformEnd.expected.y,
+    ) < 1e-4,
+  );
+  assert.notDeepEqual(
+    pivotTransformStart.vector,
+    pivotTransformEnd.vector,
+    'animated rotation and scale transform around the custom Pixi pivot',
+  );
+  const exportedPivotFrame = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.renderer.exportFrames(app.project, 1).then(frames => ({ count: frames.length, png: frames[0]?.startsWith('data:image/png;base64,') ?? false })); })()`,
+  );
+  assert.deepEqual(
+    exportedPivotFrame,
+    { count: 1, png: true },
+    'PNG export renders the custom pivot through the shared scene evaluator',
+  );
+  await click('.topbar button[title="Annuler"]');
+  state = await appState();
+  const pivotAfterUndo = state.objects.find((object) => object.kind === 'image');
+  assert.equal(pivotAfterUndo.pivotX, pivotObjectBefore.pivotX);
+  assert.equal(pivotAfterUndo.pivotY, pivotObjectBefore.pivotY);
+  assert.equal(pivotAfterUndo.pivotOffsetX, pivotObjectBefore.pivotOffsetX);
+  await click('.topbar button[title="Rétablir"]');
+  state = await appState();
+  assert.ok(Math.abs(state.objects.find((object) => object.kind === 'image').pivotX - 80) < 0.1);
+
+  const pivotBeforeEscape = structuredClone(state.objects.find((object) => object.kind === 'image'));
+  await click('lae-inspector-panel .pivot-controls button');
+  await click('.pivot-confirmation .primary');
+  await setProperty('X (%)', 83);
+  await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
+  state = await appState();
+  assert.deepEqual(
+    state.objects.find((object) => object.kind === 'image'),
+    pivotBeforeEscape,
+    'Escape restores pivot and compensation',
+  );
+
+  await click('lae-inspector-panel .pivot-controls button');
+  await click('.pivot-confirmation .primary');
+  await setProperty('X (%)', 83);
+  await setProperty('Y (%)', 27);
+  await click('lae-inspector-panel .pivot-controls button');
+  state = await appState();
+  assert.equal(
+    state.objects.find((object) => object.kind === 'image').pivotX,
+    83,
+    'numeric pivot X is committed',
+  );
+  assert.equal(
+    state.objects.find((object) => object.kind === 'image').pivotY,
+    27,
+    'numeric pivot Y is committed',
+  );
+
+  await click('lae-inspector-panel .pivot-controls button');
+  await click('.pivot-confirmation .primary');
+  await click('.pivot-properties button.wide');
+  state = await appState();
+  assert.equal(state.objects.find((object) => object.kind === 'image').pivotX, 50);
+  assert.equal(state.objects.find((object) => object.kind === 'image').pivotY, 50);
+  await click('lae-inspector-panel .pivot-controls button');
+  assert.deepEqual(state.actions, pivotActionsBefore, 'recenter does not rewrite animation data');
+
+  state = await appState();
+  const undoDepthBeforeNoopPivot = state.undoDepth;
+  await click('lae-inspector-panel .pivot-controls button');
+  await click('.pivot-confirmation .primary');
+  await click('lae-inspector-panel .pivot-controls button');
+  state = await appState();
+  assert.equal(state.undoDepth, undoDepthBeforeNoopPivot, 'an unchanged pivot edit creates no history entry');
+
+  const pivotZoomBeforeResize = await page.evaluate(
+    `window.ng.getComponent(document.querySelector('lae-root')).zoom`,
+  );
+  await page.command('Emulation.setDeviceMetricsOverride', {
+    width: 1600,
+    height: 1000,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await delay(150);
+  await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).fit()`);
+  const pivotZoomAfterResize = await page.evaluate(
+    `window.ng.getComponent(document.querySelector('lae-root')).zoom`,
+  );
+  assert.notEqual(
+    pivotZoomAfterResize,
+    pivotZoomBeforeResize,
+    'pivot interaction is retested after viewport zoom changes',
+  );
+  await click('lae-inspector-panel .pivot-controls button');
+  await click('.pivot-confirmation .primary');
+  await dragPivotToPercent(75, 65);
+  state = await appState();
+  assert.ok(Math.abs(state.objects.find((object) => object.kind === 'image').pivotX - 75) < 0.1);
+  assert.ok(Math.abs(state.objects.find((object) => object.kind === 'image').pivotY - 65) < 0.1);
+  await click('lae-inspector-panel .pivot-controls button');
+
+  await click('.topbar button[title="Enregistrer le projet"]');
+  let pivotProjectFile;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    for (const file of (await readdir(downloads)).filter((item) => item.endsWith('.json'))) {
+      try {
+        const saved = JSON.parse(await readFile(join(downloads, file), 'utf8'));
+        if (
+          saved.objects?.some(
+            (object) =>
+              object.kind === 'image' &&
+              Math.abs(object.pivotX - 75) < 0.1 &&
+              Math.abs(object.pivotY - 65) < 0.1,
+          )
+        ) {
+          pivotProjectFile = file;
+          break;
+        }
+      } catch {}
+    }
+    if (pivotProjectFile) break;
+    await delay(50);
+  }
+  assert.ok(pivotProjectFile, 'saving stores custom pivot and compensation data');
+  await page.command('Page.setInterceptFileChooserDialog', { enabled: true });
+  const pivotProjectChooser = page.waitForEvent('Page.fileChooserOpened');
+  await click('.topbar button[title="Ouvrir un projet JSON"]');
+  const pivotChooser = await pivotProjectChooser;
+  await page.command('DOM.setFileInputFiles', {
+    backendNodeId: pivotChooser.backendNodeId,
+    files: [join(downloads, pivotProjectFile)],
+  });
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    state = await appState();
+    if (state.objects.some((object) => object.kind === 'image' && Math.abs(object.pivotX - 75) < 0.1)) break;
+    await delay(50);
+  }
+  const pivotAfterOpen = state.objects.find((object) => object.kind === 'image');
+  const savedPivotProject = JSON.parse(await readFile(join(downloads, pivotProjectFile), 'utf8'));
+  const savedPivotObject = savedPivotProject.objects.find((object) => object.kind === 'image');
+  assert.ok(Math.abs(pivotAfterOpen.pivotX - 75) < 0.1);
+  assert.ok(Math.abs(pivotAfterOpen.pivotY - 65) < 0.1);
+  assert.equal(pivotAfterOpen.pivotOffsetX, savedPivotObject.pivotOffsetX);
+  assert.equal(pivotAfterOpen.pivotOffsetY, savedPivotObject.pivotOffsetY);
+  assert.equal(pivotAfterOpen?.pivotLocked, true);
+  assert.deepEqual(state.actions, pivotActionsBefore, 'reopening retains all animation keys and settings');
+
+  const shapeButton = '.shape-tool-control > button';
+  await click(shapeButton);
+  assert.equal(await page.evaluate(`document.querySelector('.shape-tool-menu') !== null`), true);
+  const countBeforeShapeMenu = (await appState()).objects.length;
+  await click(shapeButton);
+  assert.equal(
+    (await appState()).objects.length,
+    countBeforeShapeMenu,
+    'opening the shape menu does not create an object',
+  );
+  await click(shapeButton);
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'rawKeyDown',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+  });
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+  });
+  assert.equal(
+    await page.evaluate(`document.querySelector('.shape-tool-menu') === null`),
+    true,
+    'Escape closes an open shape menu',
+  );
+  await click(shapeButton);
+  await clickAtPoint(
+    await page.evaluate(
+      `(() => { const canvas = document.querySelector('canvas').getBoundingClientRect(); return { x: canvas.left + 3, y: canvas.top + 3 }; })()`,
+    ),
+  );
+  assert.equal(
+    await page.evaluate(`document.querySelector('.shape-tool-menu') === null`),
+    true,
+    'outside click closes the menu',
+  );
+  await click(shapeButton);
+  await delay(50);
+  const visibleShapeMenu = await page.evaluate(
+    `(() => { const menu = document.querySelector('.shape-tool-menu'); const bounds = menu.getBoundingClientRect(); const commands = [...menu.querySelectorAll('[role="menuitem"]')].map(button => { const rect = button.getBoundingClientRect(); const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2); return { label: button.textContent.trim(), visible: getComputedStyle(button).visibility === 'visible' && rect.width > 0 && rect.height > 0, clickable: hit === button || button.contains(hit), inViewport: rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight }; }); return { menuInViewport: bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight, commands }; })()`,
+  );
+  assert.equal(visibleShapeMenu.menuInViewport, true, 'shape menu is positioned within the visible viewport');
+  assert.equal(visibleShapeMenu.commands.length, 7);
+  assert.ok(
+    visibleShapeMenu.commands.every((command) => command.visible && command.clickable && command.inViewport),
+    `all menu commands are visibly hit-testable: ${JSON.stringify(visibleShapeMenu)}`,
+  );
+  await clickAt('.shape-tool-menu button[role="menuitem"]');
+  assert.equal(
+    (await appState()).objects.length,
+    countBeforeShapeMenu,
+    'selecting an item only activates its tool',
+  );
+  assert.equal((await appState()).drawingTool, 'rectangle');
+
+  const compositionPoint = async (x, y) =>
+    page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const canvas = document.querySelector('canvas').getBoundingClientRect(); const view = app.renderer.viewOffset; return { x: canvas.left + view.x + ${x} * app.zoom, y: canvas.top + view.y + ${y} * app.zoom }; })()`,
+    );
+  const moveMouse = async ({ x, y }) => {
+    await page.command('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, buttons: 0 });
+    await delay(50);
+  };
+  const frameHash = async () =>
+    page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.renderer.extractFrame().then(canvas => { const data = canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data; let hash = 2166136261; for (const byte of data) hash = Math.imul(hash ^ byte, 16777619); return hash >>> 0; }); })()`,
+    );
+  const beforePreview = await frameHash();
+  const rectStart = await compositionPoint(120, 110);
+  await clickAtPoint(rectStart);
+  await moveMouse(await compositionPoint(330, 260));
+  const afterPreview = await frameHash();
+  assert.notEqual(
+    afterPreview,
+    beforePreview,
+    'a released mouse movement updates the temporary Pixi preview',
+  );
+  await clickAtPoint(await compositionPoint(330, 260));
+  state = await appState();
+  let drawnRectangle = state.objects.at(-1);
+  assert.equal(drawnRectangle.kind, 'rect');
+  assert.ok(Math.abs(drawnRectangle.width - 210) < 0.01);
+  assert.ok(Math.abs(drawnRectangle.height - 150) < 0.01);
+  assert.equal(state.drawingTool, 'rectangle', 'tool stays active after a completed shape');
+  assert.equal(drawnRectangle.pivotX, 50);
+  assert.equal(drawnRectangle.pivotY, 50);
+  assert.equal(drawnRectangle.fillEnabled, true);
+
+  const fillCheckbox = await page.evaluate(
+    `(() => { const label = [...document.querySelectorAll('lae-inspector-panel label')].find(item => item.textContent.trim() === 'Remplissage'); return label?.querySelector('input[type="checkbox"]')?.checked; })()`,
+  );
+  assert.equal(fillCheckbox, true);
+  await page.evaluate(
+    `(() => { const input = document.querySelector('.vector-style input[type="color"]'); input.value = '#3456ab'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  assert.equal(
+    (await appState()).objects.at(-1).fillColor,
+    '#3456ab',
+    'fill color picker updates the vector object',
+  );
+  await page.evaluate(
+    `(() => { const label = [...document.querySelectorAll('lae-inspector-panel label')].find(item => item.textContent.trim() === 'Remplissage'); const input = label.querySelector('input'); input.click(); })()`,
+  );
+  state = await appState();
+  drawnRectangle = state.objects.at(-1);
+  assert.equal(
+    drawnRectangle.fillEnabled,
+    false,
+    'inspector fill toggle updates the scene object immediately',
+  );
+  await page.evaluate(
+    `(() => { const label = [...document.querySelectorAll('lae-inspector-panel label')].find(item => item.textContent.trim() === 'Contour'); label.querySelector('input').click(); })()`,
+  );
+  await page.evaluate(
+    `(() => { const input = document.querySelector('[aria-label="Code hexadécimal du contour"]'); input.value = '#12abef'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  await page.evaluate(
+    `(() => { const label = [...document.querySelectorAll('lae-inspector-panel label')].find(item => item.textContent.includes('Épaisseur')); const input = label.querySelector('input'); input.value = '7'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); const style = [...document.querySelectorAll('lae-inspector-panel label')].find(item => item.textContent.includes('Style du contour')).querySelector('select'); style.value = 'dotted'; style.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  state = await appState();
+  drawnRectangle = state.objects.at(-1);
+  assert.equal(drawnRectangle.strokeEnabled, true);
+  assert.equal(drawnRectangle.strokeColor, '#12abef');
+  assert.equal(drawnRectangle.strokeWidth, 7);
+  assert.equal(drawnRectangle.strokeStyle, 'dotted');
+  const styleFrameHash = await frameHash();
+  assert.notEqual(styleFrameHash, afterPreview, 'inspector style changes reach the rendered Pixi scene');
+
+  await clickAtPoint(await compositionPoint(360, 350));
+  await clickAtPoint({ ...(await compositionPoint(420, 375)), shift: true });
+  state = await appState();
+  const drawnSquare = state.objects.at(-1);
+  assert.equal(drawnSquare.kind, 'rect');
+  assert.ok(
+    Math.abs(drawnSquare.width - drawnSquare.height) < 0.01,
+    'Shift constrains a rectangle to a square',
+  );
+
+  const createByClicks = async (label, points) => {
+    await click(shapeButton);
+    await delay(50);
+    const index = await page.evaluate(
+      `([...document.querySelectorAll('.shape-tool-menu button')].findIndex(button => button.textContent.includes(${JSON.stringify(label)})))`,
+    );
+    assert.ok(index >= 0, `shape menu exposes ${label}`);
+    await clickAt(`.shape-tool-menu button:nth-child(${index + 1})`);
+    for (const point of points) {
+      await clickAtPoint({ ...(await compositionPoint(point[0], point[1])), shift: Boolean(point[2]) });
+    }
+    return (await appState()).objects.at(-1);
+  };
+  const drawnEllipse = await createByClicks('Ellipse', [
+    [420, 100],
+    [560, 220, true],
+  ]);
+  assert.equal(drawnEllipse.kind, 'circle');
+  assert.ok(
+    Math.abs(drawnEllipse.width - drawnEllipse.height) < 0.01,
+    'Shift constrains an ellipse to a circle',
+  );
+  const drawnTriangle = await createByClicks('Triangle', [
+    [600, 100],
+    [730, 120],
+    [650, 260],
+  ]);
+  assert.equal(drawnTriangle.kind, 'triangle');
+  assert.equal(drawnTriangle.geometryPoints.length, 3);
+  const drawnLine = await createByClicks('Ligne libre', [
+    [750, 100],
+    [890, 200],
+  ]);
+  assert.equal(drawnLine.kind, 'line');
+  const drawnHorizontal = await createByClicks('Ligne horizontale', [
+    [750, 280],
+    [890, 330],
+  ]);
+  assert.equal(drawnHorizontal.height, 0, 'horizontal line retains its zero geometric height');
+  const drawnVertical = await createByClicks('Ligne verticale', [
+    [920, 100],
+    [960, 220],
+  ]);
+  assert.equal(drawnVertical.width, 0, 'vertical line retains its zero geometric width');
+  const drawnArrow = await createByClicks('Flèche', [
+    [920, 280],
+    [1050, 360],
+  ]);
+  assert.equal(drawnArrow.kind, 'arrow');
+  assert.equal(drawnArrow.strokeEnabled, true);
+
+  await click('.topbar button[title="Mode sélection"]');
+  assert.equal((await appState()).drawingTool, null, 'selection command exits drawing mode');
+  const lineMidpoint = await compositionPoint(820, 150);
+  await clickAtPoint(lineMidpoint);
+  assert.equal(
+    (await appState()).selectedId,
+    drawnLine.id,
+    'thin vector lines remain selectable by their rendered path',
+  );
+
+  const countAfterShapes = (await appState()).objects.length;
+  await click(shapeButton);
+  await delay(50);
+  await clickAt('.shape-tool-menu button:nth-child(4)');
+  await clickAtPoint(await compositionPoint(140, 400));
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'rawKeyDown',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+  });
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+  });
+  state = await appState();
+  assert.equal(
+    state.objects.length,
+    countAfterShapes,
+    'Escape discards pending geometry without adding an object',
+  );
+  assert.equal(
+    state.drawingTool,
+    'free-line',
+    'first Escape cancels construction but leaves the tool active',
+  );
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'rawKeyDown',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+  });
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+  });
+  assert.equal((await appState()).drawingTool, null, 'second Escape exits drawing mode');
+
+  await click(shapeButton);
+  await delay(50);
+  await clickAt('.shape-tool-menu button:nth-child(1)');
+  await clickAtPoint(await compositionPoint(1200, 100));
+  await clickAtPoint(await compositionPoint(1330, 220));
+  const undoShapeId = (await appState()).objects.at(-1).id;
+  const countBeforeShapeUndo = (await appState()).objects.length;
+  await click('.topbar button[title="Annuler"]');
+  assert.equal(
+    (await appState()).objects.length,
+    countBeforeShapeUndo - 1,
+    'one Undo removes one completed shape',
+  );
+  await click('.topbar button[title="Rétablir"]');
+  state = await appState();
+  assert.equal(state.objects.length, countBeforeShapeUndo, 'Redo restores the completed shape');
+  await click('.topbar button[title="Mode sélection"]');
+  await clickAtPoint(await compositionPoint(1265, 160));
+  assert.equal((await appState()).selectedId, undoShapeId, 'the restored vector is selected from the canvas');
+  await setSelect('[aria-label="Type de la nouvelle animation"]', 'rotate');
+  await click('.anim-title button');
+  state = await appState();
+  assert.ok(
+    state.actions.some((action) => action.target === state.selectedId && action.kind === 'rotate'),
+    'new vector shapes accept animation actions',
+  );
+
+  await click('.topbar button[title="Enregistrer le projet"]');
+  let vectorProjectFile;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    for (const file of (await readdir(downloads)).filter((item) => item.endsWith('.json'))) {
+      const saved = JSON.parse(await readFile(join(downloads, file), 'utf8'));
+      if (
+        saved.objects?.some((object) => object.kind === 'arrow') &&
+        saved.objects?.some((object) => object.kind === 'triangle')
+      ) {
+        vectorProjectFile = file;
+        break;
+      }
+    }
+    if (vectorProjectFile) break;
+    await delay(50);
+  }
+  assert.ok(vectorProjectFile, 'vector project data is saved as JSON');
+  const vectorProject = JSON.parse(await readFile(join(downloads, vectorProjectFile), 'utf8'));
+  assert.ok(
+    vectorProject.objects.some((object) => object.kind === 'line' && object.width > 0 && object.height === 0),
+  );
+  assert.ok(
+    vectorProject.objects.some((object) => object.kind === 'line' && object.width === 0 && object.height > 0),
+  );
+  assert.ok(
+    vectorProject.objects.some((object) => object.kind === 'triangle' && object.geometryPoints.length === 3),
+  );
+  const vectorObjectWithStyle = vectorProject.objects.find(
+    (object) => object.kind === 'rect' && object.strokeColor === '#12abef',
+  );
+  assert.ok(vectorObjectWithStyle, 'vector appearance persists with its geometry');
+  const vectorProjectChooser = page.waitForEvent('Page.fileChooserOpened');
+  await click('.topbar button[title="Ouvrir un projet JSON"]');
+  const vectorChooser = await vectorProjectChooser;
+  await page.command('DOM.setFileInputFiles', {
+    backendNodeId: vectorChooser.backendNodeId,
+    files: [join(downloads, vectorProjectFile)],
+  });
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    state = await appState();
+    if (!state.dirty && state.objects.length === vectorProject.objects.length) break;
+    await delay(50);
+  }
+  assert.ok(state.objects.some((object) => object.kind === 'arrow'));
+  assert.ok(state.objects.some((object) => object.kind === 'triangle'));
+  assert.deepEqual(
+    state.actions,
+    vectorProject.actions,
+    'reopening retains vector animations and other project actions',
+  );
+
   console.log(
-    'E2E passed: duration input/propagation/limits/history/persistence; timeline rows/locks and deletion contexts; continuous rotation wraps, reversals, multiple turns and persistence.',
+    'E2E passed: timeline, rotation and pivot regressions; vector tools, preview, styles, all seven shapes, thin-line selection, Escape, undo/redo, animation and persistence.',
   );
 } finally {
   if (browser) {

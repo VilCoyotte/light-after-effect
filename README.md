@@ -32,10 +32,11 @@ Les tests du moteur sont compilés dans le répertoire temporaire du système pu
 ## Fonctions actuellement disponibles
 
 - Composition configurable (dimensions, cadence, durée) et damier de transparence.
-- Création de projets vierges et ajout de rectangles, cercles, lignes, textes et images PNG/JPEG/SVG ; images intégrées au JSON.
+- Création de projets vierges et dessin par clics de rectangles, ellipses, triangles, lignes horizontales/verticales/libres et flèches ; remplissages et contours continus, en tirets ou pointillés. Textes et images PNG/JPEG/SVG ; images intégrées au JSON.
 - Calques avec sélection synchronisée, visibilité, verrouillage, ordre, duplication, suppression et historique annuler/rétablir.
 - Sélection directe sur la scène, déplacement, redimensionnement par poignées, rotation à la souris et conservation des proportions avec Maj.
 - Modification des propriétés dans l’inspecteur, y compris contenu, police, couleur, position, dimensions, échelle, rotation et opacité.
+- Point de pivot personnalisé en pourcentage, manipulable à la souris ou depuis l’inspecteur, avec compensation visuelle et historique annuler/rétablir.
 - Actions déplacement, rotation, échelle, opacité, rebond, pulsation, tremblement et machine à écrire ; interpolations linéaire et easing.
 - Blocs d’animation déplaçables et redimensionnables dans la timeline.
 - Démonstration prête à lire, ouverture et enregistrement de projets JSON avec validation des données.
@@ -44,5 +45,5 @@ Les tests du moteur sont compilés dans le répertoire temporaire du système pu
 ## Limites connues
 
 - En mode navigateur, l’export ne télécharge que la première image de la séquence. L’export complet est disponible dans Electron.
-- L’export vidéo MP4/MOV/WebM, les pivots réglables et le parentage des objets ne sont pas implémentés. FFmpeg est seulement détecté par Electron.
+- L’export vidéo MP4/MOV/WebM et le parentage des objets ne sont pas implémentés. FFmpeg est seulement détecté par Electron.
 - L’export desktop et les séquences longues n’ont pas encore été validés dans une session Electron/Linux réelle.

@@ -33,6 +33,7 @@ export class TimelinePanelComponent implements OnDestroy {
   @Input({ required: true }) project!: Project;
   @Input() time = 0;
   @Input() playing = false;
+  @Input() pivotEditing = false;
   @Input() loop = true;
   @Input() selectedKeyframeId: string | null = null;
   @Input() selectedActionId: string | null = null;

@@ -358,6 +358,33 @@ lae-timeline-panel {
   display: grid;
   gap: 9px;
 }
+.vector-style .style-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.vector-style .style-toggle input {
+  width: auto;
+}
+.style-color {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 34px 92px;
+  align-items: center;
+  gap: 6px;
+  color: #b7b5c0;
+  font-size: 11px;
+}
+.style-color input[type='color'] {
+  width: 34px;
+  height: 28px;
+  padding: 2px;
+}
+.style-color input:not([type='color']) {
+  min-width: 0;
+  width: 92px;
+  padding: 5px;
+  font-family: monospace;
+}
 .property-section > label,
 .grid2 label {
   color: #a0a1ad;
@@ -480,6 +507,20 @@ lae-timeline-panel {
   min-width: 0;
   min-height: 0;
   overflow: hidden;
+}
+
+.timeline.pivot-editing {
+  pointer-events: none;
+  opacity: 0.62;
+}
+
+.app-shell.pivot-editing .topbar .toolbar,
+.app-shell.pivot-editing lae-layers-panel,
+.app-shell.pivot-editing lae-inspector-panel .property-section:not(.pivot-properties),
+.app-shell.pivot-editing lae-inspector-panel .anim-title,
+.app-shell.pivot-editing lae-inspector-panel .anim-card {
+  pointer-events: none;
+  opacity: 0.55;
 }
 .timeline-resizer {
   min-width: 0;
