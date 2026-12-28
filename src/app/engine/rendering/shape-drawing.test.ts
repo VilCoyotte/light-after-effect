@@ -103,6 +103,61 @@ test('polyline cancellation discards incomplete geometry without leaving drawing
   assert.equal(controller.tool, 'polyline');
 });
 
+test('Bezier creation initializes stable aligned tangents and keeps two-point curves straight', () => {
+  const controller = new ShapeDrawingController();
+  controller.activate('bezier');
+  controller.click({ x: 10, y: 10 });
+  assert.equal(controller.finish(), undefined, 'a curve requires two anchors');
+  controller.move({ x: 40, y: 20 });
+  controller.click({ x: 40, y: 20 });
+  const straight = controller.finish();
+  assert.equal(straight?.kind, 'bezier');
+  assert.deepEqual(
+    straight?.geometryPoints?.map((point) => [point.x, point.y, point.tangentMode]),
+    [
+      [0, 0, 'aligned'],
+      [30, 10, 'aligned'],
+    ],
+  );
+  assert.ok(Math.abs((straight?.geometryPoints?.[0]?.outgoingTangent?.x ?? 0) - 10) < 1e-8);
+  assert.ok(Math.abs((straight?.geometryPoints?.[0]?.outgoingTangent?.y ?? 0) - 10 / 3) < 1e-8);
+  assert.ok(Math.abs((straight?.geometryPoints?.[1]?.incomingTangent?.x ?? 0) + 10) < 1e-8);
+  assert.ok(Math.abs((straight?.geometryPoints?.[1]?.incomingTangent?.y ?? 0) + 10 / 3) < 1e-8);
+  assert.equal(
+    new Set(
+      straight?.geometryPoints
+        ?.flatMap((point) => [point.id, point.incomingTangent?.id, point.outgoingTangent?.id])
+        .filter((id): id is string => !!id),
+    ).size,
+    4,
+  );
+});
+
+test('Bezier creation supports many anchors and avoids invalid coincident-point tangents', () => {
+  const controller = new ShapeDrawingController();
+  controller.activate('bezier');
+  for (let index = 0; index < 12; index += 1) {
+    controller.click(index === 4 ? { x: 40, y: 20 } : { x: index * 10, y: (index % 2) * 20 });
+  }
+  const curve = controller.finish();
+  assert.equal(curve?.geometryPoints?.length, 12);
+  assert.ok(
+    curve?.geometryPoints?.every((point) =>
+      [
+        point.x,
+        point.y,
+        point.incomingTangent?.x,
+        point.incomingTangent?.y,
+        point.outgoingTangent?.x,
+        point.outgoingTangent?.y,
+      ]
+        .filter((value) => value !== undefined)
+        .every(Number.isFinite),
+    ),
+  );
+  assert.ok(curve?.geometryPoints?.every((point) => point.tangentMode === 'aligned'));
+});
+
 test('Escape cancellation and tool changes clear pending geometry', () => {
   const controller = new ShapeDrawingController();
   controller.activate('rectangle');

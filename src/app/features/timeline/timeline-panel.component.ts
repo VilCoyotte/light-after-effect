@@ -376,9 +376,16 @@ export class TimelinePanelComponent implements OnDestroy {
     if (action.kind === 'point') {
       const object = this.project.objects.find((item) => item.id === action.target);
       const index = object?.geometryPoints?.findIndex((point) => point.id === action.pointId) ?? -1;
-      return object?.kind === 'polyline'
-        ? `Point ${index + 1} · Position`
-        : `Point ${index === 0 ? 'A' : 'B'} · Position`;
+      const pointName =
+        object?.kind === 'polyline' || object?.kind === 'bezier'
+          ? `Point ${index + 1}`
+          : `Point ${index === 0 ? 'A' : 'B'}`;
+      const propertyName = {
+        position: 'Position',
+        incomingTangent: 'Tangente entrante',
+        outgoingTangent: 'Tangente sortante',
+      }[action.property ?? 'position'];
+      return `${pointName} · ${propertyName}`;
     }
     const matching = this.actionsFor(action.target)
       .filter((item) => item.kind === action.kind)

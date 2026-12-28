@@ -1,5 +1,5 @@
 export type SceneObjectKind =
-  'empty' | 'rect' | 'circle' | 'triangle' | 'line' | 'polyline' | 'arrow' | 'text' | 'image';
+  'empty' | 'rect' | 'circle' | 'triangle' | 'line' | 'polyline' | 'bezier' | 'arrow' | 'text' | 'image';
 export type StrokeStyle = 'solid' | 'dashed' | 'dotted';
 export type AnimationKind =
   'move' | 'rotate' | 'scale' | 'fade' | 'bounce' | 'pulse' | 'shake' | 'typewriter';
@@ -15,7 +15,18 @@ export interface GeometryPoint {
   id: string;
   x: number;
   y: number;
+  incomingTangent?: GeometryTangent;
+  outgoingTangent?: GeometryTangent;
+  tangentMode?: TangentMode;
 }
+
+export interface GeometryTangent {
+  id: string;
+  x: number;
+  y: number;
+}
+
+export type TangentMode = 'symmetric' | 'aligned' | 'independent';
 
 export interface SceneObject {
   id: string;
@@ -70,6 +81,8 @@ export interface PositionAnimationAction extends AnimationActionBase {
 export interface PointAnimationAction extends AnimationActionBase {
   kind: 'point';
   pointId: string;
+  property?: 'position' | 'incomingTangent' | 'outgoingTangent';
+  handleId?: string;
   keyframes: AnimationKeyframe<[number, number]>[];
   locked: boolean;
 }

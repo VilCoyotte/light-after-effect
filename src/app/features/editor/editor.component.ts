@@ -5,12 +5,14 @@ import type {
   AnimationAction,
   AnimationKeyframe,
   AnimationKind,
+  GeometryPoint,
   KeyframedAnimationAction,
   PointAnimationAction,
   PositionAnimationAction,
   Project,
   SceneObject,
   SceneObjectKind,
+  TangentMode,
   TweenAnimationAction,
 } from '../../core/models/project.model';
 import { createDemoProject } from '../../core/models/demo-project';
@@ -55,6 +57,15 @@ type CanvasInteraction =
     }
   | { type: 'pivot'; id: string }
   | { type: 'point'; id: string; pointId: string; actionId?: string; keyframeId?: string }
+  | {
+      type: 'tangent';
+      id: string;
+      pointId: string;
+      handleId: string;
+      property: 'incomingTangent' | 'outgoingTangent';
+      actionId?: string;
+      keyframeId?: string;
+    }
   | {
       type: 'move';
       id: string;
@@ -153,6 +164,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     segment?: { startPointId: string; endPointId: string; progress: number };
   } | null = null;
   pointDeletionConfirmation: string | null = null;
+  tangentModeConfirmation: { pointId: string; mode: TangentMode } | null = null;
   pointEditMessage = '';
   shapeMenuOpen = false;
   shapeMenuLeft = 8;
@@ -166,6 +178,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     { tool: 'horizontal-line', label: 'Ligne horizontale', icon: '─' },
     { tool: 'vertical-line', label: 'Ligne verticale', icon: '│' },
     { tool: 'polyline', label: 'Polyligne', icon: '⌁' },
+    { tool: 'bezier', label: 'Courbe de Bézier', icon: '⌒' },
     { tool: 'arrow', label: 'Flèche', icon: '➜' },
   ];
   readonly minimumTimelineHeight = 150;
@@ -375,7 +388,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         const editingText =
           target instanceof HTMLElement &&
           (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
-        if (event.key === 'Enter' && this.drawingTool === 'polyline' && !editingText) {
+        if (
+          event.key === 'Enter' &&
+          (this.drawingTool === 'polyline' || this.drawingTool === 'bezier') &&
+          !editingText
+        ) {
           event.preventDefault();
           const geometry = this.shapeDrawing.finish();
           if (geometry) this.createDrawnShape(geometry);
@@ -652,7 +669,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           this.zone.run(() => this.selectMode());
           return;
         }
-        if (!this.pointEditing || this.selected?.kind !== 'polyline') return;
+        if (!this.pointEditing || (this.selected?.kind !== 'polyline' && this.selected?.kind !== 'bezier'))
+          return;
         event.preventDefault();
         this.zone.run(() => {
           const rect = el.getBoundingClientRect();
@@ -720,6 +738,42 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         }
         const selected = this.selected;
         if (this.pointEditing) {
+          const selectedPointId = this.selectedGeometryPointId;
+          const tangentHandle =
+            selected?.kind === 'bezier' && selectedPointId
+              ? this.renderer.geometryTangentHandleAt(
+                  this.project,
+                  this.time,
+                  selected.id,
+                  selectedPointId,
+                  x,
+                  y,
+                )
+              : undefined;
+          if (selected && tangentHandle) {
+            const point = selected.geometryPoints?.find((item) => item.id === tangentHandle.pointId);
+            if (!point || selected.locked) return;
+            const tangentActions = this.tangentAnimationActions(selected.id, point, tangentHandle.property);
+            if (tangentActions.some((action) => action.locked)) return;
+            const action = this.tangentAnimationFor(selected.id, point, tangentHandle.property);
+            this.zone.run(() => {
+              this.selectedActionId = action?.id ?? null;
+              this.selectedKeyframeId = action ? (this.keyframeAtTime(action, this.time)?.id ?? null) : null;
+              this.interaction = {
+                type: 'tangent',
+                id: selected.id,
+                pointId: point.id,
+                handleId: tangentHandle.handleId,
+                property: tangentHandle.property,
+                ...(action ? { actionId: action.id, keyframeId: this.selectedKeyframeId ?? undefined } : {}),
+              };
+              this.beginHistoryTransaction();
+              this.render();
+              this.changeDetector.detectChanges();
+            });
+            el.setPointerCapture(e.pointerId);
+            return;
+          }
           const pointId = selected
             ? this.renderer.geometryPointHandleAt(
                 this.project,
@@ -935,6 +989,44 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
                 base.x = local.x;
                 base.y = local.y;
               }
+            }
+          } else if (interaction.type === 'tangent') {
+            const current = evaluateScene(this.project, this.time).find((item) => item.id === interaction.id);
+            const point = current?.geometryPoints?.find((item) => item.id === interaction.pointId);
+            const tangent = point?.[interaction.property];
+            if (!current || !point || tangent?.id !== interaction.handleId) return;
+            const local = worldPointToLocal(current, this.screenToComposition(x, y));
+            const tangentX = local.x - point.x;
+            const tangentY = local.y - point.y;
+            const action = interaction.actionId
+              ? this.project.actions.find(
+                  (item): item is PointAnimationAction =>
+                    item.id === interaction.actionId && item.kind === 'point',
+                )
+              : undefined;
+            if (action) {
+              const isEditingLinkedPartner =
+                action.handleId !== interaction.handleId &&
+                (point.tangentMode ?? 'aligned') !== 'independent';
+              const start = Math.min(action.start, this.time);
+              const end = Math.max(action.start + action.duration, this.time);
+              if (this.reportAnimationConflict({ ...action, start, duration: end - start })) return;
+              const keyframe = this.writePositionKeyframe(
+                action,
+                this.time,
+                isEditingLinkedPartner ? -tangentX : tangentX,
+                isEditingLinkedPartner ? -tangentY : tangentY,
+                interaction.keyframeId,
+              );
+              interaction.keyframeId = keyframe.id;
+              this.selectedKeyframeId = keyframe.id;
+            } else {
+              const basePoint = o.geometryPoints?.find((item) => item.id === interaction.pointId);
+              const baseTangent = basePoint?.[interaction.property];
+              if (!basePoint || baseTangent?.id !== interaction.handleId) return;
+              baseTangent.x = tangentX;
+              baseTangent.y = tangentY;
+              this.applyTangentLink(basePoint, interaction.property);
             }
           } else if (interaction.type === 'move') {
             const world = this.screenToComposition(x, y);
@@ -1271,7 +1363,10 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const object = this.selected;
     if (
       !object ||
-      (object.kind !== 'line' && object.kind !== 'arrow' && object.kind !== 'polyline') ||
+      (object.kind !== 'line' &&
+        object.kind !== 'arrow' &&
+        object.kind !== 'polyline' &&
+        object.kind !== 'bezier') ||
       this.pivotEditing
     )
       return;
@@ -1299,28 +1394,41 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   selectGeometryPoint(pointId: string): void {
     if (!this.pointEditing || !this.selected?.geometryPoints?.some((point) => point.id === pointId)) return;
     this.selectedGeometryPointId = pointId;
-    const action = this.pointAnimationFor(this.selected.id, pointId);
+    const action = this.pointAnimationFor(this.selected.id, pointId, 'position');
     this.selectedActionId = action?.id ?? null;
     this.selectedKeyframeId = action ? (this.keyframeAtTime(action, this.time)?.id ?? null) : null;
     this.render();
     this.changeDetector.detectChanges();
   }
 
-  addPointAnimation(): void {
+  addPointAnimation(
+    request: { property: 'position' | 'incomingTangent' | 'outgoingTangent'; handleId?: string } = {
+      property: 'position',
+    },
+  ): void {
     const object = this.evaluatedSelected;
     const point = object?.geometryPoints?.find((item) => item.id === this.selectedGeometryPointId);
     if (!object || !point || this.selected?.locked) return;
+    const property = request.property;
+    const tangent = property === 'position' ? undefined : point[property];
+    if (property !== 'position' && (!tangent || tangent.id !== request.handleId)) return;
+    if (property !== 'position' && !this.canAddTangentAnimation(object.id, point, property, tangent!.id))
+      return;
+    if (property === 'position' && this.pointAnimationFor(object.id, point.id, 'position')) return;
     const duration = Math.min(1, this.project.duration);
     const start = Math.max(0, Math.min(this.time, this.project.duration - duration));
+    const value: [number, number] = property === 'position' ? [point.x, point.y] : [tangent!.x, tangent!.y];
     const action: PointAnimationAction = {
       id: crypto.randomUUID(),
       target: object.id,
       pointId: point.id,
+      property,
+      ...(tangent ? { handleId: tangent.id } : {}),
       kind: 'point',
       start,
       duration,
       locked: false,
-      keyframes: createAnimationKeyframePair(start, start + duration, [point.x, point.y], [point.x, point.y]),
+      keyframes: createAnimationKeyframePair(start, start + duration, value, value),
     };
     if (this.reportAnimationConflict(action)) return;
     this.project.actions.push(action);
@@ -1329,15 +1437,81 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.changed();
   }
 
-  insertPolylinePoint(): void {
+  insertGeometryPoint(): void {
     const object = this.selected;
     const segment = this.pointContextMenu?.segment;
-    if (!object || object.kind !== 'polyline' || !segment || object.locked) return;
+    if (!object || (object.kind !== 'polyline' && object.kind !== 'bezier') || !segment || object.locked)
+      return;
     const evaluated = this.evaluatedSelected;
     const start = evaluated?.geometryPoints?.find((point) => point.id === segment.startPointId);
     const end = evaluated?.geometryPoints?.find((point) => point.id === segment.endPointId);
     const insertionIndex = object.geometryPoints?.findIndex((point) => point.id === segment.endPointId) ?? -1;
     if (!start || !end || insertionIndex < 1) return;
+    if (object.kind === 'bezier') {
+      const startBase = object.geometryPoints?.find((point) => point.id === start.id);
+      const endBase = object.geometryPoints?.find((point) => point.id === end.id);
+      const affectedPointIds = new Set([start.id, end.id]);
+      const affectedHandleIds = new Set(
+        [start.outgoingTangent?.id, end.incomingTangent?.id].filter((id): id is string => !!id),
+      );
+      if (
+        this.project.actions.some(
+          (action) =>
+            action.kind === 'point' &&
+            action.target === object.id &&
+            ((affectedPointIds.has(action.pointId) && (action.property ?? 'position') === 'position') ||
+              (action.handleId !== undefined && affectedHandleIds.has(action.handleId))),
+        )
+      ) {
+        this.pointEditMessage =
+          'Impossible d’insérer un point sur un segment dont les propriétés géométriques sont animées.';
+        this.pointContextMenu = null;
+        this.changed();
+        return;
+      }
+      if (!startBase || !endBase) return;
+      const t = Math.max(0, Math.min(1, segment.progress));
+      const p0 = { x: start.x, y: start.y };
+      const p1 = {
+        x: start.x + (start.outgoingTangent?.x ?? 0),
+        y: start.y + (start.outgoingTangent?.y ?? 0),
+      };
+      const p3 = { x: end.x, y: end.y };
+      const p2 = {
+        x: end.x + (end.incomingTangent?.x ?? 0),
+        y: end.y + (end.incomingTangent?.y ?? 0),
+      };
+      const q0 = lerpPoint(p0, p1, t);
+      const q1 = lerpPoint(p1, p2, t);
+      const q2 = lerpPoint(p2, p3, t);
+      const r0 = lerpPoint(q0, q1, t);
+      const r1 = lerpPoint(q1, q2, t);
+      const inserted = lerpPoint(r0, r1, t);
+      const newPoint = {
+        id: crypto.randomUUID(),
+        x: inserted.x,
+        y: inserted.y,
+        incomingTangent: { id: crypto.randomUUID(), x: r0.x - inserted.x, y: r0.y - inserted.y },
+        outgoingTangent: { id: crypto.randomUUID(), x: r1.x - inserted.x, y: r1.y - inserted.y },
+        tangentMode: 'aligned' as const,
+      };
+      this.beginHistoryTransaction();
+      startBase.outgoingTangent = {
+        ...startBase.outgoingTangent!,
+        x: q0.x - p0.x,
+        y: q0.y - p0.y,
+      };
+      endBase.incomingTangent = { ...endBase.incomingTangent!, x: q2.x - p3.x, y: q2.y - p3.y };
+      object.geometryPoints!.splice(insertionIndex, 0, newPoint);
+      this.selectedGeometryPointId = newPoint.id;
+      this.selectedActionId = null;
+      this.selectedKeyframeId = null;
+      this.pointContextMenu = null;
+      this.pointEditMessage = '';
+      this.changed();
+      this.endHistoryTransaction();
+      return;
+    }
     const point = {
       id: crypto.randomUUID(),
       x: start.x + (end.x - start.x) * segment.progress,
@@ -1354,25 +1528,31 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.endHistoryTransaction();
   }
 
-  requestRemovePolylinePoint(pointId = this.selectedGeometryPointId): void {
+  requestRemoveGeometryPoint(pointId = this.selectedGeometryPointId): void {
     const object = this.selected;
-    if (!object || object.kind !== 'polyline' || !pointId || object.locked) return;
+    if (!object || (object.kind !== 'polyline' && object.kind !== 'bezier') || !pointId || object.locked)
+      return;
     if ((object.geometryPoints?.length ?? 0) <= 2) {
-      this.pointEditMessage = 'Une polyligne doit conserver au moins deux sommets.';
+      this.pointEditMessage = `${object.kind === 'bezier' ? 'Une courbe' : 'Une polyligne'} doit conserver au moins deux points.`;
       this.pointContextMenu = null;
       return;
     }
+    const point = object.geometryPoints?.find((item) => item.id === pointId);
+    const geometryIds = new Set([pointId, point?.incomingTangent?.id, point?.outgoingTangent?.id]);
     const actions = this.project.actions.filter(
-      (action) => action.kind === 'point' && action.target === object.id && action.pointId === pointId,
+      (action) =>
+        action.kind === 'point' &&
+        action.target === object.id &&
+        (action.pointId === pointId || (action.handleId !== undefined && geometryIds.has(action.handleId))),
     );
     if (actions.some((action) => action.locked)) {
-      this.pointEditMessage = 'Ce sommet possède une animation verrouillée et ne peut pas être supprimé.';
+      this.pointEditMessage = 'Ce point possède une animation verrouillée et ne peut pas être supprimé.';
       this.pointContextMenu = null;
       return;
     }
     this.pointContextMenu = null;
     if (actions.length) this.pointDeletionConfirmation = pointId;
-    else this.removePolylinePoint(pointId);
+    else this.removeGeometryPoint(pointId);
   }
 
   cancelPolylinePointDeletion(): void {
@@ -1382,30 +1562,43 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   confirmPolylinePointDeletion(): void {
     const pointId = this.pointDeletionConfirmation;
     this.pointDeletionConfirmation = null;
-    if (pointId) this.removePolylinePoint(pointId);
+    if (pointId) this.removeGeometryPoint(pointId);
   }
 
-  private removePolylinePoint(pointId: string): void {
+  private removeGeometryPoint(pointId: string): void {
     const object = this.selected;
-    const points = object?.kind === 'polyline' ? object.geometryPoints : undefined;
+    const points =
+      object?.kind === 'polyline' || object?.kind === 'bezier' ? object.geometryPoints : undefined;
     const index = points?.findIndex((point) => point.id === pointId) ?? -1;
     if (!object || !points || index < 0 || points.length <= 2) return;
+    const removedPoint = points[index]!;
+    const geometryIds = new Set([
+      pointId,
+      removedPoint.incomingTangent?.id,
+      removedPoint.outgoingTangent?.id,
+    ]);
     if (
       this.project.actions.some(
         (action) =>
           action.kind === 'point' &&
           action.target === object.id &&
-          action.pointId === pointId &&
+          (action.pointId === pointId ||
+            (action.handleId !== undefined && geometryIds.has(action.handleId))) &&
           action.locked,
       )
     ) {
-      this.pointEditMessage = 'Ce sommet possède une animation verrouillée et ne peut pas être supprimé.';
+      this.pointEditMessage = 'Ce point possède une animation verrouillée et ne peut pas être supprimé.';
       return;
     }
     this.beginHistoryTransaction();
     points.splice(index, 1);
     this.project.actions = this.project.actions.filter(
-      (action) => !(action.kind === 'point' && action.target === object.id && action.pointId === pointId),
+      (action) =>
+        !(
+          action.kind === 'point' &&
+          action.target === object.id &&
+          (action.pointId === pointId || (action.handleId !== undefined && geometryIds.has(action.handleId)))
+        ),
     );
     this.selectedGeometryPointId = points[Math.min(index, points.length - 1)]?.id ?? null;
     this.selectedActionId = null;
@@ -1421,7 +1614,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       (item) => item.id === this.selectedGeometryPointId,
     );
     if (!object || object.locked || !point) return;
-    const action = this.pointAnimationFor(object.id, point.id);
+    const action = this.pointAnimationFor(object.id, point.id, 'position');
     if (action?.locked) return;
     const x = value.x ?? point.x;
     const y = value.y ?? point.y;
@@ -1448,6 +1641,167 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.changed();
   }
 
+  updateSelectedTangent(value: {
+    handleId: string;
+    property: 'incomingTangent' | 'outgoingTangent';
+    x?: number;
+    y?: number;
+  }): void {
+    const object = this.selected;
+    const point = this.evaluatedSelected?.geometryPoints?.find(
+      (item) => item.id === this.selectedGeometryPointId,
+    );
+    const tangent = point?.[value.property];
+    if (!object || object.locked || !point || tangent?.id !== value.handleId) return;
+    const affectedActions = this.tangentAnimationActions(object.id, point, value.property);
+    if (affectedActions.some((action) => action.locked)) return;
+    const action = this.tangentAnimationFor(object.id, point, value.property);
+    const x = value.x ?? tangent.x;
+    const y = value.y ?? tangent.y;
+    if (action) {
+      const start = Math.min(action.start, this.time);
+      const end = Math.max(action.start + action.duration, this.time);
+      if (this.reportAnimationConflict({ ...action, start, duration: end - start })) return;
+      const keyframe = this.writePositionKeyframe(
+        action,
+        this.time,
+        x,
+        y,
+        this.selectedKeyframeId ?? undefined,
+      );
+      this.selectedActionId = action.id;
+      this.selectedKeyframeId = keyframe.id;
+    } else {
+      const base = object.geometryPoints?.find((item) => item.id === point.id);
+      const baseTangent = base?.[value.property];
+      if (!base || baseTangent?.id !== value.handleId) return;
+      baseTangent.x = x;
+      baseTangent.y = y;
+      this.applyTangentLink(base, value.property);
+    }
+    this.changed();
+  }
+
+  requestTangentModeChange(mode: TangentMode): void {
+    const point = this.selected?.geometryPoints?.find((item) => item.id === this.selectedGeometryPointId);
+    if (!point || !point.incomingTangent || !point.outgoingTangent || point.tangentMode === mode) return;
+    const tangentIds = new Set([point.incomingTangent.id, point.outgoingTangent.id]);
+    const actions = this.project.actions.filter(
+      (action) =>
+        action.kind === 'point' &&
+        action.target === this.selectedId &&
+        action.pointId === point.id &&
+        action.handleId !== undefined &&
+        tangentIds.has(action.handleId),
+    );
+    if (actions.length) {
+      this.tangentModeConfirmation = { pointId: point.id, mode };
+      return;
+    }
+    this.applyTangentMode(point, mode);
+  }
+
+  cancelTangentModeChange(): void {
+    this.tangentModeConfirmation = null;
+  }
+
+  confirmTangentModeChange(): void {
+    const confirmation = this.tangentModeConfirmation;
+    this.tangentModeConfirmation = null;
+    const point = this.selected?.geometryPoints?.find((item) => item.id === confirmation?.pointId);
+    if (point && confirmation) this.applyTangentMode(point, confirmation.mode);
+  }
+
+  private applyTangentMode(point: GeometryPoint, mode: TangentMode): void {
+    if (!point.incomingTangent || !point.outgoingTangent) return;
+    this.beginHistoryTransaction();
+    point.tangentMode = mode;
+    if (mode !== 'independent') {
+      let source = point.outgoingTangent;
+      let partner = point.incomingTangent;
+      if (Math.hypot(source.x, source.y) <= 1e-10 && Math.hypot(partner.x, partner.y) > 1e-10) {
+        [source, partner] = [partner, source];
+      }
+      const partnerLength = Math.hypot(partner.x, partner.y);
+      const sourceLength = Math.hypot(source.x, source.y);
+      if (sourceLength > 1e-10) {
+        const adjustedPartnerLength = mode === 'symmetric' ? sourceLength : partnerLength;
+        partner.x = (-source.x / sourceLength) * adjustedPartnerLength;
+        partner.y = (-source.y / sourceLength) * adjustedPartnerLength;
+      }
+    }
+    this.changed();
+    this.endHistoryTransaction();
+  }
+
+  private applyTangentLink(point: GeometryPoint, property: 'incomingTangent' | 'outgoingTangent'): void {
+    const mode = point.tangentMode ?? 'aligned';
+    if (mode === 'independent') return;
+    const source = point[property];
+    const partner = property === 'incomingTangent' ? point.outgoingTangent : point.incomingTangent;
+    if (!source || !partner) return;
+    const sourceLength = Math.hypot(source.x, source.y);
+    if (sourceLength <= 1e-10) {
+      partner.x = 0;
+      partner.y = 0;
+      return;
+    }
+    const length = mode === 'symmetric' ? sourceLength : Math.hypot(partner.x, partner.y);
+    partner.x = (-source.x / sourceLength) * length;
+    partner.y = (-source.y / sourceLength) * length;
+  }
+
+  private tangentAnimationActions(
+    objectId: string,
+    point: GeometryPoint,
+    property: 'incomingTangent' | 'outgoingTangent',
+  ): PointAnimationAction[] {
+    const linked = (point.tangentMode ?? 'aligned') !== 'independent';
+    const ids = new Set([point.incomingTangent?.id, point.outgoingTangent?.id]);
+    return this.project.actions.filter(
+      (action): action is PointAnimationAction =>
+        action.kind === 'point' &&
+        action.target === objectId &&
+        action.pointId === point.id &&
+        (linked
+          ? action.handleId !== undefined && ids.has(action.handleId)
+          : action.property === property && action.handleId === point[property]?.id),
+    );
+  }
+
+  private canAddTangentAnimation(
+    objectId: string,
+    point: GeometryPoint,
+    property: 'incomingTangent' | 'outgoingTangent',
+    handleId: string,
+  ): boolean {
+    const linked = (point.tangentMode ?? 'aligned') !== 'independent';
+    return !this.project.actions.some(
+      (action) =>
+        action.kind === 'point' &&
+        action.target === objectId &&
+        action.pointId === point.id &&
+        (linked
+          ? action.property === 'incomingTangent' || action.property === 'outgoingTangent'
+          : action.property === property && action.handleId === handleId),
+    );
+  }
+
+  private tangentAnimationFor(
+    objectId: string,
+    point: GeometryPoint,
+    property: 'incomingTangent' | 'outgoingTangent',
+  ): PointAnimationAction | undefined {
+    return (
+      this.tangentAnimationActions(objectId, point, property).find(
+        (action) => action.id === this.selectedActionId,
+      ) ??
+      this.tangentAnimationActions(objectId, point, property)
+        .filter((action) => action.start <= this.time)
+        .sort((first, second) => second.start - first.start)[0]
+    );
+  }
+
   private setPointEditing(editing: boolean): void {
     this.pointEditing = editing;
     this.renderer.setPointEditing(editing);
@@ -1456,10 +1810,19 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     }
   }
 
-  private pointAnimationFor(objectId: string, pointId: string): PointAnimationAction | undefined {
+  private pointAnimationFor(
+    objectId: string,
+    pointId: string,
+    property: 'position' | 'incomingTangent' | 'outgoingTangent' = 'position',
+    handleId?: string,
+  ): PointAnimationAction | undefined {
     const actions = this.project.actions.filter(
       (action): action is PointAnimationAction =>
-        action.kind === 'point' && action.target === objectId && action.pointId === pointId,
+        action.kind === 'point' &&
+        action.target === objectId &&
+        action.pointId === pointId &&
+        (action.property ?? 'position') === property &&
+        action.handleId === handleId,
     );
     const selected = actions.find((action) => action.id === this.selectedActionId);
     if (selected) return selected;
@@ -1839,9 +2202,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
             ? 'Triangle'
             : geometry.kind === 'polyline'
               ? 'Polyligne'
-              : geometry.kind === 'arrow'
-                ? 'Flèche'
-                : 'Ligne';
+              : geometry.kind === 'bezier'
+                ? 'Courbe de Bézier'
+                : geometry.kind === 'arrow'
+                  ? 'Flèche'
+                  : 'Ligne';
     const object: SceneObject = {
       id,
       name: label,
@@ -1884,6 +2249,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       triangle: 'triangle',
       line: 'free-line',
       polyline: 'polyline',
+      bezier: 'bezier',
       arrow: 'arrow',
     };
     const drawingTool = toolByKind[kind];
@@ -1978,6 +2344,17 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const duplicate = structuredClone(object);
     duplicate.id = crypto.randomUUID();
     duplicate.name = `${object.name} copie`;
+    const geometryIds = new Map<string, string>();
+    for (const point of duplicate.geometryPoints ?? []) {
+      geometryIds.set(point.id, crypto.randomUUID());
+      if (point.incomingTangent) geometryIds.set(point.incomingTangent.id, crypto.randomUUID());
+      if (point.outgoingTangent) geometryIds.set(point.outgoingTangent.id, crypto.randomUUID());
+    }
+    for (const point of duplicate.geometryPoints ?? []) {
+      point.id = geometryIds.get(point.id)!;
+      if (point.incomingTangent) point.incomingTangent.id = geometryIds.get(point.incomingTangent.id)!;
+      if (point.outgoingTangent) point.outgoingTangent.id = geometryIds.get(point.outgoingTangent.id)!;
+    }
     const offset = { x: 32, y: 32 };
     duplicate.x += offset.x;
     duplicate.y += offset.y;
@@ -1987,6 +2364,10 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         const copy = structuredClone(action);
         copy.id = crypto.randomUUID();
         copy.target = duplicate.id;
+        if (copy.kind === 'point') {
+          copy.pointId = geometryIds.get(copy.pointId) ?? copy.pointId;
+          if (copy.handleId) copy.handleId = geometryIds.get(copy.handleId) ?? copy.handleId;
+        }
         if (copy.kind === 'move') {
           copy.keyframes = copy.keyframes.map((keyframe) => ({
             id: crypto.randomUUID(),
@@ -2762,4 +3143,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       this.render();
     }
   }
+}
+
+function lerpPoint(start: { x: number; y: number }, end: { x: number; y: number }, progress: number) {
+  return {
+    x: start.x + (end.x - start.x) * progress,
+    y: start.y + (end.y - start.y) * progress,
+  };
 }

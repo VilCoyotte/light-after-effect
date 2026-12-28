@@ -279,7 +279,7 @@ try {
   );
   const appState = () =>
     page.evaluate(
-      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { duration: app.project.duration, actions: app.project.actions, time: app.time, message: app.animationMessage, objects: app.project.objects, dirty: app.dirty, evaluated: app.evaluatedSelected, selectedId: app.selectedId, selectedActionId: app.selectedActionId, selectedKeyframeId: app.selectedKeyframeId, pivotEditing: app.pivotEditing, pointEditing: app.pointEditing, selectedGeometryPointId: app.selectedGeometryPointId, playing: app.playing, undoDepth: app.undoHistory.length, drawingTool: app.drawingTool, desktop: !!window.lae }; })()`,
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { duration: app.project.duration, actions: app.project.actions, time: app.time, message: app.animationMessage, pointEditMessage: app.pointEditMessage, objects: app.project.objects, dirty: app.dirty, evaluated: app.evaluatedSelected, selectedId: app.selectedId, selectedActionId: app.selectedActionId, selectedKeyframeId: app.selectedKeyframeId, pivotEditing: app.pivotEditing, pointEditing: app.pointEditing, selectedGeometryPointId: app.selectedGeometryPointId, playing: app.playing, undoDepth: app.undoHistory.length, drawingTool: app.drawingTool, constructionPointCount: app.shapeDrawing.constructionPointCount, spacePressed: app.spacePressed, interaction: app.interaction?.type, zoom: app.zoom, viewOffset: app.renderer.viewOffset, canvasBounds: document.querySelector('canvas').getBoundingClientRect().toJSON(), desktop: !!window.lae }; })()`,
     );
   const clickAt = async (selector) => {
     const point = await page.evaluate(
@@ -1871,7 +1871,7 @@ try {
     `(() => { const menu = document.querySelector('.shape-tool-menu'); const bounds = menu.getBoundingClientRect(); const commands = [...menu.querySelectorAll('[role="menuitem"]')].map(button => { const rect = button.getBoundingClientRect(); const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2); return { label: button.textContent.trim(), visible: getComputedStyle(button).visibility === 'visible' && rect.width > 0 && rect.height > 0, clickable: hit === button || button.contains(hit), inViewport: rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight }; }); return { menuInViewport: bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight, commands }; })()`,
   );
   assert.equal(visibleShapeMenu.menuInViewport, true, 'shape menu is positioned within the visible viewport');
-  assert.equal(visibleShapeMenu.commands.length, 8);
+  assert.equal(visibleShapeMenu.commands.length, 9);
   assert.ok(
     visibleShapeMenu.commands.every((command) => command.visible && command.clickable && command.inViewport),
     `all menu commands are visibly hit-testable: ${JSON.stringify(visibleShapeMenu)}`,
@@ -2934,6 +2934,7 @@ try {
     y: panStart.y + 27,
     buttons: 4,
   });
+  await delay(50);
   await page.command('Input.dispatchMouseEvent', {
     type: 'mouseReleased',
     x: panStart.x + 43,
@@ -2943,8 +2944,14 @@ try {
     clickCount: 1,
   });
   let pannedView = await getCanvasTransform();
-  assert.ok(Math.abs(pannedView.view.x - viewBeforeMiddlePan.view.x - 43) < 0.1);
-  assert.ok(Math.abs(pannedView.view.y - viewBeforeMiddlePan.view.y - 27) < 0.1);
+  assert.ok(
+    Math.abs(pannedView.view.x - viewBeforeMiddlePan.view.x - 43) < 0.1,
+    `middle-button pan moves the view horizontally: ${JSON.stringify({ before: viewBeforeMiddlePan.view, after: pannedView.view })}`,
+  );
+  assert.ok(
+    Math.abs(pannedView.view.y - viewBeforeMiddlePan.view.y - 27) < 0.1,
+    `middle-button pan moves the view vertically: ${JSON.stringify({ before: viewBeforeMiddlePan.view, after: pannedView.view })}`,
+  );
   assert.deepEqual(
     await projectNavigationSnapshot(),
     navigationProjectBefore,
@@ -3259,9 +3266,194 @@ try {
     'temporary ten-vertex layout fixture is removed through the inspector',
   );
 
+  await page.command('Emulation.setDeviceMetricsOverride', {
+    width: 1280,
+    height: 800,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await delay(100);
+  await clickAt('.canvas-zoom-controls button[title="Ajuster et centrer la composition"]');
+
+  const bezierPoints = [
+    [1200, 360],
+    [1310, 300],
+    [1420, 370],
+    [1530, 310],
+  ];
+  const bezierFrameBefore = await frameHash();
+  await click(shapeButton);
+  await delay(50);
+  const bezierToolIndex = await page.evaluate(
+    `([...document.querySelectorAll('.shape-tool-menu button')].findIndex(button => button.textContent.includes('Courbe de Bézier')))`,
+  );
+  assert.ok(bezierToolIndex >= 0, 'shape menu exposes the Bezier tool');
+  await clickAt(`.shape-tool-menu button:nth-child(${bezierToolIndex + 1})`);
+  await moveMouse(await compositionPoint(...bezierPoints[0]));
+  for (const point of bezierPoints) await clickAtPoint(await compositionPoint(...point));
+  state = await appState();
+  assert.equal(
+    state.constructionPointCount,
+    bezierPoints.length,
+    `all canvas clicks reach Bezier construction: ${JSON.stringify(state)}`,
+  );
+  assert.equal(
+    state.objects.some((object) => object.kind === 'bezier'),
+    false,
+  );
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'rawKeyDown',
+    key: 'Enter',
+    code: 'Enter',
+    windowsVirtualKeyCode: 13,
+  });
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Enter',
+    code: 'Enter',
+    windowsVirtualKeyCode: 13,
+  });
+  await delay(50);
+  state = await appState();
+  const drawnBezier = state.objects.find((object) => object.kind === 'bezier');
+  assert.ok(
+    drawnBezier,
+    `Enter creates the Bezier curve from real canvas clicks (tool=${state.drawingTool}, objects=${state.objects.length})`,
+  );
+  assert.equal(drawnBezier.geometryPoints.length, 4);
+  assert.equal(
+    new Set(
+      drawnBezier.geometryPoints
+        .flatMap((point) => [point.id, point.incomingTangent?.id, point.outgoingTangent?.id])
+        .filter(Boolean),
+    ).size,
+    10,
+  );
+  assert.notEqual(
+    await frameHash(),
+    bezierFrameBefore,
+    'the cubic path is visible in the rendered export frame',
+  );
+
+  await click('.topbar button[title="Mode sélection"]');
+  await clickAtPoint(await compositionPoint(...bezierPoints[1]));
+  assert.equal((await appState()).selectedId, drawnBezier.id, 'the rendered Bezier path can be selected');
+  await clickAt('lae-inspector-panel button[aria-label="Modifier les points"]');
+  const bezierMiddleId = drawnBezier.geometryPoints[1].id;
+  await clickAt('lae-inspector-panel button[aria-label="Sélectionner le point 2"]');
+  state = await appState();
+  assert.equal(state.selectedGeometryPointId, bezierMiddleId);
+  assert.ok(state.evaluated.geometryPoints[1].incomingTangent);
+  assert.ok(state.evaluated.geometryPoints[1].outgoingTangent);
+  const bezierAnchorPixel = await renderedCanvasPixelAt(await compositionPoint(...bezierPoints[1]));
+  assertHandleColor(bezierAnchorPixel, turquoiseHandle, 'the selected Bezier anchor is rendered turquoise');
+
+  const insertionScreenPoint = await compositionPoint(1255, 330);
+  const insertionProbe = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const canvas = document.querySelector('canvas').getBoundingClientRect(); const segment = app.renderer.geometrySegmentAt(app.project, app.time, ${JSON.stringify(drawnBezier.id)}, ${insertionScreenPoint.x} - canvas.left, ${insertionScreenPoint.y} - canvas.top); if (!segment) return null; const object = app.evaluatedSelected; const start = object.geometryPoints.find(point => point.id === segment.startPointId); const end = object.geometryPoints.find(point => point.id === segment.endPointId); const p0 = { x: start.x, y: start.y }; const p1 = { x: start.x + (start.outgoingTangent?.x ?? 0), y: start.y + (start.outgoingTangent?.y ?? 0) }; const p2 = { x: end.x + (end.incomingTangent?.x ?? 0), y: end.y + (end.incomingTangent?.y ?? 0) }; const p3 = { x: end.x, y: end.y }; const t = segment.progress; const u = 1 - t; return { startPointId: start.id, endPointId: end.id, x: u*u*u*p0.x + 3*u*u*t*p1.x + 3*u*t*t*p2.x + t*t*t*p3.x, y: u*u*u*p0.y + 3*u*u*t*p1.y + 3*u*t*t*p2.y + t*t*t*p3.y }; })()`,
+  );
+  assert.ok(insertionProbe, 'the selected curve segment can be hit for De Casteljau insertion');
+  await rightClickAtPoint(insertionScreenPoint);
+  await clickAt('.point-context-menu [role="menuitem"]');
+  state = await appState();
+  const insertedBezierPoint = state.objects
+    .find((object) => object.id === drawnBezier.id)
+    .geometryPoints.find(
+      (point) =>
+        point.id !== insertionProbe.startPointId &&
+        point.id !== insertionProbe.endPointId &&
+        Math.abs(point.x - insertionProbe.x) < 0.1 &&
+        Math.abs(point.y - insertionProbe.y) < 0.1,
+    );
+  assert.ok(insertedBezierPoint, 'De Casteljau insertion places an anchor on the original rendered curve');
+  assert.equal(state.objects.find((object) => object.id === drawnBezier.id).geometryPoints.length, 5);
+  await page.evaluate(
+    `document.querySelector('lae-inspector-panel button[aria-label="Sélectionner le point 3"]')?.scrollIntoView({ block: 'center' })`,
+  );
+  await clickAt('lae-inspector-panel button[aria-label="Sélectionner le point 3"]');
+  state = await appState();
+  assert.equal(state.selectedGeometryPointId, bezierMiddleId, 'insertion preserves the existing anchor ID');
+
+  const selectedBezierPoint = state.evaluated.geometryPoints.find((point) => point.id === bezierMiddleId);
+  const outgoingBefore = { ...selectedBezierPoint.outgoingTangent };
+  const incomingBefore = { ...selectedBezierPoint.incomingTangent };
+  const outgoingHandle = await compositionPoint(
+    drawnBezier.x - drawnBezier.width / 2 + selectedBezierPoint.x + outgoingBefore.x,
+    drawnBezier.y - drawnBezier.height / 2 + selectedBezierPoint.y + outgoingBefore.y,
+  );
+  await dragCanvasPoint(outgoingHandle, { x: outgoingHandle.x + 34, y: outgoingHandle.y + 18 });
+  state = await appState();
+  const movedMiddle = state.objects
+    .find((object) => object.id === drawnBezier.id)
+    .geometryPoints.find((point) => point.id === bezierMiddleId);
+  assert.notDeepEqual(
+    [movedMiddle.outgoingTangent.x, movedMiddle.outgoingTangent.y],
+    [outgoingBefore.x, outgoingBefore.y],
+    'dragging a rendered tangent handle changes its local vector',
+  );
+  const incomingLength = Math.hypot(movedMiddle.incomingTangent.x, movedMiddle.incomingTangent.y);
+  assert.ok(Math.abs(incomingLength - Math.hypot(incomingBefore.x, incomingBefore.y)) < 0.1);
+  assert.ok(
+    movedMiddle.incomingTangent.x * movedMiddle.outgoingTangent.x +
+      movedMiddle.incomingTangent.y * movedMiddle.outgoingTangent.y <
+      0,
+    'aligned tangent handles remain collinear and point in opposite directions after dragging',
+  );
+  const tangentAnimationButton = await page.evaluate(
+    `(() => { const button = [...document.querySelectorAll('lae-inspector-panel button')].find(item => item.textContent.includes('Animation de la tangente sortante')); button?.scrollIntoView({ block: 'center' }); return Boolean(button && !button.disabled); })()`,
+  );
+  assert.equal(tangentAnimationButton, true, 'the selected outgoing tangent can get its own animation');
+  await clickAt('lae-inspector-panel button[aria-label="Ajouter une animation à la tangente sortante"]');
+  await delay(50);
+  state = await appState();
+  const tangentAction = state.actions.find(
+    (action) =>
+      action.kind === 'point' &&
+      action.target === drawnBezier.id &&
+      action.pointId === bezierMiddleId &&
+      action.property === 'outgoingTangent',
+  );
+  assert.ok(tangentAction, 'the outgoing tangent animation uses the shared point animation model');
+  assert.equal(
+    await page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const action = app.project.actions.find(item => item.id === ${JSON.stringify(tangentAction.id)}); return app.timelinePanel.actionLabel(action); })()`,
+    ),
+    'Point 3 · Tangente sortante',
+    'timeline explicitly identifies the animated tangent',
+  );
+  const refusedInsertionScreenPoint = await compositionPoint(1365, 335);
+  await rightClickAtPoint(refusedInsertionScreenPoint);
+  await clickAt('.point-context-menu [role="menuitem"]');
+  state = await appState();
+  assert.equal(state.objects.find((object) => object.id === drawnBezier.id).geometryPoints.length, 5);
+  assert.equal(
+    state.pointEditMessage,
+    'Impossible d’insérer un point sur un segment dont les propriétés géométriques sont animées.',
+    'subdivision refuses a segment affected by a tangent animation',
+  );
+  await clickAt('lae-inspector-panel button[aria-label="Terminer l’édition des points"]');
+  await click('.topbar button[title="Dupliquer le calque sélectionné"]');
+  state = await appState();
+  const duplicateBezier = state.objects.find(
+    (object) => object.kind === 'bezier' && object.id !== drawnBezier.id,
+  );
+  const duplicateTangentAction = state.actions.find(
+    (action) => action.kind === 'point' && action.target === duplicateBezier?.id,
+  );
+  assert.ok(duplicateBezier && duplicateTangentAction, 'Bezier duplication includes its tangent animation');
+  const duplicateMiddle = duplicateBezier.geometryPoints.find(
+    (point) => point.id === duplicateTangentAction.pointId,
+  );
+  assert.notEqual(duplicateMiddle?.id, bezierMiddleId);
+  assert.equal(
+    duplicateTangentAction.handleId,
+    duplicateMiddle?.outgoingTangent.id,
+    'duplicated animation refers to the duplicated stable tangent ID',
+  );
+
   await verifyRealVideoEncoding(page, profile);
   console.log(
-    'E2E passed: timeline, rotation, pivot, vector and point regressions; canvas navigation; video dialog; Pixi scene frames encoded and probed as real transparent MOV and opaque MP4.',
+    'E2E passed: timeline, rotation, pivot, vector, point and Bezier regressions; canvas navigation; video dialog; Pixi scene frames encoded and probed as real transparent MOV and opaque MP4.',
   );
 } finally {
   if (browser) {

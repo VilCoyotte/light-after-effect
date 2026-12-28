@@ -17,6 +17,7 @@ const objectKinds = new Set<SceneObjectKind>([
   'triangle',
   'line',
   'polyline',
+  'bezier',
   'arrow',
   'text',
   'image',
@@ -65,16 +66,28 @@ export function parseProjectData(value: unknown): Project {
   if (parsedActions.some((action) => !objectIds.has(action.target))) {
     throw new Error('An animation refers to a missing scene object.');
   }
-  const pointsByObject = new Map(
+  const handlesByPoint = new Map(
     parsedObjects.map((object) => [
       object.id,
-      new Set(object.geometryPoints?.map((point) => point.id) ?? []),
+      new Map(
+        (object.geometryPoints ?? []).map((point) => [
+          point.id,
+          {
+            incomingTangent: point.incomingTangent?.id,
+            outgoingTangent: point.outgoingTangent?.id,
+          },
+        ]),
+      ),
     ]),
   );
   if (
-    parsedActions.some(
-      (action) => action.kind === 'point' && !pointsByObject.get(action.target)?.has(action.pointId),
-    )
+    parsedActions.some((action) => {
+      if (action.kind !== 'point') return false;
+      const point = handlesByPoint.get(action.target)?.get(action.pointId);
+      if (!point) return true;
+      if (!action.property || action.property === 'position') return action.handleId !== undefined;
+      return point[action.property] !== action.handleId || action.handleId === undefined;
+    })
   ) {
     throw new Error('A point animation refers to a missing geometry point.');
   }
@@ -138,6 +151,7 @@ function isSceneObject(value: unknown): value is SceneObject {
   const allowsZeroBounds =
     value['kind'] === 'line' ||
     value['kind'] === 'polyline' ||
+    value['kind'] === 'bezier' ||
     value['kind'] === 'arrow' ||
     value['kind'] === 'triangle';
   if (
@@ -168,6 +182,11 @@ function isSceneObject(value: unknown): value is SceneObject {
   )
     return false;
   if (
+    value['kind'] === 'bezier' &&
+    (!Array.isArray(value['geometryPoints']) || value['geometryPoints'].length < 2)
+  )
+    return false;
+  if (
     [value['fillEnabled'], value['strokeEnabled']].some(
       (field) => field !== undefined && typeof field !== 'boolean',
     ) ||
@@ -186,13 +205,30 @@ function isSceneObject(value: unknown): value is SceneObject {
 
 function isGeometryPointData(value: unknown): boolean {
   if (Array.isArray(value)) return value.length === 2 && value.every(isFiniteNumber);
-  return (
+  if (!(
     isRecord(value) &&
     typeof value['id'] === 'string' &&
     value['id'].length > 0 &&
     isFiniteNumber(value['x']) &&
     isFiniteNumber(value['y'])
-  );
+  ))
+    return false;
+  if (
+    value['tangentMode'] !== undefined &&
+    !['symmetric', 'aligned', 'independent'].includes(value['tangentMode'] as string)
+  )
+    return false;
+  return ['incomingTangent', 'outgoingTangent'].every((name) => {
+    const tangent = value[name];
+    return (
+      tangent === undefined ||
+      (isRecord(tangent) &&
+        typeof tangent['id'] === 'string' &&
+        tangent['id'].length > 0 &&
+        isFiniteNumber(tangent['x']) &&
+        isFiniteNumber(tangent['y']))
+    );
+  });
 }
 
 function migrateGeometryPoints(object: Record<string, unknown>): SceneObject {
@@ -218,8 +254,14 @@ function migrateGeometryPoints(object: Record<string, unknown>): SceneObject {
         }
       : (point as GeometryPoint),
   );
+  const allGeometryIds = geometryPoints.flatMap((point) => [
+    point.id,
+    ...(point.incomingTangent ? [point.incomingTangent.id] : []),
+    ...(point.outgoingTangent ? [point.outgoingTangent.id] : []),
+  ]);
   if (
     new Set(geometryPoints.map((point) => point.id)).size !== geometryPoints.length ||
+    new Set(allGeometryIds).size !== allGeometryIds.length ||
     (!legacyTuples && points.some((point) => Array.isArray(point)))
   ) {
     throw new Error('Project contains invalid geometry point identifiers.');
@@ -239,9 +281,15 @@ function parseCurrentAction(value: unknown, projectDuration: number): AnimationA
   )
     return undefined;
   if (value['kind'] === 'point') {
+    const property = value['property'];
     if (
       typeof value['pointId'] !== 'string' ||
       typeof value['locked'] !== 'boolean' ||
+      (property !== undefined &&
+        !['position', 'incomingTangent', 'outgoingTangent'].includes(property as string)) ||
+      (property === 'position' && value['handleId'] !== undefined) ||
+      ((property === 'incomingTangent' || property === 'outgoingTangent') &&
+        typeof value['handleId'] !== 'string') ||
       !Array.isArray(value['keyframes']) ||
       value['keyframes'].length === 0
     )
@@ -262,6 +310,8 @@ function parseCurrentAction(value: unknown, projectDuration: number): AnimationA
       target: value['target'],
       kind: 'point',
       pointId: value['pointId'],
+      ...(property !== undefined ? { property: property as PointAnimationAction['property'] } : {}),
+      ...(value['handleId'] !== undefined ? { handleId: value['handleId'] as string } : {}),
       keyframes: ordered,
       locked: value['locked'],
       start: ordered[0]!.time,

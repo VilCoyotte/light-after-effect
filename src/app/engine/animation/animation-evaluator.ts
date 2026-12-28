@@ -11,7 +11,11 @@ export function evaluateScene(project: Project, time: number): SceneObject[] {
   return project.objects.map((object) => {
     const state = {
       ...object,
-      geometryPoints: object.geometryPoints?.map((point) => ({ ...point })),
+      geometryPoints: object.geometryPoints?.map((point) => ({
+        ...point,
+        ...(point.incomingTangent ? { incomingTangent: { ...point.incomingTangent } } : {}),
+        ...(point.outgoingTangent ? { outgoingTangent: { ...point.outgoingTangent } } : {}),
+      })),
     };
     const actions = project.actions
       .filter((action) => action.target === object.id)
@@ -39,22 +43,71 @@ export function evaluateScene(project: Project, time: number): SceneObject[] {
       applyAction(state, object, action, values, progress, time);
     }
 
-    const claimedGeometryPoints = new Set<string>();
+    const claimedGeometryProperties = new Set<string>();
     for (const action of actions) {
       if (action.kind !== 'point') continue;
-      if (time < action.start && claimedGeometryPoints.has(action.pointId)) continue;
-      claimedGeometryPoints.add(action.pointId);
+      const property = action.property ?? 'position';
+      const claimKey = `${action.pointId}:${property}:${action.handleId ?? ''}`;
+      if (time < action.start && claimedGeometryProperties.has(claimKey)) continue;
+      claimedGeometryProperties.add(claimKey);
       const point = state.geometryPoints?.find((item) => item.id === action.pointId);
       if (!point) continue;
       const value = interpolatePosition(action.keyframes, time);
-      if (value) {
+      if (value && property === 'position') {
         point.x = value[0];
         point.y = value[1];
+      } else if (value && property === 'incomingTangent') {
+        const tangent = point.incomingTangent;
+        if (tangent && tangent.id === action.handleId) {
+          tangent.x = value[0];
+          tangent.y = value[1];
+        }
+      } else if (value && property === 'outgoingTangent') {
+        const tangent = point.outgoingTangent;
+        if (tangent && tangent.id === action.handleId) {
+          tangent.x = value[0];
+          tangent.y = value[1];
+        }
       }
     }
 
+    if (state.kind === 'bezier') enforceBezierTangentLinks(state, actions, time);
+
     return state;
   });
+}
+
+function enforceBezierTangentLinks(
+  object: SceneObject,
+  actions: readonly Project['actions'][number][],
+  time: number,
+): void {
+  for (const point of object.geometryPoints ?? []) {
+    if (point.tangentMode === 'independent' || !point.incomingTangent || !point.outgoingTangent) continue;
+    const tangentActions = actions.filter(
+      (action) =>
+        action.kind === 'point' &&
+        action.pointId === point.id &&
+        ((action.property === 'incomingTangent' && action.handleId === point.incomingTangent?.id) ||
+          (action.property === 'outgoingTangent' && action.handleId === point.outgoingTangent?.id)),
+    );
+    if (!tangentActions.length) continue;
+    const driver = tangentActions.filter((action) => action.start <= time).at(-1) ?? tangentActions[0]!;
+    if (driver.kind !== 'point') continue;
+    const drivingIncoming = driver.property === 'incomingTangent';
+    const source = drivingIncoming ? point.incomingTangent : point.outgoingTangent;
+    const partner = drivingIncoming ? point.outgoingTangent : point.incomingTangent;
+    const sourceLength = Math.hypot(source.x, source.y);
+    if (sourceLength <= 1e-10) {
+      partner.x = 0;
+      partner.y = 0;
+      continue;
+    }
+    const partnerLength = point.tangentMode === 'symmetric' ? sourceLength : Math.hypot(partner.x, partner.y);
+    const direction = { x: -source.x / sourceLength, y: -source.y / sourceLength };
+    partner.x = direction.x * partnerLength;
+    partner.y = direction.y * partnerLength;
+  }
 }
 
 function propertiesFor(kind: TweenAnimationAction['kind'] | 'move' | 'point'): string[] {

@@ -133,7 +133,8 @@
             *ngFor="let point of object.geometryPoints; let index = index"
             type="button"
             [attr.aria-label]="
-              'Sélectionner le point ' + (object.kind === 'polyline' ? index + 1 : index === 0 ? 'A' : 'B')
+              'Sélectionner le point ' +
+              (object.kind === 'polyline' || object.kind === 'bezier' ? index + 1 : index === 0 ? 'A' : 'B')
             "
             [class.selected]="selectedGeometryPointId === point.id"
             (click)="selectGeometryPoint.emit(point.id)"
@@ -163,17 +164,102 @@
             />
           </label>
         </div>
+        <ng-container *ngIf="object.kind === 'bezier' && selectedGeometryPoint as point">
+          <label *ngIf="point.incomingTangent && point.outgoingTangent">
+            Liaison des tangentes
+            <select
+              [ngModel]="point.tangentMode || 'aligned'"
+              (ngModelChange)="tangentModeChange.emit($event)"
+            >
+              <option value="symmetric">Symétriques</option>
+              <option value="aligned">Alignées</option>
+              <option value="independent">Indépendantes</option>
+            </select>
+          </label>
+          <div class="grid2 compact geometry-point-coordinates" *ngIf="point.incomingTangent as tangent">
+            <label
+              >Tangente entrante · X
+              <input
+                type="number"
+                step="any"
+                [ngModel]="tangent.x"
+                [disabled]="object.locked || isTangentLocked(point.id, 'incomingTangent', tangent.id)"
+                (ngModelChange)="
+                  tangentChanged.emit({ handleId: tangent.id, property: 'incomingTangent', x: $event })
+                "
+              />
+            </label>
+            <label
+              >Y
+              <input
+                type="number"
+                step="any"
+                [ngModel]="tangent.y"
+                [disabled]="object.locked || isTangentLocked(point.id, 'incomingTangent', tangent.id)"
+                (ngModelChange)="
+                  tangentChanged.emit({ handleId: tangent.id, property: 'incomingTangent', y: $event })
+                "
+              />
+            </label>
+            <button
+              class="wide"
+              type="button"
+              aria-label="Ajouter une animation à la tangente entrante"
+              [disabled]="object.locked || !canAddTangentAnimation(point.id, 'incomingTangent', tangent.id)"
+              (click)="addPointAnimation.emit({ property: 'incomingTangent', handleId: tangent.id })"
+            >
+              ＋ Animation de la tangente entrante
+            </button>
+          </div>
+          <div class="grid2 compact geometry-point-coordinates" *ngIf="point.outgoingTangent as tangent">
+            <label
+              >Tangente sortante · X
+              <input
+                type="number"
+                step="any"
+                [ngModel]="tangent.x"
+                [disabled]="object.locked || isTangentLocked(point.id, 'outgoingTangent', tangent.id)"
+                (ngModelChange)="
+                  tangentChanged.emit({ handleId: tangent.id, property: 'outgoingTangent', x: $event })
+                "
+              />
+            </label>
+            <label
+              >Y
+              <input
+                type="number"
+                step="any"
+                [ngModel]="tangent.y"
+                [disabled]="object.locked || isTangentLocked(point.id, 'outgoingTangent', tangent.id)"
+                (ngModelChange)="
+                  tangentChanged.emit({ handleId: tangent.id, property: 'outgoingTangent', y: $event })
+                "
+              />
+            </label>
+            <button
+              class="wide"
+              type="button"
+              aria-label="Ajouter une animation à la tangente sortante"
+              [disabled]="object.locked || !canAddTangentAnimation(point.id, 'outgoingTangent', tangent.id)"
+              (click)="addPointAnimation.emit({ property: 'outgoingTangent', handleId: tangent.id })"
+            >
+              ＋ Animation de la tangente sortante
+            </button>
+          </div>
+        </ng-container>
         <button
           class="wide"
           type="button"
           aria-label="Ajouter une animation au point"
-          [disabled]="!selectedGeometryPoint || object.locked"
-          (click)="addPointAnimation.emit()"
+          [disabled]="
+            !selectedGeometryPoint || object.locked || !canAddPointAnimation(selectedGeometryPoint.id)
+          "
+          (click)="addPointAnimation.emit({ property: 'position' })"
         >
           ＋ Animation du point
         </button>
         <button
-          *ngIf="object.kind === 'polyline'"
+          *ngIf="object.kind === 'polyline' || object.kind === 'bezier'"
           class="wide danger"
           type="button"
           aria-label="Supprimer le sommet sélectionné"

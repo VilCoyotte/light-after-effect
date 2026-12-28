@@ -5,6 +5,8 @@ export interface AnimationInterval {
   target: string;
   kind: AnimationAction['kind'];
   pointId?: string;
+  property?: 'position' | 'incomingTangent' | 'outgoingTangent';
+  handleId?: string;
   start: number;
   duration: number;
 }
@@ -22,7 +24,7 @@ const animatedProperties: Record<AnimationKind, readonly string[]> = {
 
 function propertiesFor(action: AnimationAction | AnimationInterval): readonly string[] {
   return action.kind === 'point'
-    ? [`geometryPoint:${action.pointId ?? ''}`]
+    ? [`geometry:${action.pointId ?? ''}:${action.property ?? 'position'}:${action.handleId ?? ''}`]
     : animatedProperties[action.kind];
 }
 

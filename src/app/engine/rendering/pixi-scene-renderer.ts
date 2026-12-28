@@ -9,7 +9,7 @@ import {
   TextStyle,
 } from 'pixi.js';
 import type { ICanvas, Texture } from 'pixi.js';
-import type { Project, SceneObject } from '../../core/models/project.model';
+import type { GeometryPoint, Project, SceneObject } from '../../core/models/project.model';
 import { evaluateScene } from '../animation/animation-evaluator';
 import type { DrawingPoint, DrawingPreview } from './shape-drawing';
 import { localPointToWorld, pivotLocal, pivotWorld, worldPointToLocal } from './pivot-transform';
@@ -143,6 +143,31 @@ export class PixiSceneRenderer {
     return hits.find((point) => point.id === preferredPointId)?.id ?? hits[0]?.id;
   }
 
+  geometryTangentHandleAt(
+    project: Project,
+    time: number,
+    id: string,
+    pointId: string,
+    screenX: number,
+    screenY: number,
+  ): { pointId: string; handleId: string; property: 'incomingTangent' | 'outgoingTangent' } | undefined {
+    const object = evaluateScene(project, time).find((item) => item.id === id && item.visible);
+    if (object?.kind !== 'bezier') return undefined;
+    const point = object.geometryPoints?.find((item) => item.id === pointId);
+    if (!point) return undefined;
+    for (const [property, tangent] of [
+      ['incomingTangent', point.incomingTangent],
+      ['outgoingTangent', point.outgoingTangent],
+    ] as const) {
+      if (!tangent) continue;
+      const handle = localPointToWorld(object, { x: point.x + tangent.x, y: point.y + tangent.y });
+      const x = this.root.x + handle.x * this.zoom;
+      const y = this.root.y + handle.y * this.zoom;
+      if (Math.hypot(x - screenX, y - screenY) <= 10) return { pointId, handleId: tangent.id, property };
+    }
+    return undefined;
+  }
+
   geometrySegmentAt(
     project: Project,
     time: number,
@@ -151,12 +176,17 @@ export class PixiSceneRenderer {
     screenY: number,
   ): { startPointId: string; endPointId: string; progress: number } | undefined {
     const object = evaluateScene(project, time).find((item) => item.id === id && item.visible);
-    if (object?.kind !== 'polyline' || (object.geometryPoints?.length ?? 0) < 2) return undefined;
+    if (
+      (object?.kind !== 'polyline' && object?.kind !== 'bezier') ||
+      (object.geometryPoints?.length ?? 0) < 2
+    )
+      return undefined;
     const points = object.geometryPoints!;
     let nearest: { startPointId: string; endPointId: string; progress: number; distance: number } | undefined;
-    for (let index = 1; index < points.length; index += 1) {
-      const start = localPointToWorld(object, points[index - 1]!);
-      const end = localPointToWorld(object, points[index]!);
+    const segments = object.kind === 'bezier' ? sampleBezierSegments(points) : linearSegments(points);
+    for (const segment of segments) {
+      const start = localPointToWorld(object, segment.start);
+      const end = localPointToWorld(object, segment.end);
       const startX = this.root.x + start.x * this.zoom;
       const startY = this.root.y + start.y * this.zoom;
       const endX = this.root.x + end.x * this.zoom;
@@ -171,9 +201,9 @@ export class PixiSceneRenderer {
       const distance = Math.hypot(startX + dx * progress - screenX, startY + dy * progress - screenY);
       if (distance > 10 || (nearest && distance >= nearest.distance)) continue;
       nearest = {
-        startPointId: points[index - 1]!.id,
-        endPointId: points[index]!.id,
-        progress,
+        startPointId: segment.startPointId,
+        endPointId: segment.endPointId,
+        progress: segment.progressStart + (segment.progressEnd - segment.progressStart) * progress,
         distance,
       };
     }
@@ -371,8 +401,13 @@ export class PixiSceneRenderer {
         )
           return false;
         const local = worldPointToLocal(object, { x: pointX, y: pointY });
-        if ((object.kind === 'line' || object.kind === 'polyline') && object.geometryPoints?.length) {
-          const worldPath = localGeometryPoints(object).map((point) => localPointToWorld(object, point));
+        if (
+          (object.kind === 'line' || object.kind === 'polyline' || object.kind === 'bezier') &&
+          object.geometryPoints?.length
+        ) {
+          const localPath =
+            object.kind === 'bezier' ? sampleBezierPath(object.geometryPoints) : localGeometryPoints(object);
+          const worldPath = localPath.map((point) => localPointToWorld(object, point));
           const tolerance = Math.max(7 / this.zoom, (object.strokeWidth ?? 2) / 2);
           return distanceToPolyline({ x: pointX, y: pointY }, worldPath) <= tolerance;
         }
@@ -547,7 +582,10 @@ export class PixiSceneRenderer {
     const fillColor = object.fillColor ?? object.color;
     const strokeEnabled =
       object.strokeEnabled ??
-      (object.kind === 'line' || object.kind === 'polyline' || object.kind === 'arrow');
+      (object.kind === 'line' ||
+        object.kind === 'polyline' ||
+        object.kind === 'bezier' ||
+        object.kind === 'arrow');
     const strokeColor = object.strokeColor ?? object.color;
     const strokeWidth = object.strokeWidth ?? 2;
 
@@ -582,7 +620,9 @@ export class PixiSceneRenderer {
       if (fillEnabled && path.length >= 3) fillPolygon(graphic, path, fillColor);
     } else {
       path = object.geometryPoints?.length
-        ? localGeometryPoints(object)
+        ? object.kind === 'bezier'
+          ? sampleBezierPath(object.geometryPoints)
+          : localGeometryPoints(object)
         : [
             { x: 0, y: object.height / 2 },
             { x: object.width, y: object.height / 2 },
@@ -597,7 +637,7 @@ export class PixiSceneRenderer {
         strokeColor,
         strokeWidth,
         object.strokeStyle ?? 'solid',
-        object.kind === 'polyline',
+        object.kind === 'polyline' || object.kind === 'bezier',
       );
     }
     if (object.kind === 'arrow' && path.length >= 2 && strokeWidth > 0) {
@@ -712,6 +752,10 @@ export class PixiSceneRenderer {
     } else if (preview.tool === 'polyline') {
       const points = cursor ? [...placed, cursor] : placed;
       this.drawPreviewStroke(points, false);
+    } else if (preview.tool === 'bezier') {
+      const points = cursor ? [...placed, cursor] : placed;
+      if (points.length >= 2)
+        this.drawPreviewStroke(sampleBezierPath(initializePreviewBezierPoints(points)), false);
     } else if (preview.tool === 'triangle') {
       const points = cursor ? [...placed, cursor] : placed;
       if (points.length >= 3)
@@ -783,6 +827,9 @@ export class PixiSceneRenderer {
         const world = localPointToWorld(object, point);
         const x = this.root.x + world.x * this.zoom;
         const y = this.root.y + world.y * this.zoom;
+        if (object.kind === 'bezier' && point.id === selectedGeometryPointId) {
+          this.drawTangentHandles(object, point);
+        }
         this.selectionOverlay
           .circle(x, y, 7)
           .fill(point.id === selectedGeometryPointId ? 0x45d6bd : 0xffb454)
@@ -818,6 +865,24 @@ export class PixiSceneRenderer {
     this.selectionOverlay.stroke({ color: this.pivotEditing ? 0xff8a26 : 0x806aff, width: 2 });
   }
 
+  private drawTangentHandles(object: SceneObject, point: GeometryPoint): void {
+    const anchor = localPointToWorld(object, point);
+    const anchorX = this.root.x + anchor.x * this.zoom;
+    const anchorY = this.root.y + anchor.y * this.zoom;
+    for (const tangent of [point.incomingTangent, point.outgoingTangent]) {
+      if (!tangent) continue;
+      const handle = localPointToWorld(object, { x: point.x + tangent.x, y: point.y + tangent.y });
+      const handleX = this.root.x + handle.x * this.zoom;
+      const handleY = this.root.y + handle.y * this.zoom;
+      this.selectionOverlay.moveTo(anchorX, anchorY).lineTo(handleX, handleY);
+      this.selectionOverlay.stroke({ color: 0x9e91d8, width: 1 });
+      this.selectionOverlay
+        .circle(handleX, handleY, 5)
+        .fill(0x9f8bff)
+        .stroke({ color: 0x20202a, width: 1.5 });
+    }
+  }
+
   private getSelectionHandles(object: SceneObject): Record<SelectionHandle, { x: number; y: number }> {
     const corners = this.getCorners(object);
     const midpoint = (first: { x: number; y: number }, second: { x: number; y: number }) => ({
@@ -843,8 +908,13 @@ export class PixiSceneRenderer {
   }
 
   private getCorners(object: SceneObject): { x: number; y: number }[] {
-    const points = hasEditableGeometryPoints(object) ? (object.geometryPoints ?? []) : [];
-    const strokePadding = object.kind === 'polyline' ? (object.strokeWidth ?? 2) / 2 : 0;
+    const points = hasEditableGeometryPoints(object)
+      ? object.kind === 'bezier'
+        ? sampleBezierPath(object.geometryPoints ?? [])
+        : (object.geometryPoints ?? [])
+      : [];
+    const strokePadding =
+      object.kind === 'polyline' || object.kind === 'bezier' ? (object.strokeWidth ?? 2) / 2 : 0;
     const left = points.length ? Math.min(...points.map((point) => point.x)) - strokePadding : 0;
     const top = points.length ? Math.min(...points.map((point) => point.y)) - strokePadding : 0;
     const right = points.length ? Math.max(...points.map((point) => point.x)) + strokePadding : object.width;
@@ -910,12 +980,142 @@ function localGeometryPoints(object: SceneObject): DrawingPoint[] {
   return (object.geometryPoints ?? []).map(({ x, y }) => ({ x, y }));
 }
 
+interface SampledBezierSegment {
+  startPointId: string;
+  endPointId: string;
+  start: DrawingPoint;
+  end: DrawingPoint;
+  progressStart: number;
+  progressEnd: number;
+}
+
+function linearSegments(points: readonly GeometryPoint[]): SampledBezierSegment[] {
+  return points.slice(1).map((end, index) => ({
+    startPointId: points[index]!.id,
+    endPointId: end.id,
+    start: points[index]!,
+    end,
+    progressStart: 0,
+    progressEnd: 1,
+  }));
+}
+
+function sampleBezierSegments(points: readonly GeometryPoint[], steps = 24): SampledBezierSegment[] {
+  const segments: SampledBezierSegment[] = [];
+  for (let index = 0; index + 1 < points.length; index += 1) {
+    const start = points[index]!;
+    const end = points[index + 1]!;
+    const control1 = {
+      x: start.x + (start.outgoingTangent?.x ?? 0),
+      y: start.y + (start.outgoingTangent?.y ?? 0),
+    };
+    const control2 = {
+      x: end.x + (end.incomingTangent?.x ?? 0),
+      y: end.y + (end.incomingTangent?.y ?? 0),
+    };
+    let previous = { x: start.x, y: start.y };
+    for (let step = 1; step <= steps; step += 1) {
+      const progressEnd = step / steps;
+      const current = cubicBezier(start, control1, control2, end, progressEnd);
+      segments.push({
+        startPointId: start.id,
+        endPointId: end.id,
+        start: previous,
+        end: current,
+        progressStart: (step - 1) / steps,
+        progressEnd,
+      });
+      previous = current;
+    }
+  }
+  return segments;
+}
+
+function sampleBezierPath(points: readonly GeometryPoint[]): DrawingPoint[] {
+  if (points.length < 2) return points.map(({ x, y }) => ({ x, y }));
+  const segments = sampleBezierSegments(points);
+  return [segments[0]!.start, ...segments.map((segment) => segment.end)];
+}
+
+function cubicBezier(
+  start: DrawingPoint,
+  control1: DrawingPoint,
+  control2: DrawingPoint,
+  end: DrawingPoint,
+  t: number,
+): DrawingPoint {
+  const inverse = 1 - t;
+  const first = inverse * inverse * inverse;
+  const second = 3 * inverse * inverse * t;
+  const third = 3 * inverse * t * t;
+  const fourth = t * t * t;
+  return {
+    x: first * start.x + second * control1.x + third * control2.x + fourth * end.x,
+    y: first * start.y + second * control1.y + third * control2.y + fourth * end.y,
+  };
+}
+
+function initializePreviewBezierPoints(points: readonly DrawingPoint[]): GeometryPoint[] {
+  const minX = Math.min(...points.map((point) => point.x));
+  const minY = Math.min(...points.map((point) => point.y));
+  const local = points.map((point) => ({ x: point.x - minX, y: point.y - minY }));
+  return local.map((point, index) => {
+    const previous = local[index - 1];
+    const next = local[index + 1];
+    return {
+      id: String(index),
+      ...point,
+      ...(previous && next
+        ? (() => {
+            const dx = next.x - previous.x;
+            const dy = next.y - previous.y;
+            const distance = Math.hypot(dx, dy);
+            const length =
+              Math.min(
+                Math.hypot(point.x - previous.x, point.y - previous.y),
+                Math.hypot(next.x - point.x, next.y - point.y),
+              ) / 3;
+            const x = distance > 1e-8 ? (dx / distance) * length : 0;
+            const y = distance > 1e-8 ? (dy / distance) * length : 0;
+            return {
+              incomingTangent: { id: `in-${index}`, x: -x, y: -y },
+              outgoingTangent: { id: `out-${index}`, x, y },
+            };
+          })()
+        : next
+          ? {
+              outgoingTangent: {
+                id: `out-${index}`,
+                x: (next.x - point.x) / 3,
+                y: (next.y - point.y) / 3,
+              },
+            }
+          : previous
+            ? {
+                incomingTangent: {
+                  id: `in-${index}`,
+                  x: (previous.x - point.x) / 3,
+                  y: (previous.y - point.y) / 3,
+                },
+              }
+            : {}),
+    };
+  });
+}
+
 function hasEditableGeometryPoints(object: SceneObject): boolean {
-  return object.kind === 'line' || object.kind === 'arrow' || object.kind === 'polyline';
+  return (
+    object.kind === 'line' ||
+    object.kind === 'arrow' ||
+    object.kind === 'polyline' ||
+    object.kind === 'bezier'
+  );
 }
 
 function geometryPointLabel(object: SceneObject, index: number): string {
-  return object.kind === 'polyline' ? String(index + 1) : String.fromCharCode(65 + index);
+  return object.kind === 'polyline' || object.kind === 'bezier'
+    ? String(index + 1)
+    : String.fromCharCode(65 + index);
 }
 
 function ellipsePoints(width: number, height: number, count = 48): DrawingPoint[] {

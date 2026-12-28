@@ -10,6 +10,7 @@ import type {
   SceneObject,
   SceneObjectKind,
   StrokeStyle,
+  TangentMode,
 } from '../../core/models/project.model';
 
 @Component({
@@ -67,21 +68,38 @@ export class InspectorPanelComponent {
   @Output() finishPointEditing = new EventEmitter<void>();
   @Output() selectGeometryPoint = new EventEmitter<string>();
   @Output() pointChanged = new EventEmitter<{ x?: number; y?: number }>();
+  @Output() tangentChanged = new EventEmitter<{
+    handleId: string;
+    property: 'incomingTangent' | 'outgoingTangent';
+    x?: number;
+    y?: number;
+  }>();
+  @Output() tangentModeChange = new EventEmitter<TangentMode>();
   @Output() removePoint = new EventEmitter<string>();
-  @Output() addPointAnimation = new EventEmitter<void>();
+  @Output() addPointAnimation = new EventEmitter<{
+    property: 'position' | 'incomingTangent' | 'outgoingTangent';
+    handleId?: string;
+  }>();
   @Output() pivotChanged = new EventEmitter<{ x?: number; y?: number }>();
   newActionKind: AnimationKind = 'move';
 
   isVectorShape(object: SceneObject): boolean {
-    return ['rect', 'circle', 'triangle', 'line', 'polyline', 'arrow'].includes(object.kind);
+    return ['rect', 'circle', 'triangle', 'line', 'polyline', 'bezier', 'arrow'].includes(object.kind);
   }
 
   isEditableGeometry(object: SceneObject): boolean {
-    return object.kind === 'line' || object.kind === 'arrow' || object.kind === 'polyline';
+    return (
+      object.kind === 'line' ||
+      object.kind === 'arrow' ||
+      object.kind === 'polyline' ||
+      object.kind === 'bezier'
+    );
   }
 
   geometryPointLabel(object: SceneObject, index: number): string {
-    return object.kind === 'polyline' ? `Point ${index + 1}` : `Point ${index === 0 ? 'A' : 'B'}`;
+    return object.kind === 'polyline' || object.kind === 'bezier'
+      ? `Point ${index + 1}`
+      : `Point ${index === 0 ? 'A' : 'B'}`;
   }
 
   geometryPointIndex(object: SceneObject, pointId: string): number {
@@ -89,13 +107,64 @@ export class InspectorPanelComponent {
   }
 
   canDeleteGeometryPoint(object: SceneObject): boolean {
+    const point = object.geometryPoints?.find((item) => item.id === this.selectedGeometryPointId);
+    const tangentIds = new Set([point?.incomingTangent?.id, point?.outgoingTangent?.id]);
     return (
-      object.kind === 'polyline' &&
+      (object.kind === 'polyline' || object.kind === 'bezier') &&
       (object.geometryPoints?.length ?? 0) > 2 &&
       !this.selectedActions.some(
         (action) =>
-          action.kind === 'point' && action.pointId === this.selectedGeometryPointId && action.locked,
+          action.kind === 'point' &&
+          action.locked &&
+          (action.pointId === this.selectedGeometryPointId ||
+            (action.handleId !== undefined && tangentIds.has(action.handleId))),
       )
+    );
+  }
+
+  canAddPointAnimation(pointId: string): boolean {
+    return !this.selectedActions.some(
+      (action) =>
+        action.kind === 'point' &&
+        action.pointId === pointId &&
+        (action.property ?? 'position') === 'position',
+    );
+  }
+
+  isTangentLocked(
+    pointId: string,
+    property: 'incomingTangent' | 'outgoingTangent',
+    handleId: string,
+  ): boolean {
+    const point = this.selected?.geometryPoints?.find((item) => item.id === pointId);
+    const linked =
+      point?.tangentMode !== 'independent' && !!point?.incomingTangent && !!point.outgoingTangent;
+    return this.selectedActions.some(
+      (action) =>
+        action.kind === 'point' &&
+        action.pointId === pointId &&
+        action.locked &&
+        (linked
+          ? action.property === 'incomingTangent' || action.property === 'outgoingTangent'
+          : action.property === property && action.handleId === handleId),
+    );
+  }
+
+  canAddTangentAnimation(
+    pointId: string,
+    property: 'incomingTangent' | 'outgoingTangent',
+    handleId: string,
+  ): boolean {
+    const point = this.selected?.geometryPoints?.find((item) => item.id === pointId);
+    const linked =
+      point?.tangentMode !== 'independent' && !!point?.incomingTangent && !!point.outgoingTangent;
+    return !this.selectedActions.some(
+      (action) =>
+        action.kind === 'point' &&
+        action.pointId === pointId &&
+        (linked
+          ? action.property === 'incomingTangent' || action.property === 'outgoingTangent'
+          : action.property === property && action.handleId === handleId),
     );
   }
 
@@ -110,7 +179,10 @@ export class InspectorPanelComponent {
   strokeIsEnabled(object: SceneObject): boolean {
     return (
       object.strokeEnabled ??
-      (object.kind === 'line' || object.kind === 'polyline' || object.kind === 'arrow')
+      (object.kind === 'line' ||
+        object.kind === 'polyline' ||
+        object.kind === 'bezier' ||
+        object.kind === 'arrow')
     );
   }
 
@@ -214,7 +286,12 @@ export class InspectorPanelComponent {
     if (action.kind !== 'point') return action.kind;
     const object = this.project.objects.find((item) => item.id === action.target);
     const index = object?.geometryPoints?.findIndex((point) => point.id === action.pointId) ?? -1;
-    if (!object || index < 0) return 'Position du point';
-    return `${this.geometryPointLabel(object, index)} · Position`;
+    if (!object || index < 0) return 'Animation du point';
+    const propertyName = {
+      position: 'Position',
+      incomingTangent: 'Tangente entrante',
+      outgoingTangent: 'Tangente sortante',
+    }[action.property ?? 'position'];
+    return `${this.geometryPointLabel(object, index)} · ${propertyName}`;
   }
 }

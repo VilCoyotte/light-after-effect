@@ -131,6 +131,148 @@ test('multiple rotation keyframes and successive rotations remain continuous and
   assert.deepEqual(evaluateScene(project, 2.5), evaluateScene(project, 2.5));
 });
 
+test('Bezier tangent keyframes evaluate deterministically and enforce aligned and symmetric modes', () => {
+  const project = createDemoProject();
+  const object = structuredClone(project.objects[0]!);
+  object.id = 'animated-bezier';
+  object.kind = 'bezier';
+  object.geometryPoints = [
+    { id: 'start', x: 0, y: 0, outgoingTangent: { id: 'start-out', x: 10, y: 0 } },
+    {
+      id: 'middle',
+      x: 50,
+      y: 20,
+      incomingTangent: { id: 'middle-in', x: -5, y: 0 },
+      outgoingTangent: { id: 'middle-out', x: 10, y: 0 },
+      tangentMode: 'aligned',
+    },
+    { id: 'end', x: 100, y: 0, incomingTangent: { id: 'end-in', x: -10, y: 0 } },
+  ];
+  project.objects = [object];
+  project.actions = [
+    {
+      id: 'tangent-animation',
+      target: object.id,
+      kind: 'point',
+      pointId: 'middle',
+      property: 'outgoingTangent',
+      handleId: 'middle-out',
+      start: 0,
+      duration: 2,
+      locked: false,
+      keyframes: [
+        { id: 'tangent-start', time: 0, value: [10, 0] },
+        { id: 'tangent-end', time: 2, value: [0, 20] },
+      ],
+    },
+  ];
+  const initial = evaluateScene(project, 0).find((item) => item.id === object.id)?.geometryPoints?.[1];
+  const halfway = evaluateScene(project, 1).find((item) => item.id === object.id)?.geometryPoints?.[1];
+  assert.deepEqual([initial?.outgoingTangent?.x, initial?.outgoingTangent?.y], [10, 0]);
+  assert.deepEqual([halfway?.outgoingTangent?.x, halfway?.outgoingTangent?.y], [5, 10]);
+  assert.ok(Math.abs((halfway?.incomingTangent?.x ?? 0) + Math.sqrt(5)) < 1e-8);
+  assert.ok(Math.abs((halfway?.incomingTangent?.y ?? 0) + 2 * Math.sqrt(5)) < 1e-8);
+  for (const progress of [0, 0.25, 0.5, 0.75, 1]) {
+    const point = evaluateScene(project, progress * 2).find((item) => item.id === object.id)
+      ?.geometryPoints?.[1];
+    assert.ok(Math.abs((point?.outgoingTangent?.x ?? 0) - 10 * (1 - progress)) < 1e-8);
+    assert.ok(Math.abs((point?.outgoingTangent?.y ?? 0) - 20 * progress) < 1e-8);
+  }
+  assert.deepEqual(
+    evaluateScene(project, 1).find((item) => item.id === object.id),
+    evaluateScene(project, 1).find((item) => item.id === object.id),
+    'scrubbing to the same time produces the same tangent state',
+  );
+
+  const middlePoint = object.geometryPoints[1]!;
+  middlePoint.tangentMode = 'symmetric';
+  const symmetric = evaluateScene(project, 1).find((item) => item.id === object.id)?.geometryPoints?.[1];
+  assert.equal(
+    Math.hypot(symmetric?.incomingTangent?.x ?? 0, symmetric?.incomingTangent?.y ?? 0),
+    Math.hypot(5, 10),
+  );
+  assert.deepEqual([symmetric?.incomingTangent?.x, symmetric?.incomingTangent?.y], [-5, -10]);
+});
+
+test('Bezier anchor and tangent animations combine without changing base geometry', () => {
+  const project = createDemoProject();
+  const object = structuredClone(project.objects[0]!);
+  object.id = 'bezier-combo';
+  object.kind = 'bezier';
+  object.geometryPoints = [
+    { id: 'anchor', x: 10, y: 20, outgoingTangent: { id: 'handle', x: 5, y: 0 } },
+    { id: 'end', x: 40, y: 20, incomingTangent: { id: 'end-handle', x: -5, y: 0 } },
+  ];
+  project.objects = [object];
+  project.actions = [
+    {
+      id: 'anchor-position',
+      target: object.id,
+      kind: 'point',
+      pointId: 'anchor',
+      property: 'position',
+      start: 0,
+      duration: 1,
+      locked: false,
+      keyframes: [
+        { id: 'position-a', time: 0, value: [10, 20] },
+        { id: 'position-b', time: 1, value: [30, 40] },
+      ],
+    },
+    {
+      id: 'handle-vector',
+      target: object.id,
+      kind: 'point',
+      pointId: 'anchor',
+      property: 'outgoingTangent',
+      handleId: 'handle',
+      start: 0,
+      duration: 1,
+      locked: false,
+      keyframes: [
+        { id: 'handle-a', time: 0, value: [5, 0] },
+        { id: 'handle-b', time: 1, value: [0, 15] },
+      ],
+    },
+  ];
+  const original = structuredClone(object.geometryPoints);
+  const evaluated = evaluateScene(project, 0.5).find((item) => item.id === object.id)?.geometryPoints?.[0];
+  assert.deepEqual([evaluated?.x, evaluated?.y], [20, 30]);
+  assert.deepEqual([evaluated?.outgoingTangent?.x, evaluated?.outgoingTangent?.y], [2.5, 7.5]);
+  assert.deepEqual(object.geometryPoints, original, 'evaluation leaves base geometry unchanged');
+});
+
+test('Bezier tangent identities and animation metadata survive project JSON round trips', () => {
+  const project = createDemoProject();
+  const object = structuredClone(project.objects[0]!);
+  object.id = 'persisted-bezier';
+  object.kind = 'bezier';
+  object.geometryPoints = [
+    { id: 'persisted-start', x: 0, y: 0, outgoingTangent: { id: 'persisted-out', x: 8, y: 2 } },
+    { id: 'persisted-end', x: 40, y: 20, incomingTangent: { id: 'persisted-in', x: -8, y: -2 } },
+  ];
+  project.objects = [object];
+  project.actions = [
+    {
+      id: 'persisted-tangent-animation',
+      target: object.id,
+      kind: 'point',
+      pointId: 'persisted-start',
+      property: 'outgoingTangent',
+      handleId: 'persisted-out',
+      start: 0,
+      duration: 1,
+      locked: true,
+      keyframes: [
+        { id: 'persisted-key-a', time: 0, value: [8, 2] },
+        { id: 'persisted-key-b', time: 1, value: [4, 6] },
+      ],
+    },
+  ];
+  const restored = parseProjectData(JSON.parse(JSON.stringify(project)));
+  assert.deepEqual(restored, project);
+});
+
 test('actions preserve their final values after their duration and respect their start time', () => {
   const project = createDemoProject();
   const before = evaluateScene(project, 0.2).find((object) => object.id === 'card');

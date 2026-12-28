@@ -6,9 +6,10 @@ export type DrawingTool =
   | 'horizontal-line'
   | 'vertical-line'
   | 'polyline'
+  | 'bezier'
   | 'arrow';
 
-export type DrawnShapeKind = 'rect' | 'circle' | 'triangle' | 'line' | 'polyline' | 'arrow';
+export type DrawnShapeKind = 'rect' | 'circle' | 'triangle' | 'line' | 'polyline' | 'bezier' | 'arrow';
 
 export interface DrawingPoint {
   x: number;
@@ -17,6 +18,9 @@ export interface DrawingPoint {
 
 export interface DrawnGeometryPoint extends DrawingPoint {
   id: string;
+  incomingTangent?: { id: string; x: number; y: number };
+  outgoingTangent?: { id: string; x: number; y: number };
+  tangentMode?: 'symmetric' | 'aligned' | 'independent';
 }
 
 export interface DrawingPreview {
@@ -42,6 +46,7 @@ const toolLabels: Record<DrawingTool, string> = {
   'horizontal-line': 'Ligne horizontale',
   'vertical-line': 'Ligne verticale',
   polyline: 'Polyligne',
+  bezier: 'Courbe de Bézier',
   arrow: 'Flèche',
 };
 
@@ -67,7 +72,7 @@ export class ShapeDrawingController {
           : this.placed.length === 1
             ? 'Sélectionnez le deuxième sommet'
             : 'Sélectionnez le troisième sommet'
-        : this.tool === 'polyline'
+        : this.tool === 'polyline' || this.tool === 'bezier'
           ? this.placed.length < 2
             ? 'Cliquez pour ajouter des sommets · Entrée pour valider'
             : 'Cliquez pour ajouter des sommets · Entrée pour terminer'
@@ -107,7 +112,7 @@ export class ShapeDrawingController {
     if (!this.tool) return undefined;
     const constrained = this.constrain(point, shift);
     this.cursor = constrained;
-    if (this.tool === 'polyline') {
+    if (this.tool === 'polyline' || this.tool === 'bezier') {
       this.placed.push(constrained);
       return undefined;
     }
@@ -137,8 +142,8 @@ export class ShapeDrawingController {
   }
 
   finish(): DrawnShapeGeometry | undefined {
-    if (this.tool !== 'polyline' || this.placed.length < 2) return undefined;
-    const shape = shapeFromPoints('polyline', this.placed);
+    if ((this.tool !== 'polyline' && this.tool !== 'bezier') || this.placed.length < 2) return undefined;
+    const shape = shapeFromPoints(this.tool, this.placed);
     this.cancelConstruction();
     return shape;
   }
@@ -174,14 +179,67 @@ function shapeFromPoints(kind: DrawnShapeKind, points: readonly DrawingPoint[]):
     y: minY + height / 2,
     width,
     height,
-    ...(kind === 'triangle' || kind === 'line' || kind === 'polyline' || kind === 'arrow'
+    ...(kind === 'triangle' || kind === 'line' || kind === 'polyline' || kind === 'bezier' || kind === 'arrow'
       ? {
-          geometryPoints: points.map((point) => ({
-            id: crypto.randomUUID(),
-            x: point.x - minX,
-            y: point.y - minY,
-          })),
+          geometryPoints:
+            kind === 'bezier'
+              ? initializeBezierPoints(points, minX, minY)
+              : points.map((point) => ({
+                  id: crypto.randomUUID(),
+                  x: point.x - minX,
+                  y: point.y - minY,
+                })),
         }
       : {}),
   };
+}
+
+function initializeBezierPoints(
+  points: readonly DrawingPoint[],
+  minX: number,
+  minY: number,
+): DrawnGeometryPoint[] {
+  return points.map((point, index) => {
+    const previous = points[index - 1];
+    const next = points[index + 1];
+    let incomingTangent: DrawnGeometryPoint['incomingTangent'];
+    let outgoingTangent: DrawnGeometryPoint['outgoingTangent'];
+
+    if (!previous && next) {
+      outgoingTangent = tangent(next.x - point.x, next.y - point.y, 1 / 3);
+    } else if (previous && !next) {
+      incomingTangent = tangent(previous.x - point.x, previous.y - point.y, 1 / 3);
+    } else if (previous && next) {
+      const directionX = next.x - previous.x;
+      const directionY = next.y - previous.y;
+      const directionLength = Math.hypot(directionX, directionY);
+      const handleLength =
+        Math.min(
+          Math.hypot(point.x - previous.x, point.y - previous.y),
+          Math.hypot(next.x - point.x, next.y - point.y),
+        ) / 3;
+      if (directionLength > 1e-8 && handleLength > 1e-8) {
+        const x = (directionX / directionLength) * handleLength;
+        const y = (directionY / directionLength) * handleLength;
+        incomingTangent = tangent(-x, -y, 1);
+        outgoingTangent = tangent(x, y, 1);
+      } else {
+        incomingTangent = tangent(0, 0, 1);
+        outgoingTangent = tangent(0, 0, 1);
+      }
+    }
+
+    return {
+      id: crypto.randomUUID(),
+      x: point.x - minX,
+      y: point.y - minY,
+      ...(incomingTangent ? { incomingTangent } : {}),
+      ...(outgoingTangent ? { outgoingTangent } : {}),
+      tangentMode: 'aligned',
+    };
+  });
+}
+
+function tangent(x: number, y: number, factor: number): NonNullable<DrawnGeometryPoint['outgoingTangent']> {
+  return { id: crypto.randomUUID(), x: x * factor, y: y * factor };
 }
