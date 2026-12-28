@@ -39,6 +39,7 @@ export class InspectorPanelComponent {
   @Input() pointEditing = false;
   @Input() selectedGeometryPointId: string | null = null;
   @Input() selectedGeometryPoint?: GeometryPoint;
+  @Input() pointEditMessage = '';
   @Output() changed = new EventEmitter<void>();
   @Output() removeObject = new EventEmitter<string>();
   @Output() loadDemo = new EventEmitter<void>();
@@ -66,12 +67,36 @@ export class InspectorPanelComponent {
   @Output() finishPointEditing = new EventEmitter<void>();
   @Output() selectGeometryPoint = new EventEmitter<string>();
   @Output() pointChanged = new EventEmitter<{ x?: number; y?: number }>();
+  @Output() removePoint = new EventEmitter<string>();
   @Output() addPointAnimation = new EventEmitter<void>();
   @Output() pivotChanged = new EventEmitter<{ x?: number; y?: number }>();
   newActionKind: AnimationKind = 'move';
 
   isVectorShape(object: SceneObject): boolean {
-    return ['rect', 'circle', 'triangle', 'line', 'arrow'].includes(object.kind);
+    return ['rect', 'circle', 'triangle', 'line', 'polyline', 'arrow'].includes(object.kind);
+  }
+
+  isEditableGeometry(object: SceneObject): boolean {
+    return object.kind === 'line' || object.kind === 'arrow' || object.kind === 'polyline';
+  }
+
+  geometryPointLabel(object: SceneObject, index: number): string {
+    return object.kind === 'polyline' ? `Point ${index + 1}` : `Point ${index === 0 ? 'A' : 'B'}`;
+  }
+
+  geometryPointIndex(object: SceneObject, pointId: string): number {
+    return object.geometryPoints?.findIndex((point) => point.id === pointId) ?? -1;
+  }
+
+  canDeleteGeometryPoint(object: SceneObject): boolean {
+    return (
+      object.kind === 'polyline' &&
+      (object.geometryPoints?.length ?? 0) > 2 &&
+      !this.selectedActions.some(
+        (action) =>
+          action.kind === 'point' && action.pointId === this.selectedGeometryPointId && action.locked,
+      )
+    );
   }
 
   isClosedShape(object: SceneObject): boolean {
@@ -83,7 +108,10 @@ export class InspectorPanelComponent {
   }
 
   strokeIsEnabled(object: SceneObject): boolean {
-    return object.strokeEnabled ?? (object.kind === 'line' || object.kind === 'arrow');
+    return (
+      object.strokeEnabled ??
+      (object.kind === 'line' || object.kind === 'polyline' || object.kind === 'arrow')
+    );
   }
 
   vectorColor(object: SceneObject, property: 'fillColor' | 'strokeColor'): string {
@@ -186,6 +214,7 @@ export class InspectorPanelComponent {
     if (action.kind !== 'point') return action.kind;
     const object = this.project.objects.find((item) => item.id === action.target);
     const index = object?.geometryPoints?.findIndex((point) => point.id === action.pointId) ?? -1;
-    return `Point ${index === 0 ? 'A' : 'B'} · Position`;
+    if (!object || index < 0) return 'Position du point';
+    return `${this.geometryPointLabel(object, index)} · Position`;
   }
 }

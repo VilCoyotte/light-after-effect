@@ -145,6 +145,15 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     percent: 0,
   };
   videoResult: VideoExportResult | null = null;
+  pointContextMenu: {
+    left: number;
+    top: number;
+    kind: 'point' | 'segment';
+    pointId?: string;
+    segment?: { startPointId: string; endPointId: string; progress: number };
+  } | null = null;
+  pointDeletionConfirmation: string | null = null;
+  pointEditMessage = '';
   shapeMenuOpen = false;
   shapeMenuLeft = 8;
   shapeMenuTop = 58;
@@ -156,6 +165,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     { tool: 'free-line', label: 'Ligne libre', icon: '╱' },
     { tool: 'horizontal-line', label: 'Ligne horizontale', icon: '─' },
     { tool: 'vertical-line', label: 'Ligne verticale', icon: '│' },
+    { tool: 'polyline', label: 'Polyligne', icon: '⌁' },
     { tool: 'arrow', label: 'Flèche', icon: '➜' },
   ];
   readonly minimumTimelineHeight = 150;
@@ -335,6 +345,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           return;
         }
         if (this.pivotEditing) return;
+        if (event.key === 'Escape' && this.pointContextMenu) {
+          event.preventDefault();
+          this.pointContextMenu = null;
+          this.changeDetector.detectChanges();
+          return;
+        }
         if (event.key === 'Escape' && this.pointEditing) {
           event.preventDefault();
           this.finishPointEditing();
@@ -359,6 +375,14 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         const editingText =
           target instanceof HTMLElement &&
           (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
+        if (event.key === 'Enter' && this.drawingTool === 'polyline' && !editingText) {
+          event.preventDefault();
+          const geometry = this.shapeDrawing.finish();
+          if (geometry) this.createDrawnShape(geometry);
+          this.updateDrawingPreview();
+          this.changeDetector.detectChanges();
+          return;
+        }
         if (event.code === 'Space' && this.pointerOverWorkArea && !editingText) {
           this.spacePressed = true;
           event.preventDefault();
@@ -556,7 +580,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
   render() {
     this.renderer.setSelection(this.selectedId);
-    this.renderer.render(this.project, this.time);
+    this.renderer.render(this.project, this.time, this.selectedGeometryPointId);
   }
   private loopFrame() {
     this.raf = this.zone.runOutsideAngular(() =>
@@ -623,9 +647,43 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     el.addEventListener(
       'contextmenu',
       (event) => {
-        if (!this.shapeDrawing.tool) return;
+        if (this.shapeDrawing.tool) {
+          event.preventDefault();
+          this.zone.run(() => this.selectMode());
+          return;
+        }
+        if (!this.pointEditing || this.selected?.kind !== 'polyline') return;
         event.preventDefault();
-        this.zone.run(() => this.selectMode());
+        this.zone.run(() => {
+          const rect = el.getBoundingClientRect();
+          const screenX = event.clientX - rect.left;
+          const screenY = event.clientY - rect.top;
+          const pointId = this.renderer.geometryPointHandleAt(
+            this.project,
+            this.time,
+            this.selected!.id,
+            screenX,
+            screenY,
+            this.selectedGeometryPointId,
+          );
+          if (pointId) {
+            this.selectGeometryPoint(pointId);
+            this.pointContextMenu = { left: event.clientX, top: event.clientY, kind: 'point', pointId };
+          } else {
+            const segment = this.renderer.geometrySegmentAt(
+              this.project,
+              this.time,
+              this.selected!.id,
+              screenX,
+              screenY,
+            );
+            this.pointContextMenu = segment
+              ? { left: event.clientX, top: event.clientY, kind: 'segment', segment }
+              : null;
+          }
+          this.pointEditMessage = '';
+          this.changeDetector.detectChanges();
+        });
       },
       { signal: this.listenerController.signal },
     );
@@ -635,6 +693,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         const r = el.getBoundingClientRect();
         const x = e.clientX - r.left;
         const y = e.clientY - r.top;
+        this.pointContextMenu = null;
+        if (e.button === 2) return;
         if (e.button === 1 || (e.button === 0 && this.spacePressed)) {
           e.preventDefault();
           this.interaction = {
@@ -684,6 +744,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
               ...(action ? { actionId: action.id, keyframeId: this.selectedKeyframeId ?? undefined } : {}),
             };
             this.beginHistoryTransaction();
+            this.render();
             this.changeDetector.detectChanges();
           });
           el.setPointerCapture(e.pointerId);
@@ -1208,7 +1269,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
 
   togglePointEditing(): void {
     const object = this.selected;
-    if (!object || (object.kind !== 'line' && object.kind !== 'arrow') || this.pivotEditing) return;
+    if (
+      !object ||
+      (object.kind !== 'line' && object.kind !== 'arrow' && object.kind !== 'polyline') ||
+      this.pivotEditing
+    )
+      return;
     this.setPointEditing(!this.pointEditing);
     this.canvasRef.nativeElement.style.cursor = this.pointEditing ? 'crosshair' : '';
     if (this.pointEditing) {
@@ -1216,6 +1282,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       this.updateDrawingPreview();
     }
     this.selectedGeometryPointId = this.pointEditing ? (object.geometryPoints?.[0]?.id ?? null) : null;
+    this.pointContextMenu = null;
+    this.pointEditMessage = '';
     this.render();
     this.changeDetector.detectChanges();
   }
@@ -1259,6 +1327,92 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.selectedActionId = action.id;
     this.selectedKeyframeId = action.keyframes[0]?.id ?? null;
     this.changed();
+  }
+
+  insertPolylinePoint(): void {
+    const object = this.selected;
+    const segment = this.pointContextMenu?.segment;
+    if (!object || object.kind !== 'polyline' || !segment || object.locked) return;
+    const evaluated = this.evaluatedSelected;
+    const start = evaluated?.geometryPoints?.find((point) => point.id === segment.startPointId);
+    const end = evaluated?.geometryPoints?.find((point) => point.id === segment.endPointId);
+    const insertionIndex = object.geometryPoints?.findIndex((point) => point.id === segment.endPointId) ?? -1;
+    if (!start || !end || insertionIndex < 1) return;
+    const point = {
+      id: crypto.randomUUID(),
+      x: start.x + (end.x - start.x) * segment.progress,
+      y: start.y + (end.y - start.y) * segment.progress,
+    };
+    this.beginHistoryTransaction();
+    object.geometryPoints!.splice(insertionIndex, 0, point);
+    this.selectedGeometryPointId = point.id;
+    this.selectedActionId = null;
+    this.selectedKeyframeId = null;
+    this.pointContextMenu = null;
+    this.pointEditMessage = '';
+    this.changed();
+    this.endHistoryTransaction();
+  }
+
+  requestRemovePolylinePoint(pointId = this.selectedGeometryPointId): void {
+    const object = this.selected;
+    if (!object || object.kind !== 'polyline' || !pointId || object.locked) return;
+    if ((object.geometryPoints?.length ?? 0) <= 2) {
+      this.pointEditMessage = 'Une polyligne doit conserver au moins deux sommets.';
+      this.pointContextMenu = null;
+      return;
+    }
+    const actions = this.project.actions.filter(
+      (action) => action.kind === 'point' && action.target === object.id && action.pointId === pointId,
+    );
+    if (actions.some((action) => action.locked)) {
+      this.pointEditMessage = 'Ce sommet possède une animation verrouillée et ne peut pas être supprimé.';
+      this.pointContextMenu = null;
+      return;
+    }
+    this.pointContextMenu = null;
+    if (actions.length) this.pointDeletionConfirmation = pointId;
+    else this.removePolylinePoint(pointId);
+  }
+
+  cancelPolylinePointDeletion(): void {
+    this.pointDeletionConfirmation = null;
+  }
+
+  confirmPolylinePointDeletion(): void {
+    const pointId = this.pointDeletionConfirmation;
+    this.pointDeletionConfirmation = null;
+    if (pointId) this.removePolylinePoint(pointId);
+  }
+
+  private removePolylinePoint(pointId: string): void {
+    const object = this.selected;
+    const points = object?.kind === 'polyline' ? object.geometryPoints : undefined;
+    const index = points?.findIndex((point) => point.id === pointId) ?? -1;
+    if (!object || !points || index < 0 || points.length <= 2) return;
+    if (
+      this.project.actions.some(
+        (action) =>
+          action.kind === 'point' &&
+          action.target === object.id &&
+          action.pointId === pointId &&
+          action.locked,
+      )
+    ) {
+      this.pointEditMessage = 'Ce sommet possède une animation verrouillée et ne peut pas être supprimé.';
+      return;
+    }
+    this.beginHistoryTransaction();
+    points.splice(index, 1);
+    this.project.actions = this.project.actions.filter(
+      (action) => !(action.kind === 'point' && action.target === object.id && action.pointId === pointId),
+    );
+    this.selectedGeometryPointId = points[Math.min(index, points.length - 1)]?.id ?? null;
+    this.selectedActionId = null;
+    this.selectedKeyframeId = null;
+    this.pointEditMessage = '';
+    this.changed();
+    this.endHistoryTransaction();
   }
 
   updateSelectedPoint(value: { x?: number; y?: number }): void {
@@ -1683,9 +1837,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           ? 'Ellipse'
           : geometry.kind === 'triangle'
             ? 'Triangle'
-            : geometry.kind === 'arrow'
-              ? 'Flèche'
-              : 'Ligne';
+            : geometry.kind === 'polyline'
+              ? 'Polyligne'
+              : geometry.kind === 'arrow'
+                ? 'Flèche'
+                : 'Ligne';
     const object: SceneObject = {
       id,
       name: label,
@@ -1727,6 +1883,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       circle: 'ellipse',
       triangle: 'triangle',
       line: 'free-line',
+      polyline: 'polyline',
       arrow: 'arrow',
     };
     const drawingTool = toolByKind[kind];

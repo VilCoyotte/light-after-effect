@@ -32,7 +32,7 @@ Les tests du moteur sont compilés dans le répertoire temporaire du système pu
 ## Fonctions actuellement disponibles
 
 - Composition configurable (dimensions, cadence, durée) et damier de transparence.
-- Création de projets vierges et dessin par clics de rectangles, ellipses, triangles, lignes horizontales/verticales/libres et flèches ; remplissages et contours continus, en tirets ou pointillés. Textes et images PNG/JPEG/SVG ; images intégrées au JSON.
+- Création de projets vierges et dessin par clics de rectangles, ellipses, triangles, polylignes, lignes horizontales/verticales/libres et flèches ; remplissages et contours continus, en tirets ou pointillés. Les sommets de lignes, flèches et polylignes s’éditent et s’animent indépendamment. Textes et images PNG/JPEG/SVG ; images intégrées au JSON.
 - Calques avec sélection synchronisée, visibilité, verrouillage, ordre, duplication, suppression et historique annuler/rétablir.
 - Sélection directe sur la scène, déplacement, redimensionnement par poignées, rotation à la souris et conservation des proportions avec Maj.
 - Modification des propriétés dans l’inspecteur, y compris contenu, police, couleur, position, dimensions, échelle, rotation et opacité.

@@ -201,6 +201,7 @@ export class VideoExportService {
           frameCount,
           backgroundColor: settings.backgroundColor,
           fileName: settings.fileName,
+          projectName: settings.fileName,
         }),
         signal: controller.signal,
       });

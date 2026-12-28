@@ -689,6 +689,54 @@ test('version 2 geometry tuples migrate to stable point identifiers', () => {
   assert.ok(loaded.objects[0]?.geometryPoints?.every((point) => point.id.length > 0));
 });
 
+test('polyline point animations evaluate by stable IDs and persist without a model migration', () => {
+  const project = createDemoProject();
+  const polyline = project.objects[0]!;
+  polyline.id = 'science-polyline';
+  polyline.kind = 'polyline';
+  polyline.name = 'Polyligne 1';
+  polyline.width = 120;
+  polyline.height = 80;
+  polyline.geometryPoints = [
+    { id: 'vertex-a', x: 0, y: 0 },
+    { id: 'vertex-b', x: 30, y: 20 },
+    { id: 'vertex-c', x: 60, y: 40 },
+    { id: 'vertex-d', x: 90, y: 60 },
+    { id: 'vertex-e', x: 120, y: 80 },
+  ];
+  project.actions = [
+    {
+      id: 'vertex-c-animation',
+      target: polyline.id,
+      pointId: 'vertex-c',
+      kind: 'point',
+      start: 0,
+      duration: 2,
+      locked: false,
+      keyframes: [
+        { id: 'vertex-c-start', time: 0, value: [60, 40] },
+        { id: 'vertex-c-end', time: 2, value: [60, 100] },
+      ],
+    },
+  ];
+  const basePoints = structuredClone(polyline.geometryPoints);
+  const loaded = parseProjectData(JSON.parse(JSON.stringify(project)) as unknown);
+  const middle = evaluateScene(loaded, 1).find((object) => object.id === polyline.id);
+  assert.deepEqual(
+    middle?.geometryPoints?.map(({ id, x, y }) => [id, x, y]),
+    [
+      ['vertex-a', 0, 0],
+      ['vertex-b', 30, 20],
+      ['vertex-c', 60, 70],
+      ['vertex-d', 90, 60],
+      ['vertex-e', 120, 80],
+    ],
+  );
+  assert.equal(loaded.objects[0]?.kind, 'polyline');
+  assert.deepEqual(loaded.objects[0]?.geometryPoints, basePoints);
+  assert.equal(loaded.actions[0]?.kind, 'point');
+});
+
 test('successive non-overlapping tracks keep the prior point value until the next starts', () => {
   const project = createDemoProject();
   const line = structuredClone(project.objects[0]!);

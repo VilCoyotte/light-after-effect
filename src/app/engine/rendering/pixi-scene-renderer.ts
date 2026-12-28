@@ -130,7 +130,7 @@ export class PixiSceneRenderer {
     preferredPointId?: string | null,
   ): string | undefined {
     const object = evaluateScene(project, time).find((item) => item.id === id && item.visible);
-    if (!object || (object.kind !== 'line' && object.kind !== 'arrow')) return undefined;
+    if (!object || !hasEditableGeometryPoints(object)) return undefined;
     const hits = (object.geometryPoints ?? []).filter((point) => {
       const world = localPointToWorld(object, point);
       return (
@@ -143,11 +143,49 @@ export class PixiSceneRenderer {
     return hits.find((point) => point.id === preferredPointId)?.id ?? hits[0]?.id;
   }
 
+  geometrySegmentAt(
+    project: Project,
+    time: number,
+    id: string,
+    screenX: number,
+    screenY: number,
+  ): { startPointId: string; endPointId: string; progress: number } | undefined {
+    const object = evaluateScene(project, time).find((item) => item.id === id && item.visible);
+    if (object?.kind !== 'polyline' || (object.geometryPoints?.length ?? 0) < 2) return undefined;
+    const points = object.geometryPoints!;
+    let nearest: { startPointId: string; endPointId: string; progress: number; distance: number } | undefined;
+    for (let index = 1; index < points.length; index += 1) {
+      const start = localPointToWorld(object, points[index - 1]!);
+      const end = localPointToWorld(object, points[index]!);
+      const startX = this.root.x + start.x * this.zoom;
+      const startY = this.root.y + start.y * this.zoom;
+      const endX = this.root.x + end.x * this.zoom;
+      const endY = this.root.y + end.y * this.zoom;
+      const dx = endX - startX;
+      const dy = endY - startY;
+      const lengthSquared = dx * dx + dy * dy;
+      const progress =
+        lengthSquared > 0
+          ? Math.max(0, Math.min(1, ((screenX - startX) * dx + (screenY - startY) * dy) / lengthSquared))
+          : 0;
+      const distance = Math.hypot(startX + dx * progress - screenX, startY + dy * progress - screenY);
+      if (distance > 10 || (nearest && distance >= nearest.distance)) continue;
+      nearest = {
+        startPointId: points[index - 1]!.id,
+        endPointId: points[index]!.id,
+        progress,
+        distance,
+      };
+    }
+    if (!nearest) return undefined;
+    return { startPointId: nearest.startPointId, endPointId: nearest.endPointId, progress: nearest.progress };
+  }
+
   setDrawingPreview(preview: DrawingPreview | undefined): void {
     this.drawingPreview = preview;
   }
 
-  render(project: Project, time: number): void {
+  render(project: Project, time: number, selectedGeometryPointId: string | null = null): void {
     if (!this.app) return;
     const evaluated = evaluateScene(project, time);
     const activeIds = new Set(
@@ -170,7 +208,10 @@ export class PixiSceneRenderer {
       this.updateDisplayObject(record, object);
       this.root.addChild(record.container);
     }
-    this.drawSelection(evaluated.find((object) => object.id === this.selectedId));
+    this.drawSelection(
+      evaluated.find((object) => object.id === this.selectedId),
+      selectedGeometryPointId,
+    );
     this.drawDrawingPreview();
     this.app.renderer.render(this.app.stage);
   }
@@ -330,7 +371,7 @@ export class PixiSceneRenderer {
         )
           return false;
         const local = worldPointToLocal(object, { x: pointX, y: pointY });
-        if (object.kind === 'line' && object.geometryPoints?.length) {
+        if ((object.kind === 'line' || object.kind === 'polyline') && object.geometryPoints?.length) {
           const worldPath = localGeometryPoints(object).map((point) => localPointToWorld(object, point));
           const tolerance = Math.max(7 / this.zoom, (object.strokeWidth ?? 2) / 2);
           return distanceToPolyline({ x: pointX, y: pointY }, worldPath) <= tolerance;
@@ -504,7 +545,9 @@ export class PixiSceneRenderer {
     const closed = object.kind === 'rect' || object.kind === 'circle' || object.kind === 'triangle';
     const fillEnabled = object.fillEnabled ?? closed;
     const fillColor = object.fillColor ?? object.color;
-    const strokeEnabled = object.strokeEnabled ?? (object.kind === 'line' || object.kind === 'arrow');
+    const strokeEnabled =
+      object.strokeEnabled ??
+      (object.kind === 'line' || object.kind === 'polyline' || object.kind === 'arrow');
     const strokeColor = object.strokeColor ?? object.color;
     const strokeWidth = object.strokeWidth ?? 2;
 
@@ -547,7 +590,15 @@ export class PixiSceneRenderer {
     }
 
     if (strokeEnabled && strokeWidth > 0) {
-      this.drawStyledStroke(graphic, path, closed, strokeColor, strokeWidth, object.strokeStyle ?? 'solid');
+      this.drawStyledStroke(
+        graphic,
+        path,
+        closed,
+        strokeColor,
+        strokeWidth,
+        object.strokeStyle ?? 'solid',
+        object.kind === 'polyline',
+      );
     }
     if (object.kind === 'arrow' && path.length >= 2 && strokeWidth > 0) {
       const head = arrowHeadPoints(path, strokeWidth);
@@ -562,6 +613,7 @@ export class PixiSceneRenderer {
     color: string,
     width: number,
     style: 'solid' | 'dashed' | 'dotted',
+    roundedPath = false,
   ): void {
     if (points.length < 2) return;
     const edges = points.slice(1).map((point, index) => [points[index]!, point] as const);
@@ -570,10 +622,11 @@ export class PixiSceneRenderer {
       graphic.moveTo(points[0]!.x, points[0]!.y);
       for (const point of points.slice(1)) graphic.lineTo(point.x, point.y);
       if (closed) graphic.closePath();
-      graphic.stroke({ color, width });
+      graphic.stroke({ color, width, ...(roundedPath ? { join: 'round', cap: 'round' } : {}) });
       return;
     }
 
+    let pathDistance = 0;
     for (const [start, end] of edges) {
       const dx = end.x - start.x;
       const dy = end.y - start.y;
@@ -581,6 +634,33 @@ export class PixiSceneRenderer {
       if (length <= 1e-8) continue;
       const interval = style === 'dotted' ? Math.max(width * 2.4, 2) : Math.max(width * 5, 6);
       const segmentLength = style === 'dotted' ? 0 : Math.max(width * 3, 4);
+      if (roundedPath) {
+        if (style === 'dotted') {
+          const firstDot = Math.ceil(pathDistance / interval);
+          const lastDot = Math.floor((pathDistance + length) / interval);
+          for (let dot = firstDot; dot <= lastDot; dot += 1) {
+            const distance = dot * interval - pathDistance;
+            if (pathDistance > 0 && distance <= 1e-8) continue;
+            const ratio = distance / length;
+            graphic.circle(start.x + dx * ratio, start.y + dy * ratio, width / 2).fill(color);
+          }
+        } else {
+          const firstDash = Math.floor(pathDistance / interval);
+          const lastDash = Math.floor((pathDistance + length) / interval);
+          for (let dash = firstDash; dash <= lastDash; dash += 1) {
+            const dashStart = dash * interval - pathDistance;
+            const dashEnd = dashStart + segmentLength;
+            const segmentStart = Math.max(0, dashStart);
+            const segmentEnd = Math.min(length, dashEnd);
+            if (segmentEnd - segmentStart <= 1e-8) continue;
+            graphic
+              .moveTo(start.x + dx * (segmentStart / length), start.y + dy * (segmentStart / length))
+              .lineTo(start.x + dx * (segmentEnd / length), start.y + dy * (segmentEnd / length));
+          }
+        }
+        pathDistance += length;
+        continue;
+      }
       for (let distance = 0; distance <= length; distance += interval) {
         const ratio = Math.min(1, distance / length);
         const x = start.x + dx * ratio;
@@ -593,7 +673,7 @@ export class PixiSceneRenderer {
         }
       }
     }
-    if (style === 'dashed') graphic.stroke({ color, width });
+    if (style === 'dashed') graphic.stroke({ color, width, ...(roundedPath ? { cap: 'round' } : {}) });
   }
 
   private drawDrawingPreview(): void {
@@ -629,6 +709,9 @@ export class PixiSceneRenderer {
           );
         }
       }
+    } else if (preview.tool === 'polyline') {
+      const points = cursor ? [...placed, cursor] : placed;
+      this.drawPreviewStroke(points, false);
     } else if (preview.tool === 'triangle') {
       const points = cursor ? [...placed, cursor] : placed;
       if (points.length >= 3)
@@ -687,7 +770,7 @@ export class PixiSceneRenderer {
     });
   }
 
-  private drawSelection(object?: SceneObject): void {
+  private drawSelection(object?: SceneObject, selectedGeometryPointId: string | null = null): void {
     this.selectionOverlay.clear();
     this.pointLabels.forEach((label) => (label.visible = false));
     if (!object) return;
@@ -695,25 +778,25 @@ export class PixiSceneRenderer {
     this.selectionOverlay.moveTo(corners[0].x, corners[0].y);
     for (const corner of corners.slice(1)) this.selectionOverlay.lineTo(corner.x, corner.y);
     this.selectionOverlay.closePath().stroke({ color: 0xa18dff, width: 1 });
-    if (this.pointEditing && (object.kind === 'line' || object.kind === 'arrow')) {
+    if (this.pointEditing && hasEditableGeometryPoints(object)) {
       (object.geometryPoints ?? []).forEach((point, index) => {
         const world = localPointToWorld(object, point);
         const x = this.root.x + world.x * this.zoom;
         const y = this.root.y + world.y * this.zoom;
         this.selectionOverlay
           .circle(x, y, 7)
-          .fill(index === 0 ? 0x45d6bd : 0xffb454)
+          .fill(point.id === selectedGeometryPointId ? 0x45d6bd : 0xffb454)
           .stroke({ color: 0x20202a, width: 2 });
         let label = this.pointLabels.get(point.id);
         if (!label) {
           label = new PixiText({
-            text: String.fromCharCode(65 + index),
+            text: geometryPointLabel(object, index),
             style: { fontFamily: 'Arial', fontSize: 12, fontWeight: 'bold', fill: 0xffffff },
           });
           this.pointLabels.set(point.id, label);
           this.app?.stage.addChild(label);
         }
-        label.text = String.fromCharCode(65 + index);
+        label.text = geometryPointLabel(object, index);
         label.position.set(x + 9, y - 10);
         label.visible = true;
       });
@@ -760,11 +843,14 @@ export class PixiSceneRenderer {
   }
 
   private getCorners(object: SceneObject): { x: number; y: number }[] {
-    const points = object.kind === 'line' || object.kind === 'arrow' ? (object.geometryPoints ?? []) : [];
-    const left = points.length ? Math.min(...points.map((point) => point.x)) : 0;
-    const top = points.length ? Math.min(...points.map((point) => point.y)) : 0;
-    const right = points.length ? Math.max(...points.map((point) => point.x)) : object.width;
-    const bottom = points.length ? Math.max(...points.map((point) => point.y)) : object.height;
+    const points = hasEditableGeometryPoints(object) ? (object.geometryPoints ?? []) : [];
+    const strokePadding = object.kind === 'polyline' ? (object.strokeWidth ?? 2) / 2 : 0;
+    const left = points.length ? Math.min(...points.map((point) => point.x)) - strokePadding : 0;
+    const top = points.length ? Math.min(...points.map((point) => point.y)) - strokePadding : 0;
+    const right = points.length ? Math.max(...points.map((point) => point.x)) + strokePadding : object.width;
+    const bottom = points.length
+      ? Math.max(...points.map((point) => point.y)) + strokePadding
+      : object.height;
     return [
       { x: left, y: top },
       { x: right, y: top },
@@ -822,6 +908,14 @@ async function prepareTextFonts(project: Project): Promise<void> {
 
 function localGeometryPoints(object: SceneObject): DrawingPoint[] {
   return (object.geometryPoints ?? []).map(({ x, y }) => ({ x, y }));
+}
+
+function hasEditableGeometryPoints(object: SceneObject): boolean {
+  return object.kind === 'line' || object.kind === 'arrow' || object.kind === 'polyline';
+}
+
+function geometryPointLabel(object: SceneObject, index: number): string {
+  return object.kind === 'polyline' ? String(index + 1) : String.fromCharCode(65 + index);
 }
 
 function ellipsePoints(width: number, height: number, count = 48): DrawingPoint[] {

@@ -220,9 +220,15 @@ lae-timeline-panel {
 }
 
 .point-choice-list {
-  display: flex;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
   margin: 8px 0;
+}
+.point-choice-list button {
+  min-width: 0;
+  width: 100%;
+  text-align: left;
 }
 
 .point-choice-list button.selected {
@@ -426,6 +432,12 @@ lae-timeline-panel {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 9px;
+}
+.grid2.compact.geometry-point-coordinates {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 110px), 1fr));
+}
+.geometry-point-coordinates > label {
+  min-width: 0;
 }
 .color-row {
   grid-template-columns: 1fr 42px;

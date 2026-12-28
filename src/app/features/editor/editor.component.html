@@ -153,6 +153,7 @@
       [pointEditing]="pointEditing"
       [selectedGeometryPointId]="selectedGeometryPointId"
       [selectedGeometryPoint]="selectedGeometryPoint"
+      [pointEditMessage]="pointEditMessage"
       [scaleXValue]="scaleXValue"
       [scaleYValue]="scaleYValue"
       [opacityValue]="opacityValue"
@@ -178,6 +179,7 @@
       (finishPointEditing)="finishPointEditing()"
       (selectGeometryPoint)="selectGeometryPoint($event)"
       (pointChanged)="updateSelectedPoint($event)"
+      (removePoint)="requestRemovePolylinePoint($event)"
       (addPointAnimation)="addPointAnimation()"
       (pivotChanged)="updatePivot($event)"
       (toggleActionLock)="togglePositionLock($event)"
@@ -484,4 +486,44 @@
     (change)="importImage($event)"
     (cancel)="cancelImageImport()"
   />
+  <div
+    *ngIf="pointContextMenu as pointMenu"
+    class="point-context-menu"
+    role="menu"
+    aria-label="Actions sur le sommet"
+    [style.left.px]="pointMenu.left"
+    [style.top.px]="pointMenu.top"
+  >
+    <button
+      *ngIf="pointMenu.kind === 'segment'"
+      type="button"
+      role="menuitem"
+      (click)="insertPolylinePoint()"
+    >
+      Insérer un sommet ici
+    </button>
+    <button
+      *ngIf="pointMenu.kind === 'point'"
+      type="button"
+      role="menuitem"
+      (click)="requestRemovePolylinePoint(pointMenu.pointId)"
+    >
+      Supprimer ce sommet
+    </button>
+  </div>
+  <div *ngIf="pointDeletionConfirmation" class="pivot-confirmation-backdrop" role="presentation">
+    <section
+      class="pivot-confirmation"
+      role="alertdialog"
+      aria-modal="true"
+      aria-labelledby="point-delete-title"
+    >
+      <h2 id="point-delete-title">Supprimer ce sommet ?</h2>
+      <p>Les animations de position associées à ce sommet seront également supprimées.</p>
+      <div class="pivot-confirmation-actions">
+        <button type="button" (click)="cancelPolylinePointDeletion()">Annuler</button>
+        <button type="button" class="danger" (click)="confirmPolylinePointDeletion()">Supprimer</button>
+      </div>
+    </section>
+  </div>
 </div>

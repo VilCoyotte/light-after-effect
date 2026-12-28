@@ -376,7 +376,9 @@ export class TimelinePanelComponent implements OnDestroy {
     if (action.kind === 'point') {
       const object = this.project.objects.find((item) => item.id === action.target);
       const index = object?.geometryPoints?.findIndex((point) => point.id === action.pointId) ?? -1;
-      return `Point ${index === 0 ? 'A' : 'B'} · Position`;
+      return object?.kind === 'polyline'
+        ? `Point ${index + 1} · Position`
+        : `Point ${index === 0 ? 'A' : 'B'} · Position`;
     }
     const matching = this.actionsFor(action.target)
       .filter((item) => item.kind === action.kind)

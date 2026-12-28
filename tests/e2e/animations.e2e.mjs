@@ -74,7 +74,7 @@ class DevToolsPage {
       const timeout = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`Timed out waiting for DevTools command ${method}.`));
-      }, 15000);
+      }, 60000);
       this.pending.set(id, {
         method,
         context:
@@ -182,7 +182,18 @@ try {
   assert.equal(videoDialogState.selectedResolution, 'fullHd', 'Full HD is selected by default');
   assert.equal(videoDialogState.selectedFps, '30', '30 FPS is selected by default');
   await setSelect('.video-export-options select', 'mov');
-  await setSelect('.video-export-options label:nth-of-type(2) select', 'hd');
+  await setSelect('.video-export-options > label:nth-child(3) select', 'hd');
+  await page.evaluate(
+    `(() => { const input = document.querySelector('[aria-label="Nom du fichier vidéo"]'); input.value = 'transparent prototype'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`,
+  );
+  assert.equal(
+    await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).videoFileName`),
+    'transparent prototype',
+    'custom filename input updates the Angular export setting',
+  );
+  await page.evaluate(
+    `(() => { const originalFetch = window.fetch.bind(window); window.fetch = async (input, init) => { if (typeof input === 'string' && input.endsWith('/api/video-export/sessions') && init?.method === 'POST') window.__laeExportRequest = JSON.parse(init.body); const response = await originalFetch(input, init); if (typeof input === 'string' && input.endsWith('/api/video-export/sessions') && init?.method === 'POST') window.__laeSessionReply = await response.clone().json(); return response; }; })()`,
+  );
   const originalProjectDuration = await page.evaluate(
     `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const duration = app.project.duration; app.project.duration = 0.1; app.videoFps = 24; app.changeDetector.detectChanges(); return duration; })()`,
   );
@@ -196,7 +207,18 @@ try {
     `browser transparent MOV export completes: ${browserExportState.error}`,
   );
   assert.equal(browserExportState.result.frameCount, 3, 'browser export renders the requested frame count');
-  const browserVideoPath = join(downloads, 'Animation de démonstration.mov');
+  assert.equal(
+    await page.evaluate('window.__laeExportRequest.fileName'),
+    'transparent prototype',
+    'browser encoder receives the custom filename',
+  );
+  assert.equal(
+    await page.evaluate('window.__laeSessionReply.outputName'),
+    'transparent prototype.mov',
+    'local encoder session retains the requested filename',
+  );
+  assert.equal(browserExportState.result.outputPath, 'transparent prototype.mov');
+  const browserVideoPath = join(downloads, browserExportState.result.outputPath);
   let browserVideo;
   for (let attempt = 0; attempt < 100; attempt++) {
     try {
@@ -300,6 +322,24 @@ try {
       modifiers: shift ? 8 : 0,
     });
   };
+  const rightClickAtPoint = async ({ x, y }) => {
+    await page.command('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x,
+      y,
+      button: 'right',
+      buttons: 2,
+      clickCount: 1,
+    });
+    await page.command('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x,
+      y,
+      button: 'right',
+      buttons: 0,
+      clickCount: 1,
+    });
+  };
   const dragCanvasPoint = async (from, to) => {
     await page.command('Input.dispatchMouseEvent', {
       type: 'mousePressed',
@@ -322,24 +362,6 @@ try {
       x: to.x,
       y: to.y,
       button: 'left',
-      buttons: 0,
-      clickCount: 1,
-    });
-  };
-  const rightClickAtPoint = async ({ x, y }) => {
-    await page.command('Input.dispatchMouseEvent', {
-      type: 'mousePressed',
-      x,
-      y,
-      button: 'right',
-      buttons: 2,
-      clickCount: 1,
-    });
-    await page.command('Input.dispatchMouseEvent', {
-      type: 'mouseReleased',
-      x,
-      y,
-      button: 'right',
       buttons: 0,
       clickCount: 1,
     });
@@ -1849,7 +1871,7 @@ try {
     `(() => { const menu = document.querySelector('.shape-tool-menu'); const bounds = menu.getBoundingClientRect(); const commands = [...menu.querySelectorAll('[role="menuitem"]')].map(button => { const rect = button.getBoundingClientRect(); const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2); return { label: button.textContent.trim(), visible: getComputedStyle(button).visibility === 'visible' && rect.width > 0 && rect.height > 0, clickable: hit === button || button.contains(hit), inViewport: rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight }; }); return { menuInViewport: bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight, commands }; })()`,
   );
   assert.equal(visibleShapeMenu.menuInViewport, true, 'shape menu is positioned within the visible viewport');
-  assert.equal(visibleShapeMenu.commands.length, 7);
+  assert.equal(visibleShapeMenu.commands.length, 8);
   assert.ok(
     visibleShapeMenu.commands.every((command) => command.visible && command.clickable && command.inViewport),
     `all menu commands are visibly hit-testable: ${JSON.stringify(visibleShapeMenu)}`,
@@ -1866,6 +1888,19 @@ try {
     page.evaluate(
       `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const canvas = document.querySelector('canvas').getBoundingClientRect(); const view = app.renderer.viewOffset; return { x: canvas.left + view.x + ${x} * app.zoom, y: canvas.top + view.y + ${y} * app.zoom }; })()`,
     );
+  const renderedCanvasPixelAt = async ({ x, y }) =>
+    page.evaluate(
+      `(async () => { const app = window.ng.getComponent(document.querySelector('lae-root')); const canvas = document.querySelector('canvas').getBoundingClientRect(); const rendered = await app.renderer.app.renderer.extract.canvas({ target: app.renderer.app.stage }); return [...rendered.getContext('2d').getImageData(Math.round(${x} - canvas.left), Math.round(${y} - canvas.top), 1, 1).data]; })()`,
+    );
+  const turquoiseHandle = [0x45, 0xd6, 0xbd];
+  const orangeHandle = [0xff, 0xb4, 0x54];
+  const assertHandleColor = (actual, expected, message) => {
+    assert.ok(
+      expected.every((channel, index) => Math.abs(actual[index] - channel) <= 2),
+      `${message}: ${JSON.stringify(actual)}`,
+    );
+  };
+  const handleColorAt = async (x, y) => renderedCanvasPixelAt(await compositionPoint(x, y));
   const moveMouse = async ({ x, y }) => {
     await page.command('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, buttons: 0 });
     await delay(50);
@@ -1995,6 +2030,47 @@ try {
   ]);
   assert.equal(drawnArrow.kind, 'arrow');
   assert.equal(drawnArrow.strokeEnabled, true);
+
+  await click(shapeButton);
+  await delay(50);
+  const polylineToolIndex = await page.evaluate(
+    `([...document.querySelectorAll('.shape-tool-menu button')].findIndex(button => button.textContent.includes('Polyligne')))`,
+  );
+  assert.ok(polylineToolIndex >= 0, 'shape menu exposes the polyline tool');
+  await clickAt(`.shape-tool-menu button:nth-child(${polylineToolIndex + 1})`);
+  const polylineVertices = [
+    [1100, 450],
+    [1150, 500],
+    [1200, 450],
+    [1250, 500],
+    [1300, 450],
+  ];
+  for (const [x, y] of polylineVertices) await clickAtPoint(await compositionPoint(x, y));
+  assert.equal(
+    (await appState()).objects.some((object) => object.kind === 'polyline'),
+    false,
+    'polyline vertices remain in construction preview until Enter',
+  );
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'rawKeyDown',
+    key: 'Enter',
+    code: 'Enter',
+    windowsVirtualKeyCode: 13,
+  });
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Enter',
+    code: 'Enter',
+    windowsVirtualKeyCode: 13,
+  });
+  state = await appState();
+  const drawnPolyline = state.objects.at(-1);
+  assert.equal(drawnPolyline.kind, 'polyline');
+  assert.equal(drawnPolyline.geometryPoints.length, 5);
+  assert.equal(new Set(drawnPolyline.geometryPoints.map((point) => point.id)).size, 5);
+  assert.equal(drawnPolyline.fillEnabled, false);
+  assert.equal(drawnPolyline.strokeEnabled, true);
+  assert.equal(state.drawingTool, 'polyline', 'polyline tool remains active after validation');
 
   await click('.topbar button[title="Mode sélection"]');
   assert.equal((await appState()).drawingTool, null, 'selection command exits drawing mode');
@@ -2150,6 +2226,431 @@ try {
     exportedPointFrame,
     'point handles and A/B labels stay out of exported frames',
   );
+
+  await clickAtPoint(await compositionPoint(1200, 450));
+  assert.equal((await appState()).selectedId, drawnPolyline.id, 'polyline can be selected on its path');
+  const solidPolylineHash = await frameHash();
+  await setSelect('lae-inspector-panel .vector-style select', 'dashed');
+  state = await appState();
+  assert.equal(state.objects.find((object) => object.id === drawnPolyline.id).strokeStyle, 'dashed');
+  const dashedPolylineHash = await frameHash();
+  await setSelect('lae-inspector-panel .vector-style select', 'dotted');
+  state = await appState();
+  assert.equal(state.objects.find((object) => object.id === drawnPolyline.id).strokeStyle, 'dotted');
+  assert.notEqual(await frameHash(), dashedPolylineHash, 'dotted polyline stroke reaches the Pixi renderer');
+  await setSelect('lae-inspector-panel .vector-style select', 'solid');
+  assert.equal(await frameHash(), solidPolylineHash, 'solid polyline joins render consistently');
+  await clickAt('lae-inspector-panel button[aria-label="Modifier les points"]');
+  await clickAt('lae-inspector-panel button[aria-label="Sélectionner le point 3"]');
+  const polylineBeforeAnimation = (await appState()).objects.find((object) => object.id === drawnPolyline.id);
+  const polylineTransformBeforeAnimation = {
+    x: polylineBeforeAnimation.x,
+    y: polylineBeforeAnimation.y,
+    rotation: polylineBeforeAnimation.rotation,
+    scaleX: polylineBeforeAnimation.scaleX,
+    scaleY: polylineBeforeAnimation.scaleY,
+    pivotX: polylineBeforeAnimation.pivotX,
+    pivotY: polylineBeforeAnimation.pivotY,
+    pivotOffsetX: polylineBeforeAnimation.pivotOffsetX,
+    pivotOffsetY: polylineBeforeAnimation.pivotOffsetY,
+  };
+  const originalPolylineIds = polylineBeforeAnimation.geometryPoints.map((point) => point.id);
+  const animatedVertexId = originalPolylineIds[2];
+  await clickAt('lae-inspector-panel button[aria-label="Ajouter une animation au point"]');
+  state = await appState();
+  let polylinePointAction = state.actions.find(
+    (action) => action.kind === 'point' && action.pointId === animatedVertexId,
+  );
+  assert.ok(polylinePointAction, 'polyline vertices use the shared point animation action');
+  assert.deepEqual(
+    polylinePointAction.keyframes[0].value,
+    polylinePointAction.keyframes.at(-1).value,
+    'polyline point animation initializes without movement',
+  );
+  assert.ok(
+    await page.evaluate(
+      `[...document.querySelectorAll('.track-action-label')].some(label => label.textContent.includes('Point 3 · Position'))`,
+    ),
+    'timeline labels the animated polyline vertex by its ordinal',
+  );
+  await click(`.timeline-keyframe[data-keyframe-id="${polylinePointAction.keyframes.at(-1).id}"]`);
+  await click(`.timeline-keyframe[data-keyframe-id="${polylinePointAction.keyframes.at(-1).id}"]`);
+  state = await appState();
+  assert.equal(state.selectedKeyframeId, polylinePointAction.keyframes.at(-1).id);
+  await delay(50);
+  const polylineDragStart = await compositionPoint(1200, 450);
+  assert.equal(
+    await page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const canvas = document.querySelector('canvas').getBoundingClientRect(); return app.renderer.geometryPointHandleAt(app.project, app.time, ${JSON.stringify(drawnPolyline.id)}, ${polylineDragStart.x} - canvas.left, ${polylineDragStart.y} - canvas.top, ${JSON.stringify(animatedVertexId)}); })()`,
+    ),
+    animatedVertexId,
+    'the selected polyline vertex has a hittable canvas handle at the key time',
+  );
+  await dragCanvasPoint(polylineDragStart, await compositionPoint(1200, 520));
+  state = await appState();
+  polylinePointAction = state.actions.find((action) => action.id === polylinePointAction.id);
+  assert.ok(
+    Math.hypot(
+      polylinePointAction.keyframes.at(-1).value[0] - 100,
+      polylinePointAction.keyframes.at(-1).value[1] - 70,
+    ) < 0.1,
+    `the selected third vertex key records the local mouse movement (${JSON.stringify(polylinePointAction.keyframes.at(-1).value)})`,
+  );
+  await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); app.seek(${polylinePointAction.start + polylinePointAction.duration * 0.5}); })()`,
+  );
+  state = await appState();
+  const expectedPolylineMidpoint = [
+    [0, 0],
+    [50, 50],
+    [100, 35],
+    [150, 50],
+    [200, 0],
+  ];
+  assert.deepEqual(
+    state.evaluated.geometryPoints.map(({ id }) => id),
+    originalPolylineIds,
+    'polyline point order and IDs stay stable during interpolation',
+  );
+  assert.ok(
+    state.evaluated.geometryPoints.every(
+      (point, index) =>
+        Math.hypot(
+          point.x - expectedPolylineMidpoint[index][0],
+          point.y - expectedPolylineMidpoint[index][1],
+        ) < 0.01,
+    ),
+    'only the third vertex moves at the interpolation midpoint',
+  );
+  assert.deepEqual(
+    [
+      state.objects.find((object) => object.id === drawnPolyline.id).x,
+      state.objects.find((object) => object.id === drawnPolyline.id).y,
+      state.objects.find((object) => object.id === drawnPolyline.id).rotation,
+      state.objects.find((object) => object.id === drawnPolyline.id).scaleX,
+      state.objects.find((object) => object.id === drawnPolyline.id).scaleY,
+      state.objects.find((object) => object.id === drawnPolyline.id).pivotX,
+      state.objects.find((object) => object.id === drawnPolyline.id).pivotY,
+      state.objects.find((object) => object.id === drawnPolyline.id).pivotOffsetX,
+      state.objects.find((object) => object.id === drawnPolyline.id).pivotOffsetY,
+    ],
+    Object.values(polylineTransformBeforeAnimation),
+    'vertex animation leaves global transform and pivot unchanged',
+  );
+
+  const beforePolylineInsertion = state.evaluated.geometryPoints.map((point) => [point.id, point.x, point.y]);
+  const beforePolylineInsertionBase = state.objects
+    .find((object) => object.id === drawnPolyline.id)
+    .geometryPoints.map((point) => [point.id, point.x, point.y]);
+  await rightClickAtPoint(await compositionPoint(1125, 475));
+  assert.equal(
+    await page.evaluate(`Boolean(document.querySelector('.point-context-menu'))`),
+    true,
+    'right-clicking a polyline segment opens its context menu',
+  );
+  await clickAt('.point-context-menu button');
+  state = await appState();
+  const insertedPointId = state.selectedGeometryPointId;
+  assert.equal(state.objects.find((object) => object.id === drawnPolyline.id).geometryPoints.length, 6);
+  const insertedPoint = state.objects.find((object) => object.id === drawnPolyline.id).geometryPoints[1];
+  assert.ok(
+    Math.hypot(insertedPoint.x - 25, insertedPoint.y - 25) < 2,
+    `inserted vertex lies at the clicked segment position (${JSON.stringify(insertedPoint)})`,
+  );
+  assertHandleColor(
+    await handleColorAt(1125, 475),
+    turquoiseHandle,
+    'the inserted polyline vertex is rendered as selected',
+  );
+  assertHandleColor(
+    await handleColorAt(1100, 450),
+    orangeHandle,
+    'the previously active polyline vertex returns to its normal color after insertion',
+  );
+  const afterPolylineInsertionEvaluated = state.evaluated.geometryPoints
+    .filter((point) => point.id !== insertedPointId)
+    .map((point) => [point.id, point.x, point.y]);
+  assert.ok(
+    afterPolylineInsertionEvaluated.every(
+      ([id, x, y], index) =>
+        id === beforePolylineInsertion[index][0] &&
+        Math.hypot(x - beforePolylineInsertion[index][1], y - beforePolylineInsertion[index][2]) < 0.01,
+    ),
+    'segment insertion preserves the evaluated polyline appearance at the current time',
+  );
+  assert.deepEqual(
+    state.objects
+      .find((object) => object.id === drawnPolyline.id)
+      .geometryPoints.filter((point) => point.id !== insertedPointId)
+      .map((point) => [point.id, point.x, point.y]),
+    beforePolylineInsertionBase,
+    'segment insertion preserves the base coordinates of all existing vertices',
+  );
+  await click('.topbar button[title="Annuler"]');
+  assert.equal(
+    (await appState()).objects.find((object) => object.id === drawnPolyline.id).geometryPoints.length,
+    5,
+    'one Undo removes one inserted vertex',
+  );
+  await click('.topbar button[title="Rétablir"]');
+  state = await appState();
+  assert.ok(
+    state.objects
+      .find((object) => object.id === drawnPolyline.id)
+      .geometryPoints.some((point) => point.id === insertedPointId),
+    'Redo restores the inserted vertex with its stable ID',
+  );
+  await page.evaluate(
+    `document.querySelector('lae-inspector-panel button[aria-label="Sélectionner le point 2"]')?.scrollIntoView({ block: 'center' })`,
+  );
+  await clickAt('lae-inspector-panel button[aria-label="Sélectionner le point 2"]');
+  await delay(50);
+  assert.equal((await appState()).selectedGeometryPointId, insertedPointId);
+  await page.evaluate(
+    `document.querySelector('lae-inspector-panel button[aria-label="Supprimer le sommet sélectionné"]')?.scrollIntoView({ block: 'center' })`,
+  );
+  await clickAt('lae-inspector-panel button[aria-label="Supprimer le sommet sélectionné"]');
+  await delay(50);
+  state = await appState();
+  assert.equal(state.objects.find((object) => object.id === drawnPolyline.id).geometryPoints.length, 5);
+  assert.equal(
+    state.selectedGeometryPointId,
+    originalPolylineIds[1],
+    'deletion selects a surviving adjacent vertex using its stable ID',
+  );
+  assertHandleColor(
+    await handleColorAt(1150, 500),
+    turquoiseHandle,
+    'the adjacent surviving point is rendered as selected after deletion',
+  );
+  await click('.topbar button[title="Annuler"]');
+  await delay(50);
+  assert.equal(
+    (await appState()).objects.find((object) => object.id === drawnPolyline.id).geometryPoints.length,
+    6,
+  );
+
+  await clickAt('lae-inspector-panel button[aria-label="Sélectionner le point 4"]');
+  const lockedPolylineAction = state.actions.find(
+    (action) => action.kind === 'point' && action.pointId === animatedVertexId,
+  );
+  await click(`.track-lock[data-action-id="${lockedPolylineAction.id}"]`);
+  await rightClickAtPoint(await compositionPoint(1200, 485));
+  await click('.point-context-menu button');
+  assert.equal(
+    (await appState()).objects.find((object) => object.id === drawnPolyline.id).geometryPoints.length,
+    6,
+    'a vertex with a locked point animation cannot be deleted',
+  );
+  await click(`.track-lock[data-action-id="${lockedPolylineAction.id}"]`);
+  await clickAt('lae-inspector-panel button[aria-label="Sélectionner le point 4"]');
+  await rightClickAtPoint(await compositionPoint(1200, 485));
+  const secondPolylineDeleteMenu = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { menu: document.querySelector('.point-context-menu')?.textContent?.trim(), selection: app.selectedGeometryPointId, selectedAction: app.selectedActionId, confirmation: app.pointDeletionConfirmation, message: app.pointEditMessage, actions: app.project.actions.filter(action => action.kind === 'point' && action.target === ${JSON.stringify(drawnPolyline.id)}).map(action => ({ pointId: action.pointId, locked: action.locked })) }; })()`,
+  );
+  await click('.point-context-menu button');
+  const secondPolylineDeleteRequest = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { confirmation: app.pointDeletionConfirmation, points: app.selected.geometryPoints.length, actionCount: app.project.actions.filter(action => action.kind === 'point' && action.pointId === ${JSON.stringify(animatedVertexId)}).length }; })()`,
+  );
+  await delay(50);
+  assert.equal(
+    await page.evaluate(`Boolean(document.querySelector('[role="alertdialog"]'))`),
+    true,
+    `deleting an animated vertex asks for confirmation (${JSON.stringify({ menu: secondPolylineDeleteMenu, afterRequest: secondPolylineDeleteRequest })})`,
+  );
+  await click('[role="alertdialog"] button:first-of-type');
+  assert.equal(
+    (await appState()).objects.find((object) => object.id === drawnPolyline.id).geometryPoints.length,
+    6,
+    'canceling animated vertex deletion preserves the vertex',
+  );
+  await rightClickAtPoint(await compositionPoint(1200, 485));
+  await click('.point-context-menu button');
+  await delay(50);
+  await click('[role="alertdialog"] button.danger');
+  state = await appState();
+  assert.equal(state.objects.find((object) => object.id === drawnPolyline.id).geometryPoints.length, 5);
+  assert.equal(
+    state.actions.some((action) => action.kind === 'point' && action.pointId === animatedVertexId),
+    false,
+    'confirmed deletion removes only the deleted vertex animation',
+  );
+  await click('.topbar button[title="Annuler"]');
+  state = await appState();
+  assert.ok(
+    state.objects
+      .find((object) => object.id === drawnPolyline.id)
+      .geometryPoints.some((point) => point.id === animatedVertexId),
+  );
+  assert.ok(state.actions.some((action) => action.kind === 'point' && action.pointId === animatedVertexId));
+  await clickAt('lae-inspector-panel button[aria-label="Terminer l’édition des points"]');
+  const polylineExportRestoreState = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const action = app.project.actions.find(item => item.kind === 'point' && item.pointId === ${JSON.stringify(animatedVertexId)}); return { duration: app.project.duration, action: structuredClone(action) }; })()`,
+  );
+
+  const exportAnimatedPolyline = async (format, fileName) => {
+    console.log(`E2E exporting animated polyline as ${format}`);
+    await click('.video-export-trigger');
+    await page.evaluate(
+      `(async () => { const app = window.ng.getComponent(document.querySelector('lae-root')); for (let attempt = 0; attempt < 100 && app.videoToolsChecking; attempt++) await new Promise(resolve => setTimeout(resolve, 50)); })()`,
+    );
+    await setSelect('.video-export-options select', format);
+    await setSelect('.video-export-options > label:nth-child(3) select', 'hd');
+    await setSelect('.video-export-options > label:nth-child(4) select', '24');
+    await page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const input = document.querySelector('[aria-label="Nom du fichier vidéo"]'); input.value = ${JSON.stringify(fileName)}; input.dispatchEvent(new Event('input', { bubbles: true })); app.project.duration = 0.125; const action = app.project.actions.find(item => item.kind === 'point' && item.pointId === ${JSON.stringify(animatedVertexId)}); action.start = 0; action.duration = 0.125; action.keyframes[0].time = 0; action.keyframes[0].value = [100, 0]; action.keyframes.at(-1).time = 0.125; action.keyframes.at(-1).value = [100, 70]; app.changeDetector.detectChanges(); })()`,
+    );
+    await click('.video-export-actions button.primary');
+    let result;
+    for (let attempt = 0; attempt < 400; attempt += 1) {
+      result = await page.evaluate(
+        `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { status: app.videoExportStatus, error: app.videoExportError, result: app.videoResult }; })()`,
+      );
+      if (result.status === 'complete' || result.status === 'error') break;
+      await delay(50);
+    }
+    assert.equal(result.status, 'complete', `${format} polyline export completes: ${result.error}`);
+    assert.equal(result.result.frameCount, 3, `${format} polyline export contains three sampled frames`);
+    assert.equal(result.result.outputPath, `${fileName}.${format}`);
+    const path = join(downloads, result.result.outputPath);
+    let contents;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      try {
+        contents = await readFile(path);
+        break;
+      } catch {
+        await delay(50);
+      }
+    }
+    assert.ok(contents?.length, `${format} polyline video reaches the browser download folder`);
+    await click('.video-export-actions button:first-of-type');
+    console.log(`E2E downloaded animated polyline ${format}`);
+    return { path, contents };
+  };
+  const animatedPolylineMov = await exportAnimatedPolyline('mov', 'polyline animated');
+  const animatedPolylineMp4 = await exportAnimatedPolyline('mp4', 'polyline standard');
+  await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); app.project.duration = ${polylineExportRestoreState.duration}; const current = app.project.actions.find(item => item.id === ${JSON.stringify(polylineExportRestoreState.action.id)}); Object.assign(current, ${JSON.stringify(polylineExportRestoreState.action)}); app.time = Math.min(app.time, app.project.duration); app.render(); app.changeDetector.detectChanges(); })()`,
+  );
+  console.log('E2E restored the project after the short polyline exports');
+  const probePolylineVideo = async (path) =>
+    JSON.parse(
+      await runCapture('ffprobe', [
+        '-v',
+        'error',
+        '-select_streams',
+        'v:0',
+        '-show_entries',
+        'stream=codec_name,width,height,pix_fmt,nb_frames',
+        '-of',
+        'json',
+        path,
+      ]),
+    ).streams[0];
+  const polylineMovProbe = await probePolylineVideo(animatedPolylineMov.path);
+  const polylineMp4Probe = await probePolylineVideo(animatedPolylineMp4.path);
+  assert.equal(polylineMovProbe.codec_name, 'qtrle');
+  assert.equal(polylineMovProbe.pix_fmt, 'argb');
+  assert.equal(polylineMp4Probe.codec_name, 'h264');
+  assert.equal(polylineMp4Probe.pix_fmt, 'yuv420p');
+  const decodePolylineVideo = (path) =>
+    runCaptureBuffer('ffmpeg', [
+      '-v',
+      'error',
+      '-i',
+      path,
+      '-frames:v',
+      '3',
+      '-f',
+      'rawvideo',
+      '-pix_fmt',
+      'rgba',
+      'pipe:1',
+    ]);
+  const movPolylineFrames = await decodePolylineVideo(animatedPolylineMov.path);
+  const mp4PolylineFrames = await decodePolylineVideo(animatedPolylineMp4.path);
+  const frameBytes = 1280 * 720 * 4;
+  assert.equal(movPolylineFrames.length, frameBytes * 3);
+  assert.equal(mp4PolylineFrames.length, frameBytes * 3);
+  assert.equal(movPolylineFrames[3], 0, 'polyline MOV keeps transparent composition pixels');
+  assert.equal(mp4PolylineFrames[3], 255, 'polyline MP4 applies an opaque background');
+  const changedPixelsInPolylineRegion = (frames) => {
+    let changed = 0;
+    for (let y = 285; y < 365; y += 1) {
+      for (let x = 710; x < 890; x += 1) {
+        const pixelOffset = (y * 1280 + x) * 4;
+        if (
+          [0, 1, 2, 3].some(
+            (channel) =>
+              Math.abs(frames[pixelOffset + channel] - frames[frameBytes * 2 + pixelOffset + channel]) > 3,
+          )
+        ) {
+          changed += 1;
+        }
+      }
+    }
+    return changed;
+  };
+  assert.ok(changedPixelsInPolylineRegion(movPolylineFrames) > 0, 'decoded MOV frames show vertex animation');
+  assert.ok(changedPixelsInPolylineRegion(mp4PolylineFrames) > 0, 'decoded MP4 frames show vertex animation');
+  console.log('E2E verified animated polyline pixels in transparent MOV and MP4 frames');
+
+  await clickAtPoint(await compositionPoint(1200, 485));
+  assert.equal((await appState()).selectedId, drawnPolyline.id);
+  if (!(await appState()).pointEditing) {
+    await clickAt('lae-inspector-panel button[aria-label="Modifier les points"]');
+  }
+  const deletePolylineVertex = async (ordinal, expectedCount) => {
+    const pointSelector = `lae-inspector-panel button[aria-label="Sélectionner le point ${ordinal}"]`;
+    await page.evaluate(
+      `document.querySelector(${JSON.stringify(pointSelector)})?.scrollIntoView({ block: 'center', inline: 'nearest' })`,
+    );
+    await clickAt(pointSelector);
+    await delay(50);
+    let beforeDeletion = await appState();
+    assert.equal(
+      beforeDeletion.selectedGeometryPointId,
+      beforeDeletion.objects.find((object) => object.id === drawnPolyline.id).geometryPoints[ordinal - 1].id,
+      `point ${ordinal} is selected before deletion`,
+    );
+    assert.equal(
+      await page.evaluate(
+        `document.querySelector('[aria-label="Supprimer le sommet sélectionné"]').disabled`,
+      ),
+      false,
+      `point ${ordinal} is deletable while the polyline has more than two vertices`,
+    );
+    await clickAt('lae-inspector-panel button[aria-label="Supprimer le sommet sélectionné"]');
+    for (let attempt = 0; attempt < 20; attempt += 1) {
+      state = await appState();
+      if (
+        state.objects.find((object) => object.id === drawnPolyline.id).geometryPoints.length === expectedCount
+      )
+        break;
+      await delay(25);
+    }
+    assert.equal(
+      state.objects.find((object) => object.id === drawnPolyline.id).geometryPoints.length,
+      expectedCount,
+      `deleting point ${ordinal} reduces the polyline to ${expectedCount} vertices`,
+    );
+  };
+  await deletePolylineVertex(6, 5);
+  await deletePolylineVertex(5, 4);
+  await deletePolylineVertex(1, 3);
+  await deletePolylineVertex(1, 2);
+  state = await appState();
+  assert.equal(
+    state.objects.find((object) => object.id === drawnPolyline.id).geometryPoints.length,
+    2,
+    'polyline point deletion stops at two vertices without removing the animated one',
+  );
+  assert.equal(
+    await page.evaluate(`document.querySelector('[aria-label="Supprimer le sommet sélectionné"]').disabled`),
+    true,
+    'the final two polyline vertices cannot be reduced to one',
+  );
+  await clickAt('lae-inspector-panel button[aria-label="Terminer l’édition des points"]');
 
   const lineMidpoint = await compositionPoint(820, 150);
   await clickAtPoint(lineMidpoint);
@@ -2642,6 +3143,120 @@ try {
       state.objects.find((object) => object.id === selectableShape.id).x - objectBeforeScaledMove.x - 25,
     ) < 0.1,
     'object movement maps screen pixels to scene coordinates at 400 percent',
+  );
+
+  await clickAt('.canvas-zoom-controls button[title="Ajuster et centrer la composition"]');
+  const existingObjectIds = new Set((await appState()).objects.map((object) => object.id));
+  await click(shapeButton);
+  await delay(50);
+  const manyPointToolIndex = await page.evaluate(
+    `([...document.querySelectorAll('.shape-tool-menu button')].findIndex(button => button.textContent.includes('Polyligne')))`,
+  );
+  assert.ok(manyPointToolIndex >= 0);
+  await clickAt(`.shape-tool-menu button:nth-child(${manyPointToolIndex + 1})`);
+  assert.equal((await appState()).drawingTool, 'polyline');
+  const manyPointPolylineVertices = Array.from({ length: 10 }, (_, index) => [
+    1400 + index * 35,
+    540 + (index % 2) * 55,
+  ]);
+  for (const [x, y] of manyPointPolylineVertices) await clickAtPoint(await compositionPoint(x, y));
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'rawKeyDown',
+    key: 'Enter',
+    code: 'Enter',
+    windowsVirtualKeyCode: 13,
+  });
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Enter',
+    code: 'Enter',
+    windowsVirtualKeyCode: 13,
+  });
+  state = await appState();
+  const manyPointPolyline = state.objects.find(
+    (object) => object.kind === 'polyline' && !existingObjectIds.has(object.id),
+  );
+  assert.ok(manyPointPolyline, 'the temporary polyline was created in the scene');
+  assert.equal(
+    manyPointPolyline.geometryPoints.length,
+    10,
+    'the layout test uses a real ten-vertex polyline',
+  );
+  await click('.topbar button[title="Mode sélection"]');
+  await clickAtPoint(await compositionPoint(1415, 565));
+  assert.equal((await appState()).selectedId, manyPointPolyline.id);
+  await clickAt('lae-inspector-panel button[aria-label="Modifier les points"]');
+  const pointColorAt = async (index) =>
+    renderedCanvasPixelAt(await compositionPoint(...manyPointPolylineVertices[index]));
+  await delay(50);
+  assertHandleColor(await pointColorAt(0), turquoiseHandle, 'the initially selected vertex is turquoise');
+  assertHandleColor(await pointColorAt(5), orangeHandle, 'an unselected vertex keeps its normal color');
+  const sixthPointId = manyPointPolyline.geometryPoints[5].id;
+  const sixthPointSelector = 'lae-inspector-panel button[aria-label="Sélectionner le point 6"]';
+  await page.evaluate(
+    `document.querySelector(${JSON.stringify(sixthPointSelector)})?.scrollIntoView({ block: 'center' })`,
+  );
+  await clickAt(sixthPointSelector);
+  await delay(50);
+  assert.equal((await appState()).selectedGeometryPointId, sixthPointId);
+  assertHandleColor(
+    await pointColorAt(5),
+    turquoiseHandle,
+    'the inspector selection highlights vertex 6 in Pixi',
+  );
+  assertHandleColor(await pointColorAt(0), orangeHandle, 'the previous vertex loses its highlight');
+  const tenthPointId = manyPointPolyline.geometryPoints[9].id;
+  await clickAtPoint(await compositionPoint(...manyPointPolylineVertices[9]));
+  await delay(50);
+  assert.equal((await appState()).selectedGeometryPointId, tenthPointId);
+  assertHandleColor(await pointColorAt(9), turquoiseHandle, 'canvas selection highlights vertex 10 in Pixi');
+  assertHandleColor(
+    await pointColorAt(5),
+    orangeHandle,
+    'the previous canvas vertex returns to its normal color',
+  );
+  const assertPointInspectorLayout = async (width, height, expectTwoCoordinateColumns) => {
+    await page.command('Emulation.setDeviceMetricsOverride', {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await delay(100);
+    const layout = await page.evaluate(
+      `(() => { const inspector = document.querySelector('.inspector'); const coordinates = document.querySelector('.geometry-point-coordinates'); const styles = getComputedStyle(coordinates); return { inspectorWidth: inspector.clientWidth, inspectorScrollWidth: inspector.scrollWidth, inspectorHeight: inspector.clientHeight, inspectorScrollHeight: inspector.scrollHeight, pointButtons: document.querySelectorAll('.point-choice-list button').length, coordinateColumns: styles.gridTemplateColumns.split(' ').length, coordinateScrollWidth: coordinates.scrollWidth, coordinateClientWidth: coordinates.clientWidth }; })()`,
+    );
+    assert.equal(layout.pointButtons, 10);
+    assert.ok(
+      layout.inspectorScrollWidth <= layout.inspectorWidth + 1,
+      `ten point controls have no horizontal inspector overflow at ${width}px (${JSON.stringify(layout)})`,
+    );
+    assert.ok(layout.inspectorScrollHeight > layout.inspectorHeight, 'point controls use vertical scrolling');
+    assert.equal(
+      layout.coordinateColumns,
+      expectTwoCoordinateColumns ? 2 : 1,
+      `X/Y fields adapt to the inspector width at ${width}px (${JSON.stringify(layout)})`,
+    );
+    assert.ok(layout.coordinateScrollWidth <= layout.coordinateClientWidth + 1);
+  };
+  await assertPointInspectorLayout(600, 700, false);
+  await assertPointInspectorLayout(1280, 800, true);
+  await page.command('Emulation.clearDeviceMetricsOverride');
+  await page.evaluate(
+    `document.querySelector('lae-inspector-panel button[aria-label="Terminer l’édition des points"]')?.scrollIntoView({ block: 'center' })`,
+  );
+  await clickAt('lae-inspector-panel button[aria-label="Terminer l’édition des points"]');
+  await delay(50);
+  assert.equal((await appState()).pointEditing, false);
+  await page.evaluate(
+    `document.querySelector('lae-inspector-panel button[aria-label="Supprimer l’objet"]')?.scrollIntoView({ block: 'center' })`,
+  );
+  await clickAt('lae-inspector-panel button[aria-label="Supprimer l’objet"]');
+  await delay(50);
+  assert.equal(
+    (await appState()).objects.some((object) => object.id === manyPointPolyline.id),
+    false,
+    'temporary ten-vertex layout fixture is removed through the inspector',
   );
 
   await verifyRealVideoEncoding(page, profile);

@@ -16,6 +16,7 @@ const objectKinds = new Set<SceneObjectKind>([
   'circle',
   'triangle',
   'line',
+  'polyline',
   'arrow',
   'text',
   'image',
@@ -135,7 +136,10 @@ function isSceneObject(value: unknown): value is SceneObject {
   )
     return false;
   const allowsZeroBounds =
-    value['kind'] === 'line' || value['kind'] === 'arrow' || value['kind'] === 'triangle';
+    value['kind'] === 'line' ||
+    value['kind'] === 'polyline' ||
+    value['kind'] === 'arrow' ||
+    value['kind'] === 'triangle';
   if (
     allowsZeroBounds
       ? (value['width'] as number) < 0 || (value['height'] as number) < 0
@@ -156,6 +160,11 @@ function isSceneObject(value: unknown): value is SceneObject {
   if (
     value['geometryPoints'] !== undefined &&
     (!Array.isArray(value['geometryPoints']) || !value['geometryPoints'].every(isGeometryPointData))
+  )
+    return false;
+  if (
+    value['kind'] === 'polyline' &&
+    (!Array.isArray(value['geometryPoints']) || value['geometryPoints'].length < 2)
   )
     return false;
   if (

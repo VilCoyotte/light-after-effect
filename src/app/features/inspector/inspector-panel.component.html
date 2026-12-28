@@ -115,7 +115,7 @@
         Recentrer le pivot
       </button>
     </div>
-    <div class="property-section" *ngIf="object.kind === 'line' || object.kind === 'arrow'">
+    <div class="property-section" *ngIf="isEditableGeometry(object)">
       <label>Géométrie</label>
       <button
         *ngIf="!pointEditing"
@@ -132,16 +132,18 @@
           <button
             *ngFor="let point of object.geometryPoints; let index = index"
             type="button"
-            [attr.aria-label]="'Sélectionner le point ' + (index === 0 ? 'A' : 'B')"
+            [attr.aria-label]="
+              'Sélectionner le point ' + (object.kind === 'polyline' ? index + 1 : index === 0 ? 'A' : 'B')
+            "
             [class.selected]="selectedGeometryPointId === point.id"
             (click)="selectGeometryPoint.emit(point.id)"
           >
-            Point {{ index === 0 ? 'A' : 'B' }}
+            {{ geometryPointLabel(object, index) }}
           </button>
         </div>
-        <div class="grid2 compact" *ngIf="selectedGeometryPoint as point">
+        <div class="grid2 compact geometry-point-coordinates" *ngIf="selectedGeometryPoint as point">
           <label
-            >Point {{ object.geometryPoints?.[0]?.id === point.id ? 'A' : 'B' }} · X
+            >{{ geometryPointLabel(object, geometryPointIndex(object, point.id)) }} · X
             <input
               type="number"
               step="any"
@@ -170,6 +172,19 @@
         >
           ＋ Animation du point
         </button>
+        <button
+          *ngIf="object.kind === 'polyline'"
+          class="wide danger"
+          type="button"
+          aria-label="Supprimer le sommet sélectionné"
+          [disabled]="!selectedGeometryPoint || !canDeleteGeometryPoint(object)"
+          (click)="removePoint.emit(selectedGeometryPointId!)"
+        >
+          Supprimer le sommet
+        </button>
+        <p *ngIf="pointEditing && pointEditMessage" class="point-edit-message" role="status">
+          {{ pointEditMessage }}
+        </p>
         <button
           class="wide"
           type="button"
@@ -254,7 +269,14 @@
       <label>Couleur</label><input type="color" [(ngModel)]="object.color" (ngModelChange)="changed.emit()" />
     </div>
     <div class="property-section">
-      <button class="wide danger" (click)="removeObject.emit(object.id)">Supprimer l’objet</button>
+      <button
+        class="wide danger"
+        type="button"
+        aria-label="Supprimer l’objet"
+        (click)="removeObject.emit(object.id)"
+      >
+        Supprimer l’objet
+      </button>
     </div>
   </ng-container>
   <ng-template #projectProperties>

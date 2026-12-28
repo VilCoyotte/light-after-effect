@@ -1,7 +1,14 @@
 export type DrawingTool =
-  'rectangle' | 'ellipse' | 'triangle' | 'free-line' | 'horizontal-line' | 'vertical-line' | 'arrow';
+  | 'rectangle'
+  | 'ellipse'
+  | 'triangle'
+  | 'free-line'
+  | 'horizontal-line'
+  | 'vertical-line'
+  | 'polyline'
+  | 'arrow';
 
-export type DrawnShapeKind = 'rect' | 'circle' | 'triangle' | 'line' | 'arrow';
+export type DrawnShapeKind = 'rect' | 'circle' | 'triangle' | 'line' | 'polyline' | 'arrow';
 
 export interface DrawingPoint {
   x: number;
@@ -34,6 +41,7 @@ const toolLabels: Record<DrawingTool, string> = {
   'free-line': 'Ligne libre',
   'horizontal-line': 'Ligne horizontale',
   'vertical-line': 'Ligne verticale',
+  polyline: 'Polyligne',
   arrow: 'Flèche',
 };
 
@@ -46,6 +54,10 @@ export class ShapeDrawingController {
     return this.placed.length > 0;
   }
 
+  get constructionPointCount(): number {
+    return this.placed.length;
+  }
+
   get instruction(): string | null {
     if (!this.tool) return null;
     const instruction =
@@ -55,11 +67,15 @@ export class ShapeDrawingController {
           : this.placed.length === 1
             ? 'Sélectionnez le deuxième sommet'
             : 'Sélectionnez le troisième sommet'
-        : this.placed.length === 0
-          ? 'Sélectionnez le premier point'
-          : this.tool === 'rectangle' || this.tool === 'ellipse'
-            ? 'Sélectionnez le coin opposé'
-            : 'Sélectionnez le point d’arrivée';
+        : this.tool === 'polyline'
+          ? this.placed.length < 2
+            ? 'Cliquez pour ajouter des sommets · Entrée pour valider'
+            : 'Cliquez pour ajouter des sommets · Entrée pour terminer'
+          : this.placed.length === 0
+            ? 'Sélectionnez le premier point'
+            : this.tool === 'rectangle' || this.tool === 'ellipse'
+              ? 'Sélectionnez le coin opposé'
+              : 'Sélectionnez le point d’arrivée';
     return `${toolLabels[this.tool]} — ${instruction}`;
   }
 
@@ -91,6 +107,10 @@ export class ShapeDrawingController {
     if (!this.tool) return undefined;
     const constrained = this.constrain(point, shift);
     this.cursor = constrained;
+    if (this.tool === 'polyline') {
+      this.placed.push(constrained);
+      return undefined;
+    }
     if (this.tool === 'triangle') {
       this.placed.push(constrained);
       if (this.placed.length < 3) return undefined;
@@ -112,6 +132,13 @@ export class ShapeDrawingController {
             ? 'arrow'
             : 'line';
     const shape = shapeFromPoints(kind, [start, constrained]);
+    this.cancelConstruction();
+    return shape;
+  }
+
+  finish(): DrawnShapeGeometry | undefined {
+    if (this.tool !== 'polyline' || this.placed.length < 2) return undefined;
+    const shape = shapeFromPoints('polyline', this.placed);
     this.cancelConstruction();
     return shape;
   }
@@ -147,7 +174,7 @@ function shapeFromPoints(kind: DrawnShapeKind, points: readonly DrawingPoint[]):
     y: minY + height / 2,
     width,
     height,
-    ...(kind === 'triangle' || kind === 'line' || kind === 'arrow'
+    ...(kind === 'triangle' || kind === 'line' || kind === 'polyline' || kind === 'arrow'
       ? {
           geometryPoints: points.map((point) => ({
             id: crypto.randomUUID(),

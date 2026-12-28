@@ -61,6 +61,48 @@ test('horizontal and vertical line tools constrain the opposite coordinate and p
   ]);
 });
 
+test('polyline clicks accumulate stable vertices, preview the next segment, and finish only with Enter', () => {
+  const controller = new ShapeDrawingController();
+  controller.activate('polyline');
+  assert.equal(controller.click({ x: 10, y: 10 }), undefined);
+  assert.equal(controller.finish(), undefined, 'one point cannot be finalized');
+  controller.move({ x: 30, y: 15 });
+  assert.deepEqual(controller.preview?.placed, [{ x: 10, y: 10 }]);
+  assert.deepEqual(controller.preview?.cursor, { x: 30, y: 15 });
+  controller.click({ x: 30, y: 15 });
+  controller.click({ x: 30, y: 15 });
+  controller.click({ x: 60, y: 40 });
+  controller.click({ x: 80, y: 20 });
+  assert.equal(controller.constructionPointCount, 5);
+  const polyline = controller.finish();
+  assert.equal(polyline?.kind, 'polyline');
+  assert.deepEqual([polyline?.x, polyline?.y, polyline?.width, polyline?.height], [45, 25, 70, 30]);
+  assert.deepEqual(
+    polyline?.geometryPoints?.map(({ x, y }) => [x, y]),
+    [
+      [0, 0],
+      [20, 5],
+      [20, 5],
+      [50, 30],
+      [70, 10],
+    ],
+  );
+  assert.equal(new Set(polyline?.geometryPoints?.map(({ id }) => id)).size, 5);
+  assert.equal(controller.tool, 'polyline', 'finishing leaves the drawing tool active');
+  assert.equal(controller.hasConstruction, false);
+});
+
+test('polyline cancellation discards incomplete geometry without leaving drawing mode', () => {
+  const controller = new ShapeDrawingController();
+  controller.activate('polyline');
+  controller.click({ x: 10, y: 10 });
+  controller.click({ x: 30, y: 20 });
+  controller.cancelConstruction();
+  assert.equal(controller.finish(), undefined);
+  assert.equal(controller.preview?.placed.length, 0);
+  assert.equal(controller.tool, 'polyline');
+});
+
 test('Escape cancellation and tool changes clear pending geometry', () => {
   const controller = new ShapeDrawingController();
   controller.activate('rectangle');

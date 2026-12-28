@@ -30,11 +30,13 @@
             ? '◯'
             : object.kind === 'line'
               ? '╱'
-              : object.kind === 'image'
-                ? '▧'
-                : object.kind === 'empty'
-                  ? '▱'
-                  : '▰'
+              : object.kind === 'polyline'
+                ? '⌁'
+                : object.kind === 'image'
+                  ? '▧'
+                  : object.kind === 'empty'
+                    ? '▱'
+                    : '▰'
       }}</span>
       <span class="layer-name">{{ object.name }}</span>
       <button
