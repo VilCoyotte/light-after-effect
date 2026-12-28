@@ -84,22 +84,26 @@ export class InspectorPanelComponent {
   newActionKind: AnimationKind = 'move';
 
   isVectorShape(object: SceneObject): boolean {
-    return ['rect', 'circle', 'triangle', 'line', 'polyline', 'bezier', 'arrow'].includes(object.kind);
+    return ['rect', 'circle', 'triangle', 'polygon', 'line', 'polyline', 'bezier', 'arrow'].includes(
+      object.kind,
+    );
   }
 
   isEditableGeometry(object: SceneObject): boolean {
     return (
       object.kind === 'line' ||
       object.kind === 'arrow' ||
+      object.kind === 'triangle' ||
+      object.kind === 'polygon' ||
       object.kind === 'polyline' ||
       object.kind === 'bezier'
     );
   }
 
   geometryPointLabel(object: SceneObject, index: number): string {
-    return object.kind === 'polyline' || object.kind === 'bezier'
+    return object.kind === 'polyline' || object.kind === 'bezier' || object.kind === 'polygon'
       ? `Point ${index + 1}`
-      : `Point ${index === 0 ? 'A' : 'B'}`;
+      : `Point ${String.fromCharCode(65 + index)}`;
   }
 
   geometryPointIndex(object: SceneObject, pointId: string): number {
@@ -110,8 +114,8 @@ export class InspectorPanelComponent {
     const point = object.geometryPoints?.find((item) => item.id === this.selectedGeometryPointId);
     const tangentIds = new Set([point?.incomingTangent?.id, point?.outgoingTangent?.id]);
     return (
-      (object.kind === 'polyline' || object.kind === 'bezier') &&
-      (object.geometryPoints?.length ?? 0) > 2 &&
+      (object.kind === 'polyline' || object.kind === 'bezier' || object.kind === 'polygon') &&
+      (object.geometryPoints?.length ?? 0) > (object.kind === 'polygon' ? 3 : 2) &&
       !this.selectedActions.some(
         (action) =>
           action.kind === 'point' &&
@@ -169,7 +173,12 @@ export class InspectorPanelComponent {
   }
 
   isClosedShape(object: SceneObject): boolean {
-    return object.kind === 'rect' || object.kind === 'circle' || object.kind === 'triangle';
+    return (
+      object.kind === 'rect' ||
+      object.kind === 'circle' ||
+      object.kind === 'triangle' ||
+      object.kind === 'polygon'
+    );
   }
 
   fillIsEnabled(object: SceneObject): boolean {

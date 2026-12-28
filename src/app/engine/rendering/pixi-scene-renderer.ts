@@ -177,13 +177,18 @@ export class PixiSceneRenderer {
   ): { startPointId: string; endPointId: string; progress: number } | undefined {
     const object = evaluateScene(project, time).find((item) => item.id === id && item.visible);
     if (
-      (object?.kind !== 'polyline' && object?.kind !== 'bezier') ||
+      (object?.kind !== 'polyline' && object?.kind !== 'bezier' && object?.kind !== 'polygon') ||
       (object.geometryPoints?.length ?? 0) < 2
     )
       return undefined;
     const points = object.geometryPoints!;
     let nearest: { startPointId: string; endPointId: string; progress: number; distance: number } | undefined;
-    const segments = object.kind === 'bezier' ? sampleBezierSegments(points) : linearSegments(points);
+    const segments =
+      object.kind === 'bezier'
+        ? sampleBezierSegments(points)
+        : object.kind === 'polygon'
+          ? closedLinearSegments(points)
+          : linearSegments(points);
     for (const segment of segments) {
       const start = localPointToWorld(object, segment.start);
       const end = localPointToWorld(object, segment.end);
@@ -428,6 +433,17 @@ export class PixiSceneRenderer {
             : defaultTriangle(object);
           return pointInPolygon(local, points);
         }
+        if (object.kind === 'polygon' && object.geometryPoints?.length) {
+          const points = localGeometryPoints(object);
+          const closedPath = [...points, points[0]!];
+          return (
+            pointInPolygon(local, points) ||
+            distanceToPolyline(
+              { x: pointX, y: pointY },
+              closedPath.map((point) => localPointToWorld(object, point)),
+            ) <= Math.max(7 / this.zoom, (object.strokeWidth ?? 2) / 2)
+          );
+        }
         if (object.kind === 'circle') {
           const normalizedX = (local.x - object.width / 2) / Math.max(object.width / 2, 1e-6);
           const normalizedY = (local.y - object.height / 2) / Math.max(object.height / 2, 1e-6);
@@ -577,7 +593,11 @@ export class PixiSceneRenderer {
 
   private drawVectorShape(graphic: Graphics, object: SceneObject): void {
     graphic.clear();
-    const closed = object.kind === 'rect' || object.kind === 'circle' || object.kind === 'triangle';
+    const closed =
+      object.kind === 'rect' ||
+      object.kind === 'circle' ||
+      object.kind === 'triangle' ||
+      object.kind === 'polygon';
     const fillEnabled = object.fillEnabled ?? closed;
     const fillColor = object.fillColor ?? object.color;
     const strokeEnabled =
@@ -618,6 +638,9 @@ export class PixiSceneRenderer {
     } else if (object.kind === 'triangle') {
       path = object.geometryPoints?.length ? localGeometryPoints(object) : defaultTriangle(object);
       if (fillEnabled && path.length >= 3) fillPolygon(graphic, path, fillColor);
+    } else if (object.kind === 'polygon') {
+      path = localGeometryPoints(object);
+      if (fillEnabled && path.length >= 3) fillPolygon(graphic, path, fillColor);
     } else {
       path = object.geometryPoints?.length
         ? object.kind === 'bezier'
@@ -637,7 +660,7 @@ export class PixiSceneRenderer {
         strokeColor,
         strokeWidth,
         object.strokeStyle ?? 'solid',
-        object.kind === 'polyline' || object.kind === 'bezier',
+        object.kind === 'polyline' || object.kind === 'bezier' || object.kind === 'polygon',
       );
     }
     if (object.kind === 'arrow' && path.length >= 2 && strokeWidth > 0) {
@@ -756,6 +779,21 @@ export class PixiSceneRenderer {
       const points = cursor ? [...placed, cursor] : placed;
       if (points.length >= 2)
         this.drawPreviewStroke(sampleBezierPath(initializePreviewBezierPoints(points)), false);
+    } else if (preview.tool === 'polygon') {
+      const first = placed[0];
+      const path = cursor ? [...placed, cursor] : placed;
+      if (first) {
+        this.drawPreviewStroke([...path, first], false);
+        if (path.length >= 3) {
+          this.drawingOverlay.moveTo(path[0]!.x, path[0]!.y).lineTo(path[1]!.x, path[1]!.y);
+          for (const point of path.slice(2)) this.drawingOverlay.lineTo(point.x, point.y);
+          this.drawingOverlay.closePath().fill({ color: 0xff9a42, alpha: 0.12 });
+        }
+        this.drawingOverlay
+          .circle(first.x, first.y, preview.closeReady ? 10 : 6)
+          .fill({ color: preview.closeReady ? 0x45d6bd : 0xff9a42, alpha: 0.9 })
+          .stroke({ color: 0xffffff, width: 1.5 });
+      }
     } else if (preview.tool === 'triangle') {
       const points = cursor ? [...placed, cursor] : placed;
       if (points.length >= 3)
@@ -914,7 +952,9 @@ export class PixiSceneRenderer {
         : (object.geometryPoints ?? [])
       : [];
     const strokePadding =
-      object.kind === 'polyline' || object.kind === 'bezier' ? (object.strokeWidth ?? 2) / 2 : 0;
+      object.kind === 'polyline' || object.kind === 'bezier' || object.kind === 'polygon'
+        ? (object.strokeWidth ?? 2) / 2
+        : 0;
     const left = points.length ? Math.min(...points.map((point) => point.x)) - strokePadding : 0;
     const top = points.length ? Math.min(...points.map((point) => point.y)) - strokePadding : 0;
     const right = points.length ? Math.max(...points.map((point) => point.x)) + strokePadding : object.width;
@@ -998,6 +1038,21 @@ function linearSegments(points: readonly GeometryPoint[]): SampledBezierSegment[
     progressStart: 0,
     progressEnd: 1,
   }));
+}
+
+function closedLinearSegments(points: readonly GeometryPoint[]): SampledBezierSegment[] {
+  if (points.length < 2) return [];
+  return [
+    ...linearSegments(points),
+    {
+      startPointId: points.at(-1)!.id,
+      endPointId: points[0]!.id,
+      start: points.at(-1)!,
+      end: points[0]!,
+      progressStart: 0,
+      progressEnd: 1,
+    },
+  ];
 }
 
 function sampleBezierSegments(points: readonly GeometryPoint[], steps = 24): SampledBezierSegment[] {
@@ -1108,12 +1163,14 @@ function hasEditableGeometryPoints(object: SceneObject): boolean {
     object.kind === 'line' ||
     object.kind === 'arrow' ||
     object.kind === 'polyline' ||
-    object.kind === 'bezier'
+    object.kind === 'bezier' ||
+    object.kind === 'polygon' ||
+    object.kind === 'triangle'
   );
 }
 
 function geometryPointLabel(object: SceneObject, index: number): string {
-  return object.kind === 'polyline' || object.kind === 'bezier'
+  return object.kind === 'polyline' || object.kind === 'bezier' || object.kind === 'polygon'
     ? String(index + 1)
     : String.fromCharCode(65 + index);
 }

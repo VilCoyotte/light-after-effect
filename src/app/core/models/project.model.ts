@@ -1,5 +1,15 @@
 export type SceneObjectKind =
-  'empty' | 'rect' | 'circle' | 'triangle' | 'line' | 'polyline' | 'bezier' | 'arrow' | 'text' | 'image';
+  | 'empty'
+  | 'rect'
+  | 'circle'
+  | 'triangle'
+  | 'polygon'
+  | 'line'
+  | 'polyline'
+  | 'bezier'
+  | 'arrow'
+  | 'text'
+  | 'image';
 export type StrokeStyle = 'solid' | 'dashed' | 'dotted';
 export type AnimationKind =
   'move' | 'rotate' | 'scale' | 'fade' | 'bounce' | 'pulse' | 'shake' | 'typewriter';
@@ -47,7 +57,7 @@ export interface SceneObject {
   pivotOffsetY?: number;
   /** Missing values in older projects are treated as a centered, locked pivot. */
   pivotLocked?: boolean;
-  /** Local path vertices for triangles, lines, polylines and arrows. */
+  /** Local path vertices for triangles, polygons, lines, polylines, Bezier curves and arrows. */
   geometryPoints?: GeometryPoint[];
   fillEnabled?: boolean;
   fillColor?: string;

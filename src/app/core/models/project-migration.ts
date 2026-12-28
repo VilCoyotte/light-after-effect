@@ -15,6 +15,7 @@ const objectKinds = new Set<SceneObjectKind>([
   'rect',
   'circle',
   'triangle',
+  'polygon',
   'line',
   'polyline',
   'bezier',
@@ -153,7 +154,8 @@ function isSceneObject(value: unknown): value is SceneObject {
     value['kind'] === 'polyline' ||
     value['kind'] === 'bezier' ||
     value['kind'] === 'arrow' ||
-    value['kind'] === 'triangle';
+    value['kind'] === 'triangle' ||
+    value['kind'] === 'polygon';
   if (
     allowsZeroBounds
       ? (value['width'] as number) < 0 || (value['height'] as number) < 0
@@ -184,6 +186,17 @@ function isSceneObject(value: unknown): value is SceneObject {
   if (
     value['kind'] === 'bezier' &&
     (!Array.isArray(value['geometryPoints']) || value['geometryPoints'].length < 2)
+  )
+    return false;
+  if (
+    value['kind'] === 'polygon' &&
+    (!Array.isArray(value['geometryPoints']) || value['geometryPoints'].length < 3)
+  )
+    return false;
+  if (
+    value['kind'] === 'triangle' &&
+    Array.isArray(value['geometryPoints']) &&
+    value['geometryPoints'].length !== 3
   )
     return false;
   if (
@@ -233,7 +246,19 @@ function isGeometryPointData(value: unknown): boolean {
 
 function migrateGeometryPoints(object: Record<string, unknown>): SceneObject {
   const points = object['geometryPoints'];
-  if (!Array.isArray(points)) return object as unknown as SceneObject;
+  if (!Array.isArray(points)) {
+    if (object['kind'] !== 'triangle') return object as unknown as SceneObject;
+    const width = Number(object['width']);
+    const height = Number(object['height']);
+    return {
+      ...(object as unknown as SceneObject),
+      geometryPoints: [
+        { id: `${String(object['id'])}-point-a`, x: width / 2, y: 0 },
+        { id: `${String(object['id'])}-point-b`, x: width, y: height },
+        { id: `${String(object['id'])}-point-c`, x: 0, y: height },
+      ],
+    };
+  }
   const legacyTuples = points.every(Array.isArray);
   const pathWidth = Math.max(
     ...points.map((point) => (Array.isArray(point) ? (point[0] as number) : point.x)),

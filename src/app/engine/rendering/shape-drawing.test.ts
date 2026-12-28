@@ -158,6 +158,74 @@ test('Bezier creation supports many anchors and avoids invalid coincident-point 
   assert.ok(curve?.geometryPoints?.every((point) => point.tangentMode === 'aligned'));
 });
 
+test('polygon closes on the first anchor without storing a duplicate vertex', () => {
+  const controller = new ShapeDrawingController();
+  controller.activate('polygon');
+  controller.click({ x: 10, y: 10 }, false, 12);
+  controller.click({ x: 80, y: 10 }, false, 12);
+  controller.click({ x: 45, y: 70 }, false, 12);
+  controller.move({ x: 11, y: 11 }, false, 12);
+  assert.equal(
+    controller.preview?.closeReady,
+    true,
+    'the first anchor lights up inside the screen-sized closure zone',
+  );
+  const polygon = controller.click({ x: 11, y: 11 }, false, 12);
+  assert.equal(polygon?.kind, 'polygon');
+  assert.equal(polygon?.geometryPoints?.length, 3);
+  assert.equal(new Set(polygon?.geometryPoints?.map((point) => point.id)).size, 3);
+  assert.deepEqual(
+    polygon?.geometryPoints?.map(({ x, y }) => [x, y]),
+    [
+      [0, 0],
+      [70, 0],
+      [35, 60],
+    ],
+  );
+  assert.equal(controller.hasConstruction, false);
+});
+
+test('polygon Enter rejects fewer than three distinct vertices and accepts self intersections', () => {
+  const controller = new ShapeDrawingController();
+  controller.activate('polygon');
+  controller.click({ x: 0, y: 0 });
+  controller.click({ x: 40, y: 40 });
+  controller.click({ x: 40, y: 40 });
+  assert.equal(controller.finish(), undefined);
+  assert.equal(
+    controller.constructionPointCount,
+    3,
+    'an invalid attempt leaves construction available to continue',
+  );
+  controller.click({ x: 40, y: 0 });
+  controller.click({ x: 0, y: 40 });
+  const bowTie = controller.finish();
+  assert.equal(bowTie?.kind, 'polygon');
+  assert.equal(bowTie?.geometryPoints?.length, 5);
+  assert.deepEqual(
+    bowTie?.geometryPoints?.map(({ x, y }) => [x, y]),
+    [
+      [0, 0],
+      [40, 40],
+      [40, 40],
+      [40, 0],
+      [0, 40],
+    ],
+    'self-intersecting geometry and repeated intermediate vertices remain allowed',
+  );
+});
+
+test('polygon Enter refuses two distinct vertices and closes once a third distinct vertex is added', () => {
+  const controller = new ShapeDrawingController();
+  controller.activate('polygon');
+  controller.click({ x: 0, y: 0 });
+  controller.click({ x: 20, y: 0 });
+  assert.equal(controller.finish(), undefined);
+  assert.equal(controller.constructionPointCount, 2);
+  controller.click({ x: 10, y: 20 });
+  assert.equal(controller.finish()?.geometryPoints?.length, 3);
+});
+
 test('Escape cancellation and tool changes clear pending geometry', () => {
   const controller = new ShapeDrawingController();
   controller.activate('rectangle');

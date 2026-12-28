@@ -1871,7 +1871,7 @@ try {
     `(() => { const menu = document.querySelector('.shape-tool-menu'); const bounds = menu.getBoundingClientRect(); const commands = [...menu.querySelectorAll('[role="menuitem"]')].map(button => { const rect = button.getBoundingClientRect(); const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2); return { label: button.textContent.trim(), visible: getComputedStyle(button).visibility === 'visible' && rect.width > 0 && rect.height > 0, clickable: hit === button || button.contains(hit), inViewport: rect.left >= 0 && rect.right <= innerWidth && rect.top >= 0 && rect.bottom <= innerHeight }; }); return { menuInViewport: bounds.left >= 0 && bounds.right <= innerWidth && bounds.top >= 0 && bounds.bottom <= innerHeight, commands }; })()`,
   );
   assert.equal(visibleShapeMenu.menuInViewport, true, 'shape menu is positioned within the visible viewport');
-  assert.equal(visibleShapeMenu.commands.length, 9);
+  assert.equal(visibleShapeMenu.commands.length, 10);
   assert.ok(
     visibleShapeMenu.commands.every((command) => command.visible && command.clickable && command.inViewport),
     `all menu commands are visibly hit-testable: ${JSON.stringify(visibleShapeMenu)}`,
@@ -2921,6 +2921,12 @@ try {
   const viewBeforeMiddlePan = await getCanvasTransform();
   const panStart = { x: viewBeforeMiddlePan.canvas.left + 80, y: viewBeforeMiddlePan.canvas.top + 70 };
   await page.command('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: panStart.x,
+    y: panStart.y,
+    buttons: 0,
+  });
+  await page.command('Input.dispatchMouseEvent', {
     type: 'mousePressed',
     x: panStart.x,
     y: panStart.y,
@@ -2928,13 +2934,14 @@ try {
     buttons: 4,
     clickCount: 1,
   });
-  await page.command('Input.dispatchMouseEvent', {
-    type: 'mouseMoved',
-    x: panStart.x + 43,
-    y: panStart.y + 27,
-    buttons: 4,
-  });
-  await delay(50);
+  for (let step = 1; step <= 8; step += 1) {
+    await page.command('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      x: panStart.x + (43 * step) / 8,
+      y: panStart.y + (27 * step) / 8,
+      buttons: 4,
+    });
+  }
   await page.command('Input.dispatchMouseEvent', {
     type: 'mouseReleased',
     x: panStart.x + 43,
@@ -3451,9 +3458,173 @@ try {
     'duplicated animation refers to the duplicated stable tangent ID',
   );
 
+  const polygonPoints = [
+    [520, 610],
+    [620, 570],
+    [700, 620],
+    [680, 720],
+    [590, 760],
+    [500, 700],
+    [460, 630],
+    [480, 580],
+    [530, 560],
+    [560, 600],
+  ];
+  const polygonFrameBefore = await frameHash();
+  await click(shapeButton);
+  await delay(50);
+  const polygonToolIndex = await page.evaluate(
+    `([...document.querySelectorAll('.shape-tool-menu button')].findIndex(button => button.textContent.includes('Polygone')))`,
+  );
+  assert.ok(polygonToolIndex >= 0, 'shape menu exposes the custom polygon tool');
+  await clickAt(`.shape-tool-menu button:nth-child(${polygonToolIndex + 1})`);
+  await moveMouse(await compositionPoint(...polygonPoints[0]));
+  for (const point of polygonPoints) await clickAtPoint(await compositionPoint(...point));
+  state = await appState();
+  assert.equal(state.constructionPointCount, polygonPoints.length);
+  assert.equal(
+    state.objects.some((object) => object.kind === 'polygon'),
+    false,
+  );
+  await clickAtPoint(await compositionPoint(...polygonPoints[0]));
+  state = await appState();
+  const drawnPolygon = state.objects.find((object) => object.kind === 'polygon');
+  assert.ok(drawnPolygon, 'clicking the first anchor finishes a polygon built with real canvas clicks');
+  assert.equal(drawnPolygon.geometryPoints.length, polygonPoints.length);
+  assert.equal(
+    new Set(drawnPolygon.geometryPoints.map((point) => point.id)).size,
+    polygonPoints.length,
+    'polygon closure does not duplicate its first stable point',
+  );
+  assert.notEqual(
+    await frameHash(),
+    polygonFrameBefore,
+    'the filled polygon is visible in the rendered export frame',
+  );
+  await click('.topbar button[title="Mode sélection"]');
+  await clickAtPoint(await compositionPoint(...polygonPoints[5]));
+  assert.equal((await appState()).selectedId, drawnPolygon.id, 'the rendered polygon can be selected');
+  await clickAt('lae-inspector-panel button[aria-label="Modifier les points"]');
+  const polygonSelectedId = drawnPolygon.geometryPoints[5].id;
+  await page.evaluate(
+    `document.querySelector('lae-inspector-panel button[aria-label="Sélectionner le point 6"]')?.scrollIntoView({ block: 'center' })`,
+  );
+  await clickAt('lae-inspector-panel button[aria-label="Sélectionner le point 6"]');
+  state = await appState();
+  assert.equal(state.selectedGeometryPointId, polygonSelectedId);
+  assertHandleColor(
+    await renderedCanvasPixelAt(await compositionPoint(...polygonPoints[5])),
+    turquoiseHandle,
+    'the selected polygon vertex is rendered turquoise',
+  );
+  await clickAt('lae-inspector-panel button[aria-label="Ajouter une animation au point"]');
+  state = await appState();
+  assert.ok(
+    state.actions.some(
+      (action) =>
+        action.kind === 'point' && action.target === drawnPolygon.id && action.pointId === polygonSelectedId,
+    ),
+    'a polygon vertex uses the shared point animation model',
+  );
+  const polygonClosingAnchor = await compositionPoint(540, 605);
+  await wheelAt(polygonClosingAnchor.x, polygonClosingAnchor.y, -500);
+  const polygonClosingSegmentPoint = await compositionPoint(540, 605);
+  const polygonClosingSegment = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const canvas = document.querySelector('canvas').getBoundingClientRect(); return app.renderer.geometrySegmentAt(app.project, app.time, ${JSON.stringify(drawnPolygon.id)}, ${polygonClosingSegmentPoint.x} - canvas.left, ${polygonClosingSegmentPoint.y} - canvas.top); })()`,
+  );
+  assert.equal(polygonClosingSegment.startPointId, drawnPolygon.geometryPoints.at(-1).id);
+  assert.equal(polygonClosingSegment.endPointId, drawnPolygon.geometryPoints[0].id);
+  await rightClickAtPoint(polygonClosingSegmentPoint);
+  await clickAt('.point-context-menu [role="menuitem"]');
+  state = await appState();
+  const polygonAfterClosingInsertion = state.objects.find((object) => object.id === drawnPolygon.id);
+  assert.equal(polygonAfterClosingInsertion.geometryPoints.length, polygonPoints.length + 1);
+  assert.equal(
+    polygonAfterClosingInsertion.geometryPoints.at(-1).id,
+    state.selectedGeometryPointId,
+    'closing-segment insertion appends one stable point between the last and first vertices',
+  );
+  await clickAt('.canvas-zoom-controls button[title="Ajuster et centrer la composition"]');
+  await clickAt('lae-inspector-panel button[aria-label="Terminer l’édition des points"]');
+
+  await click(shapeButton);
+  await delay(40);
+  await clickAt(`.shape-tool-menu button:nth-child(${polygonToolIndex + 1})`);
+  const selfIntersectingPoints = [
+    [1120, 590],
+    [1260, 740],
+    [1120, 740],
+    [1260, 590],
+  ];
+  for (const point of selfIntersectingPoints) await clickAtPoint(await compositionPoint(...point));
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'rawKeyDown',
+    key: 'Enter',
+    code: 'Enter',
+    windowsVirtualKeyCode: 13,
+  });
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Enter',
+    code: 'Enter',
+    windowsVirtualKeyCode: 13,
+  });
+  state = await appState();
+  const selfIntersectingPolygon = state.objects.at(-1);
+  assert.equal(selfIntersectingPolygon.kind, 'polygon');
+  assert.equal(selfIntersectingPolygon.geometryPoints.length, 4);
+  assert.ok(await frameHash(), 'self-intersecting polygon geometry renders without a PixiJS exception');
+  await click('.topbar button[title="Mode sélection"]');
+
+  const trianglePoints = [
+    [900, 600],
+    [1020, 740],
+    [840, 740],
+  ];
+  await click(shapeButton);
+  await delay(40);
+  const triangleToolIndex = await page.evaluate(
+    `([...document.querySelectorAll('.shape-tool-menu button')].findIndex(button => button.textContent.includes('Triangle')))`,
+  );
+  assert.ok(triangleToolIndex >= 0, 'shape menu retains the triangle tool');
+  await clickAt(`.shape-tool-menu button:nth-child(${triangleToolIndex + 1})`);
+  for (const point of trianglePoints) await clickAtPoint(await compositionPoint(...point));
+  state = await appState();
+  const editableTriangle = state.objects.at(-1);
+  assert.ok(editableTriangle, 'the existing triangle drawing tool still creates a triangle');
+  assert.equal(editableTriangle.geometryPoints.length, 3);
+  await click('.topbar button[title="Mode sélection"]');
+  await clickAtPoint(await compositionPoint(920, 680));
+  assert.equal(
+    (await appState()).selectedId,
+    editableTriangle.id,
+    'the new triangle is selectable in the canvas',
+  );
+  await clickAt('lae-inspector-panel button[aria-label="Modifier les points"]');
+  assert.equal((await appState()).selectedGeometryPointId, editableTriangle.geometryPoints[0].id);
+  assert.equal(
+    await page.evaluate(
+      `([...document.querySelectorAll('lae-inspector-panel button')].some(button => /Ajouter un point|Supprimer le point/.test(button.textContent)))`,
+    ),
+    false,
+    'triangle point editing does not expose insertion or deletion',
+  );
+  await clickAt('lae-inspector-panel button[aria-label="Ajouter une animation au point"]');
+  state = await appState();
+  assert.ok(
+    state.actions.some(
+      (action) =>
+        action.kind === 'point' &&
+        action.target === editableTriangle.id &&
+        action.pointId === editableTriangle.geometryPoints[0].id,
+    ),
+    'a triangle vertex can receive an independent point animation',
+  );
+  await clickAt('lae-inspector-panel button[aria-label="Terminer l’édition des points"]');
+
   await verifyRealVideoEncoding(page, profile);
   console.log(
-    'E2E passed: timeline, rotation, pivot, vector, point and Bezier regressions; canvas navigation; video dialog; Pixi scene frames encoded and probed as real transparent MOV and opaque MP4.',
+    'E2E passed: timeline, rotation, pivot, vector, polyline, Bezier, polygon, triangle point editing and canvas navigation; video dialog; Pixi scene frames encoded and probed as real transparent MOV and opaque MP4.',
   );
 } finally {
   if (browser) {

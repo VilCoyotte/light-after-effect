@@ -133,8 +133,7 @@
             *ngFor="let point of object.geometryPoints; let index = index"
             type="button"
             [attr.aria-label]="
-              'Sélectionner le point ' +
-              (object.kind === 'polyline' || object.kind === 'bezier' ? index + 1 : index === 0 ? 'A' : 'B')
+              'Sélectionner le ' + geometryPointLabel(object, index).replace('Point', 'point')
             "
             [class.selected]="selectedGeometryPointId === point.id"
             (click)="selectGeometryPoint.emit(point.id)"
@@ -259,7 +258,7 @@
           ＋ Animation du point
         </button>
         <button
-          *ngIf="object.kind === 'polyline' || object.kind === 'bezier'"
+          *ngIf="object.kind === 'polyline' || object.kind === 'bezier' || object.kind === 'polygon'"
           class="wide danger"
           type="button"
           aria-label="Supprimer le sommet sélectionné"

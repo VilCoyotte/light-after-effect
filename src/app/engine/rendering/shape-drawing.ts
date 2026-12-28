@@ -6,10 +6,12 @@ export type DrawingTool =
   | 'horizontal-line'
   | 'vertical-line'
   | 'polyline'
+  | 'polygon'
   | 'bezier'
   | 'arrow';
 
-export type DrawnShapeKind = 'rect' | 'circle' | 'triangle' | 'line' | 'polyline' | 'bezier' | 'arrow';
+export type DrawnShapeKind =
+  'rect' | 'circle' | 'triangle' | 'polygon' | 'line' | 'polyline' | 'bezier' | 'arrow';
 
 export interface DrawingPoint {
   x: number;
@@ -27,6 +29,7 @@ export interface DrawingPreview {
   tool: DrawingTool;
   placed: DrawingPoint[];
   cursor?: DrawingPoint;
+  closeReady?: boolean;
 }
 
 export interface DrawnShapeGeometry {
@@ -46,6 +49,7 @@ const toolLabels: Record<DrawingTool, string> = {
   'horizontal-line': 'Ligne horizontale',
   'vertical-line': 'Ligne verticale',
   polyline: 'Polyligne',
+  polygon: 'Polygone',
   bezier: 'Courbe de Bézier',
   arrow: 'Flèche',
 };
@@ -54,6 +58,7 @@ export class ShapeDrawingController {
   tool: DrawingTool | null = null;
   private readonly placed: DrawingPoint[] = [];
   private cursor?: DrawingPoint;
+  private closeRadius = 0;
 
   get hasConstruction(): boolean {
     return this.placed.length > 0;
@@ -72,10 +77,14 @@ export class ShapeDrawingController {
           : this.placed.length === 1
             ? 'Sélectionnez le deuxième sommet'
             : 'Sélectionnez le troisième sommet'
-        : this.tool === 'polyline' || this.tool === 'bezier'
+        : this.tool === 'polyline' || this.tool === 'polygon' || this.tool === 'bezier'
           ? this.placed.length < 2
-            ? 'Cliquez pour ajouter des sommets · Entrée pour valider'
-            : 'Cliquez pour ajouter des sommets · Entrée pour terminer'
+            ? this.tool === 'polygon'
+              ? 'Cliquez pour ajouter des sommets · 3 minimum · Entrée pour fermer'
+              : 'Cliquez pour ajouter des sommets · Entrée pour valider'
+            : this.tool === 'polygon'
+              ? 'Cliquez le premier sommet ou appuyez sur Entrée pour fermer'
+              : 'Cliquez pour ajouter des sommets · Entrée pour terminer'
           : this.placed.length === 0
             ? 'Sélectionnez le premier point'
             : this.tool === 'rectangle' || this.tool === 'ellipse'
@@ -85,7 +94,14 @@ export class ShapeDrawingController {
   }
 
   get preview(): DrawingPreview | undefined {
-    return this.tool ? { tool: this.tool, placed: [...this.placed], cursor: this.cursor } : undefined;
+    return this.tool
+      ? {
+          tool: this.tool,
+          placed: [...this.placed],
+          cursor: this.cursor,
+          closeReady: this.isNearFirst(this.cursor, this.closeRadius) && this.distinctPointCount() >= 3,
+        }
+      : undefined;
   }
 
   activate(tool: DrawingTool): void {
@@ -101,18 +117,28 @@ export class ShapeDrawingController {
   cancelConstruction(): void {
     this.placed.length = 0;
     this.cursor = undefined;
+    this.closeRadius = 0;
   }
 
-  move(point: DrawingPoint, shift = false): void {
+  move(point: DrawingPoint, shift = false, closeRadius = 0): void {
     if (!this.tool) return;
     this.cursor = this.constrain(point, shift);
+    this.closeRadius = closeRadius;
   }
 
-  click(point: DrawingPoint, shift = false): DrawnShapeGeometry | undefined {
+  click(point: DrawingPoint, shift = false, closeRadius = 0): DrawnShapeGeometry | undefined {
     if (!this.tool) return undefined;
     const constrained = this.constrain(point, shift);
     this.cursor = constrained;
+    this.closeRadius = closeRadius;
+    if (this.tool === 'polygon' && this.placed.length && this.isNearFirst(constrained, closeRadius)) {
+      return this.finish();
+    }
     if (this.tool === 'polyline' || this.tool === 'bezier') {
+      this.placed.push(constrained);
+      return undefined;
+    }
+    if (this.tool === 'polygon') {
       this.placed.push(constrained);
       return undefined;
     }
@@ -142,10 +168,31 @@ export class ShapeDrawingController {
   }
 
   finish(): DrawnShapeGeometry | undefined {
+    if (this.tool === 'polygon') {
+      if (this.distinctPointCount() < 3) return undefined;
+      const shape = shapeFromPoints('polygon', this.placed);
+      this.cancelConstruction();
+      return shape;
+    }
     if ((this.tool !== 'polyline' && this.tool !== 'bezier') || this.placed.length < 2) return undefined;
     const shape = shapeFromPoints(this.tool, this.placed);
     this.cancelConstruction();
     return shape;
+  }
+
+  private isNearFirst(point: DrawingPoint | undefined, radius: number): boolean {
+    const first = this.placed[0];
+    return !!first && !!point && Math.hypot(point.x - first.x, point.y - first.y) <= radius;
+  }
+
+  private distinctPointCount(): number {
+    const unique: DrawingPoint[] = [];
+    for (const point of this.placed) {
+      if (!unique.some((existing) => Math.hypot(existing.x - point.x, existing.y - point.y) <= 1e-8)) {
+        unique.push(point);
+      }
+    }
+    return unique.length;
   }
 
   private constrain(point: DrawingPoint, shift: boolean): DrawingPoint {
@@ -179,7 +226,12 @@ function shapeFromPoints(kind: DrawnShapeKind, points: readonly DrawingPoint[]):
     y: minY + height / 2,
     width,
     height,
-    ...(kind === 'triangle' || kind === 'line' || kind === 'polyline' || kind === 'bezier' || kind === 'arrow'
+    ...(kind === 'triangle' ||
+    kind === 'polygon' ||
+    kind === 'line' ||
+    kind === 'polyline' ||
+    kind === 'bezier' ||
+    kind === 'arrow'
       ? {
           geometryPoints:
             kind === 'bezier'

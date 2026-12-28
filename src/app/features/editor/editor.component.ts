@@ -178,6 +178,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     { tool: 'horizontal-line', label: 'Ligne horizontale', icon: '─' },
     { tool: 'vertical-line', label: 'Ligne verticale', icon: '│' },
     { tool: 'polyline', label: 'Polyligne', icon: '⌁' },
+    { tool: 'polygon', label: 'Polygone', icon: '⬠' },
     { tool: 'bezier', label: 'Courbe de Bézier', icon: '⌒' },
     { tool: 'arrow', label: 'Flèche', icon: '➜' },
   ];
@@ -390,7 +391,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
         if (
           event.key === 'Enter' &&
-          (this.drawingTool === 'polyline' || this.drawingTool === 'bezier') &&
+          (this.drawingTool === 'polyline' ||
+            this.drawingTool === 'polygon' ||
+            this.drawingTool === 'bezier') &&
           !editingText
         ) {
           event.preventDefault();
@@ -669,7 +672,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           this.zone.run(() => this.selectMode());
           return;
         }
-        if (!this.pointEditing || (this.selected?.kind !== 'polyline' && this.selected?.kind !== 'bezier'))
+        if (
+          !this.pointEditing ||
+          (this.selected?.kind !== 'polyline' &&
+            this.selected?.kind !== 'polygon' &&
+            this.selected?.kind !== 'bezier')
+        )
           return;
         event.preventDefault();
         this.zone.run(() => {
@@ -730,7 +738,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         if (this.shapeDrawing.tool) {
           e.preventDefault();
           this.zone.run(() => {
-            const geometry = this.shapeDrawing.click(this.screenToComposition(x, y), e.shiftKey);
+            const geometry = this.shapeDrawing.click(
+              this.screenToComposition(x, y),
+              e.shiftKey,
+              this.drawingTool === 'polygon' ? 12 / this.zoom : 0,
+            );
             if (geometry) this.createDrawnShape(geometry);
             this.updateDrawingPreview();
           });
@@ -945,7 +957,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         }
         if (this.shapeDrawing.tool && !this.interaction) {
           this.zone.run(() => {
-            this.shapeDrawing.move(this.screenToComposition(x, y), e.shiftKey);
+            this.shapeDrawing.move(
+              this.screenToComposition(x, y),
+              e.shiftKey,
+              this.drawingTool === 'polygon' ? 12 / this.zoom : 0,
+            );
             this.updateDrawingPreview();
           });
           return;
@@ -1366,7 +1382,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       (object.kind !== 'line' &&
         object.kind !== 'arrow' &&
         object.kind !== 'polyline' &&
-        object.kind !== 'bezier') ||
+        object.kind !== 'bezier' &&
+        object.kind !== 'polygon' &&
+        object.kind !== 'triangle') ||
       this.pivotEditing
     )
       return;
@@ -1440,12 +1458,22 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   insertGeometryPoint(): void {
     const object = this.selected;
     const segment = this.pointContextMenu?.segment;
-    if (!object || (object.kind !== 'polyline' && object.kind !== 'bezier') || !segment || object.locked)
+    if (
+      !object ||
+      (object.kind !== 'polyline' && object.kind !== 'bezier' && object.kind !== 'polygon') ||
+      !segment ||
+      object.locked
+    )
       return;
     const evaluated = this.evaluatedSelected;
     const start = evaluated?.geometryPoints?.find((point) => point.id === segment.startPointId);
     const end = evaluated?.geometryPoints?.find((point) => point.id === segment.endPointId);
-    const insertionIndex = object.geometryPoints?.findIndex((point) => point.id === segment.endPointId) ?? -1;
+    const insertionIndex =
+      object.kind === 'polygon' &&
+      object.geometryPoints?.at(-1)?.id === segment.startPointId &&
+      object.geometryPoints[0]?.id === segment.endPointId
+        ? (object.geometryPoints.length ?? 0)
+        : (object.geometryPoints?.findIndex((point) => point.id === segment.endPointId) ?? -1);
     if (!start || !end || insertionIndex < 1) return;
     if (object.kind === 'bezier') {
       const startBase = object.geometryPoints?.find((point) => point.id === start.id);
@@ -1530,10 +1558,19 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
 
   requestRemoveGeometryPoint(pointId = this.selectedGeometryPointId): void {
     const object = this.selected;
-    if (!object || (object.kind !== 'polyline' && object.kind !== 'bezier') || !pointId || object.locked)
+    if (
+      !object ||
+      (object.kind !== 'polyline' && object.kind !== 'bezier' && object.kind !== 'polygon') ||
+      !pointId ||
+      object.locked
+    )
       return;
-    if ((object.geometryPoints?.length ?? 0) <= 2) {
-      this.pointEditMessage = `${object.kind === 'bezier' ? 'Une courbe' : 'Une polyligne'} doit conserver au moins deux points.`;
+    const minimumPointCount = object.kind === 'polygon' ? 3 : 2;
+    if ((object.geometryPoints?.length ?? 0) <= minimumPointCount) {
+      this.pointEditMessage =
+        object.kind === 'polygon'
+          ? 'Un polygone doit conserver au moins trois sommets.'
+          : `${object.kind === 'bezier' ? 'Une courbe' : 'Une polyligne'} doit conserver au moins deux points.`;
       this.pointContextMenu = null;
       return;
     }
@@ -1568,9 +1605,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private removeGeometryPoint(pointId: string): void {
     const object = this.selected;
     const points =
-      object?.kind === 'polyline' || object?.kind === 'bezier' ? object.geometryPoints : undefined;
+      object?.kind === 'polyline' || object?.kind === 'bezier' || object?.kind === 'polygon'
+        ? object.geometryPoints
+        : undefined;
     const index = points?.findIndex((point) => point.id === pointId) ?? -1;
-    if (!object || !points || index < 0 || points.length <= 2) return;
+    const minimumPointCount = object?.kind === 'polygon' ? 3 : 2;
+    if (!object || !points || index < 0 || points.length <= minimumPointCount) return;
     const removedPoint = points[index]!;
     const geometryIds = new Set([
       pointId,
@@ -2191,7 +2231,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.render();
   }
   private createDrawnShape(geometry: DrawnShapeGeometry): void {
-    const closed = geometry.kind === 'rect' || geometry.kind === 'circle' || geometry.kind === 'triangle';
+    const closed =
+      geometry.kind === 'rect' ||
+      geometry.kind === 'circle' ||
+      geometry.kind === 'triangle' ||
+      geometry.kind === 'polygon';
     const id = crypto.randomUUID();
     const label =
       geometry.kind === 'rect'
@@ -2200,13 +2244,15 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           ? 'Ellipse'
           : geometry.kind === 'triangle'
             ? 'Triangle'
-            : geometry.kind === 'polyline'
-              ? 'Polyligne'
-              : geometry.kind === 'bezier'
-                ? 'Courbe de Bézier'
-                : geometry.kind === 'arrow'
-                  ? 'Flèche'
-                  : 'Ligne';
+            : geometry.kind === 'polygon'
+              ? 'Polygone'
+              : geometry.kind === 'polyline'
+                ? 'Polyligne'
+                : geometry.kind === 'bezier'
+                  ? 'Courbe de Bézier'
+                  : geometry.kind === 'arrow'
+                    ? 'Flèche'
+                    : 'Ligne';
     const object: SceneObject = {
       id,
       name: label,
@@ -2249,6 +2295,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       triangle: 'triangle',
       line: 'free-line',
       polyline: 'polyline',
+      polygon: 'polygon',
       bezier: 'bezier',
       arrow: 'arrow',
     };
