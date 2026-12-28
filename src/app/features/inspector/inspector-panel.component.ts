@@ -33,6 +33,7 @@ export class InspectorPanelComponent {
   @Input() scaleXValue = 1;
   @Input() scaleYValue = 1;
   @Input() opacityValue = 1;
+  @Input() currentStrokeProgress = 100;
   @Input() pivotXValue = 50;
   @Input() pivotYValue = 50;
   @Input() pivotEditing = false;
@@ -42,6 +43,9 @@ export class InspectorPanelComponent {
   @Input() selectedGeometryPoint?: GeometryPoint;
   @Input() pointEditMessage = '';
   @Output() changed = new EventEmitter<void>();
+  @Output() lifetimeStartChange = new EventEmitter<number>();
+  @Output() lifetimeEndChange = new EventEmitter<number>();
+  @Output() lifetimeEndLinkChange = new EventEmitter<boolean>();
   @Output() removeObject = new EventEmitter<string>();
   @Output() loadDemo = new EventEmitter<void>();
   @Output() addAction = new EventEmitter<AnimationKind>();
@@ -63,6 +67,9 @@ export class InspectorPanelComponent {
     property: 'rotation' | 'scaleX' | 'scaleY' | 'opacity';
     value: number;
   }>();
+  @Output() strokeProgressChanged = new EventEmitter<number>();
+  @Output() beginStrokeProgressEdit = new EventEmitter<void>();
+  @Output() endStrokeProgressEdit = new EventEmitter<void>();
   @Output() togglePivotEditing = new EventEmitter<void>();
   @Output() togglePointEditing = new EventEmitter<void>();
   @Output() finishPointEditing = new EventEmitter<void>();
@@ -83,10 +90,47 @@ export class InspectorPanelComponent {
   @Output() pivotChanged = new EventEmitter<{ x?: number; y?: number }>();
   newActionKind: AnimationKind = 'move';
 
+  lifetimeDuration(object: SceneObject): number {
+    const end =
+      object.lifetimeEndLinked === false
+        ? (object.lifetimeEnd ?? this.project.duration)
+        : this.project.duration;
+    return Math.max(0, end - (object.lifetimeStart ?? 0));
+  }
+
   isVectorShape(object: SceneObject): boolean {
     return ['rect', 'circle', 'triangle', 'polygon', 'line', 'polyline', 'bezier', 'arrow'].includes(
       object.kind,
     );
+  }
+
+  canAnimateStroke(object: SceneObject): boolean {
+    return ['line', 'arrow', 'polyline', 'bezier', 'rect', 'circle', 'triangle', 'polygon'].includes(
+      object.kind,
+    );
+  }
+
+  setStrokeProgress(value: number): void {
+    if (!Number.isFinite(value)) return;
+    this.strokeProgressChanged.emit(Math.max(0, Math.min(100, value)));
+  }
+
+  strokeProgressLocked(object: SceneObject): boolean {
+    return (
+      object.locked ||
+      this.selectedActions.some(
+        (action) =>
+          action.kind === 'stroke' &&
+          action.locked &&
+          (action.id === this.selectedActionId ||
+            (this.currentTime >= action.start && this.currentTime <= action.start + action.duration)),
+      )
+    );
+  }
+
+  setStrokeDirection(object: SceneObject, value: 'normal' | 'reverse'): void {
+    object.strokeDirection = value;
+    this.changed.emit();
   }
 
   isEditableGeometry(object: SceneObject): boolean {
@@ -267,10 +311,11 @@ export class InspectorPanelComponent {
   }
 
   updateParameter(action: AnimationAction, endpoint: 'from' | 'to', index: number, value: number): void {
-    if (action.kind === 'move' || action.kind === 'point' || action.locked) return;
-    action[endpoint][index] = value;
+    if (action.kind === 'move' || action.kind === 'point' || action.locked || !Number.isFinite(value)) return;
+    const boundedValue = action.kind === 'stroke' ? Math.max(0, Math.min(100, value)) : value;
+    action[endpoint][index] = boundedValue;
     const frame = endpoint === 'from' ? action.keyframes?.[0] : action.keyframes?.at(-1);
-    if (frame) frame.value[index] = value;
+    if (frame) frame.value[index] = boundedValue;
     this.changed.emit();
   }
 
@@ -278,7 +323,10 @@ export class InspectorPanelComponent {
     return (
       action.kind === 'move' ||
       action.kind === 'point' ||
-      ((action.kind === 'rotate' || action.kind === 'scale' || action.kind === 'fade') &&
+      ((action.kind === 'rotate' ||
+        action.kind === 'scale' ||
+        action.kind === 'fade' ||
+        action.kind === 'stroke') &&
         Array.isArray(action.keyframes))
     );
   }

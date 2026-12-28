@@ -16,6 +16,7 @@ import type {
   AnimationKeyframe,
   KeyframedAnimationAction,
   Project,
+  SceneObject,
 } from '../../core/models/project.model';
 
 @Component({
@@ -50,6 +51,16 @@ export class TimelinePanelComponent implements OnDestroy {
   @Output() toggleActionLock = new EventEmitter<string>();
   @Output() actionTimingChange = new EventEmitter<{ actionId: string; start: number; duration: number }>();
   @Output() durationChange = new EventEmitter<number>();
+  @Output() lifetimeChange = new EventEmitter<{
+    objectId: string;
+    start: number;
+    end: number;
+    linked: boolean;
+  }>();
+  @Output() beginLifetimeShift = new EventEmitter<string>();
+  @Output() shiftLifetime = new EventEmitter<{ objectId: string; delta: number }>();
+  @Output() objectShiftBlocked = new EventEmitter<string>();
+  @Output() endLifetimeShift = new EventEmitter<void>();
   durationDraft: number | null | undefined;
   durationError: string | null = null;
   zoomPercent = 100;
@@ -78,6 +89,16 @@ export class TimelinePanelComponent implements OnDestroy {
     width: number;
   } | null = null;
   private keyframeEditController?: AbortController;
+  private lifetimeEdit: {
+    object: SceneObject;
+    startX: number;
+    width: number;
+    start: number;
+    end: number;
+    mode: 'start' | 'end' | 'shift';
+    lastDelta: number;
+  } | null = null;
+  private lifetimeEditController?: AbortController;
 
   get timelineContentWidth(): number {
     const viewportWidth = this.timelineViewportWidth;
@@ -85,9 +106,12 @@ export class TimelinePanelComponent implements OnDestroy {
       0,
       viewportWidth - this.timelineLabelWidth - this.timelineHorizontalPadding,
     );
+    const timeExtent = this.timelineTimeExtent;
     return Math.max(
       viewportWidth,
-      this.timelineLabelWidth + this.timelineHorizontalPadding + (fittedAxisWidth * this.zoomPercent) / 100,
+      this.timelineLabelWidth +
+        this.timelineHorizontalPadding +
+        ((fittedAxisWidth * this.zoomPercent) / 100) * (timeExtent / this.durationScale),
     );
   }
 
@@ -112,7 +136,21 @@ export class TimelinePanelComponent implements OnDestroy {
   }
 
   get durationScale(): number {
-    return Math.max(0.001, this.project.duration);
+    return Math.max(0.001, this.timelineTimeExtent);
+  }
+
+  private get timelineTimeExtent(): number {
+    let timeExtent = this.project.duration;
+    for (const object of this.project.objects) {
+      timeExtent = Math.max(timeExtent, object.lifetimeStart ?? 0);
+      if (object.lifetimeEndLinked === false)
+        timeExtent = Math.max(timeExtent, object.lifetimeEnd ?? this.project.duration);
+    }
+    for (const action of this.project.actions) {
+      timeExtent = Math.max(timeExtent, action.start + action.duration);
+      for (const keyframe of this.actionKeyframes(action)) timeExtent = Math.max(timeExtent, keyframe.time);
+    }
+    return timeExtent;
   }
 
   syncPlaybackState(time: number, playing: boolean, selectedKeyframeId: string | null): void {
@@ -169,24 +207,6 @@ export class TimelinePanelComponent implements OnDestroy {
       this.changeDetector.detectChanges();
       return;
     }
-    const minimumDuration = this.project.actions.reduce((minimum, action) => {
-      const animationEnd = action.start + action.duration;
-      const lastKeyframe =
-        action.kind === 'move' || action.kind === 'point'
-          ? Math.max(...action.keyframes.map((keyframe) => keyframe.time))
-          : 0;
-      return Math.max(minimum, animationEnd, lastKeyframe);
-    }, 0);
-    if (requestedDuration + 1e-8 < minimumDuration) {
-      const formattedMinimum = this.formatTick(minimumDuration);
-      this.durationError =
-        `La durée minimale autorisée est de ${formattedMinimum} s, ` +
-        'car une animation ou une image clé atteint cet instant.';
-      this.durationDraft = undefined;
-      this.durationInputRef.nativeElement.value = String(this.project.duration);
-      this.changeDetector.detectChanges();
-      return;
-    }
     this.durationDraft = undefined;
     this.durationError = null;
     this.durationChange.emit(requestedDuration);
@@ -223,9 +243,156 @@ export class TimelinePanelComponent implements OnDestroy {
     return this.timeFormatter.format(time);
   }
 
+  lifetimeStart(object: SceneObject): number {
+    return object.lifetimeStart ?? 0;
+  }
+
+  lifetimeEnd(object: SceneObject): number {
+    return object.lifetimeEndLinked === false
+      ? (object.lifetimeEnd ?? this.project.duration)
+      : this.project.duration;
+  }
+
+  lifetimeVisible(object: SceneObject): boolean {
+    return this.lifetimeEnd(object) > this.lifetimeStart(object);
+  }
+
+  lifetimeWidth(object: SceneObject): number {
+    return Math.max(0, this.lifetimeEnd(object) - this.lifetimeStart(object));
+  }
+
+  isTimeInLifetime(object: SceneObject, time: number): boolean {
+    return time >= this.lifetimeStart(object) && time < this.lifetimeEnd(object);
+  }
+
+  animationBarBackground(object: SceneObject, action: AnimationAction): string | null {
+    const start = action.start;
+    const end = start + action.duration;
+    const lifeStart = this.lifetimeStart(object);
+    const lifeEnd = this.lifetimeEnd(object);
+    const duration = Math.max(1e-8, end - start);
+    const visibleStart = Math.max(0, Math.min(100, ((lifeStart - start) / duration) * 100));
+    const visibleEnd = Math.max(visibleStart, Math.min(100, ((lifeEnd - start) / duration) * 100));
+    if (visibleStart <= 0 && visibleEnd >= 100) return null;
+    return `linear-gradient(to right, #716b80 0 ${visibleStart}%, #564c83 ${visibleStart}% ${visibleEnd}%, #716b80 ${visibleEnd}% 100%)`;
+  }
+
+  updateLifetimeStart(object: SceneObject, value: number): void {
+    const end = this.lifetimeEnd(object);
+    const frame = Math.min(1 / this.project.fps, this.project.duration);
+    const start = Math.max(0, Math.min(end - frame, Math.round(value * this.project.fps) / this.project.fps));
+    this.lifetimeChange.emit({ objectId: object.id, start, end, linked: object.lifetimeEndLinked !== false });
+  }
+
+  updateLifetimeEnd(object: SceneObject, value: number): void {
+    const start = this.lifetimeStart(object);
+    const frame = Math.min(1 / this.project.fps, this.project.duration);
+    const end = Math.max(
+      start + frame,
+      Math.min(this.project.duration, Math.round(value * this.project.fps) / this.project.fps),
+    );
+    this.lifetimeChange.emit({ objectId: object.id, start, end, linked: false });
+  }
+
+  startLifetimeEdit(event: PointerEvent, object: SceneObject): void {
+    event.preventDefault();
+    event.stopPropagation();
+    const target = event.target;
+    const handle = target instanceof HTMLElement ? target.closest('.lifetime-grip') : null;
+    const barBounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    const mode =
+      handle?.classList.contains('lifetime-start-grip') || Math.abs(event.clientX - barBounds.left) <= 8
+        ? 'start'
+        : handle?.classList.contains('lifetime-end-grip') || Math.abs(event.clientX - barBounds.right) <= 8
+          ? 'end'
+          : 'shift';
+    if (
+      mode === 'shift' &&
+      this.project.actions.some(
+        (action) => action.target === object.id && action.locked && this.actionHasKeyframes(action),
+      )
+    ) {
+      this.objectShiftBlocked.emit(object.id);
+      return;
+    }
+    const axis = event.currentTarget as HTMLElement;
+    const bounds = axis.parentElement?.getBoundingClientRect();
+    if (!bounds) return;
+    this.lifetimeEditController?.abort();
+    this.lifetimeEditController = new AbortController();
+    this.lifetimeEdit = {
+      object,
+      startX: event.clientX,
+      width: bounds.width,
+      start: this.lifetimeStart(object),
+      end: this.lifetimeEnd(object),
+      mode,
+      lastDelta: 0,
+    };
+    if (mode === 'shift') this.beginLifetimeShift.emit(object.id);
+    this.beginActionEdit.emit();
+    window.addEventListener('pointermove', this.updateLifetimeEdit, {
+      signal: this.lifetimeEditController.signal,
+    });
+    window.addEventListener('pointerup', this.finishLifetimeEdit, {
+      signal: this.lifetimeEditController.signal,
+      once: true,
+    });
+    window.addEventListener('pointercancel', this.finishLifetimeEdit, {
+      signal: this.lifetimeEditController.signal,
+      once: true,
+    });
+  }
+
+  private actionHasKeyframes(action: AnimationAction): boolean {
+    return action.kind === 'move' || action.kind === 'point' || Boolean(action.keyframes?.length);
+  }
+
+  private actionKeyframes(action: AnimationAction): readonly AnimationKeyframe<readonly number[]>[] {
+    return action.kind === 'move' || action.kind === 'point' ? action.keyframes : (action.keyframes ?? []);
+  }
+
+  private readonly updateLifetimeEdit = (event: PointerEvent): void => {
+    const edit = this.lifetimeEdit;
+    if (!edit) return;
+    const rawDelta = ((event.clientX - edit.startX) / Math.max(1, edit.width)) * this.durationScale;
+    const frame = Math.min(1 / this.project.fps, this.project.duration);
+    const delta = Math.round(rawDelta / frame) * frame;
+    if (edit.mode === 'shift') {
+      const step = delta - edit.lastDelta;
+      if (Math.abs(step) < 1e-8) return;
+      edit.lastDelta = delta;
+      this.shiftLifetime.emit({ objectId: edit.object.id, delta: step });
+      return;
+    }
+    if (edit.mode === 'start') {
+      const start = Math.max(0, Math.min(edit.end - frame, edit.start + delta));
+      this.lifetimeChange.emit({
+        objectId: edit.object.id,
+        start,
+        end: edit.end,
+        linked: edit.object.lifetimeEndLinked !== false,
+      });
+    } else {
+      const end = Math.max(edit.start + frame, Math.min(this.project.duration, edit.end + delta));
+      this.lifetimeChange.emit({ objectId: edit.object.id, start: edit.start, end, linked: false });
+    }
+  };
+
+  private readonly finishLifetimeEdit = (): void => {
+    if (!this.lifetimeEdit) return;
+    const mode = this.lifetimeEdit.mode;
+    this.lifetimeEdit = null;
+    this.lifetimeEditController?.abort();
+    this.lifetimeEditController = undefined;
+    if (mode === 'shift') this.endLifetimeShift.emit();
+    this.endActionEdit.emit();
+  };
+
   private tickInterval(duration: number): number {
     const minimumSpacing = 72;
-    const targetInterval = (duration * minimumSpacing) / Math.max(1, this.timeAxisWidth);
+    const compositionAxisWidth = this.timeAxisWidth * (duration / this.durationScale);
+    const targetInterval = (duration * minimumSpacing) / Math.max(1, compositionAxisWidth);
     const magnitude = 10 ** Math.floor(Math.log10(Math.max(targetInterval, 1e-6)));
     return [1, 2, 5, 10].map((factor) => factor * magnitude).find((interval) => interval >= targetInterval)!;
   }
@@ -288,6 +455,7 @@ export class TimelinePanelComponent implements OnDestroy {
     if (!axis) return;
     const bounds = axis.getBoundingClientRect();
     this.keyframeEditController?.abort();
+    this.lifetimeEditController?.abort();
     this.keyframeEditController = new AbortController();
     this.keyframeEdit = { action, keyframe, left: bounds.left, width: bounds.width };
     this.beginActionEdit.emit();
@@ -311,7 +479,7 @@ export class TimelinePanelComponent implements OnDestroy {
     this.moveKeyframe.emit({
       actionId: edit.action.id,
       keyframeId: edit.keyframe.id,
-      time: progress * this.project.duration,
+      time: progress * this.durationScale,
     });
   };
 
@@ -340,7 +508,7 @@ export class TimelinePanelComponent implements OnDestroy {
   private readonly updateActionEdit = (event: PointerEvent): void => {
     if (!this.actionEdit) return;
     const edit = this.actionEdit;
-    const secondsPerPixel = this.project.duration / Math.max(1, edit.width);
+    const secondsPerPixel = this.durationScale / Math.max(1, edit.width);
     const delta = (event.clientX - edit.startX) * secondsPerPixel;
     const duration = edit.resize
       ? Math.max(1 / this.project.fps, Math.min(this.project.duration - edit.start, edit.duration + delta))
@@ -367,7 +535,10 @@ export class TimelinePanelComponent implements OnDestroy {
     return (
       action.kind === 'move' ||
       action.kind === 'point' ||
-      ((action.kind === 'rotate' || action.kind === 'scale' || action.kind === 'fade') &&
+      ((action.kind === 'rotate' ||
+        action.kind === 'scale' ||
+        action.kind === 'fade' ||
+        action.kind === 'stroke') &&
         Array.isArray(action.keyframes))
     );
   }
@@ -405,6 +576,7 @@ export class TimelinePanelComponent implements OnDestroy {
       shake: 'Tremblement',
       typewriter: 'Écriture',
       point: 'Position du point',
+      stroke: 'Progression du tracé',
     }[kind];
   }
 

@@ -32,6 +32,7 @@ const animationKinds = new Set<AnimationAction['kind']>([
   'pulse',
   'shake',
   'typewriter',
+  'stroke',
   'point',
 ]);
 
@@ -53,7 +54,9 @@ export function parseProjectData(value: unknown): Project {
     throw new Error('Project contains an invalid animation action.');
   }
   const projectDuration = value['duration'] as number;
-  const parsedObjects = (value['objects'] as unknown as Record<string, unknown>[]).map(migrateGeometryPoints);
+  const parsedObjects = (value['objects'] as unknown as Record<string, unknown>[])
+    .map(migrateGeometryPoints)
+    .map(migrateStrokeProperties);
   const actions =
     value['version'] === 1
       ? migrateLegacyActions(value['actions'], projectDuration)
@@ -66,6 +69,14 @@ export function parseProjectData(value: unknown): Project {
   const parsedActions = actions as AnimationAction[];
   if (parsedActions.some((action) => !objectIds.has(action.target))) {
     throw new Error('An animation refers to a missing scene object.');
+  }
+  const objectsById = new Map(parsedObjects.map((object) => [object.id, object]));
+  if (
+    parsedActions.some(
+      (action) => action.kind === 'stroke' && !isStrokeProgressObject(objectsById.get(action.target)),
+    )
+  ) {
+    throw new Error('A stroke progress animation refers to an unsupported scene object.');
   }
   const handlesByPoint = new Map(
     parsedObjects.map((object) => [
@@ -174,6 +185,16 @@ function isSceneObject(value: unknown): value is SceneObject {
   )
     return false;
   if (
+    [value['lifetimeStart'], value['lifetimeEnd']].some(
+      (field) => field !== undefined && (!isFiniteNumber(field) || field < 0),
+    ) ||
+    (value['lifetimeEndLinked'] !== undefined && typeof value['lifetimeEndLinked'] !== 'boolean') ||
+    (isFiniteNumber(value['lifetimeStart']) &&
+      isFiniteNumber(value['lifetimeEnd']) &&
+      value['lifetimeEnd'] < value['lifetimeStart'])
+  )
+    return false;
+  if (
     value['geometryPoints'] !== undefined &&
     (!Array.isArray(value['geometryPoints']) || !value['geometryPoints'].every(isGeometryPointData))
   )
@@ -197,6 +218,22 @@ function isSceneObject(value: unknown): value is SceneObject {
     value['kind'] === 'triangle' &&
     Array.isArray(value['geometryPoints']) &&
     value['geometryPoints'].length !== 3
+  )
+    return false;
+  if (
+    (value['strokeProgress'] !== undefined &&
+      (!isFiniteNumber(value['strokeProgress']) ||
+        value['strokeProgress'] < 0 ||
+        value['strokeProgress'] > 100)) ||
+    (value['strokeDirection'] !== undefined &&
+      !['normal', 'reverse'].includes(value['strokeDirection'] as string))
+  )
+    return false;
+  if (
+    (value['strokeProgress'] !== undefined || value['strokeDirection'] !== undefined) &&
+    !['line', 'arrow', 'polyline', 'bezier', 'rect', 'circle', 'triangle', 'polygon'].includes(
+      value['kind'] as string,
+    )
   )
     return false;
   if (
@@ -294,6 +331,22 @@ function migrateGeometryPoints(object: Record<string, unknown>): SceneObject {
   return { ...(object as unknown as SceneObject), geometryPoints };
 }
 
+function migrateStrokeProperties(object: SceneObject): SceneObject {
+  if (!isStrokeProgressObject(object)) return object;
+  return {
+    ...object,
+    strokeProgress: object.strokeProgress ?? 100,
+    strokeDirection: object.strokeDirection ?? 'normal',
+  };
+}
+
+function isStrokeProgressObject(object: SceneObject | undefined): boolean {
+  return (
+    !!object &&
+    ['line', 'arrow', 'polyline', 'bezier', 'rect', 'circle', 'triangle', 'polygon'].includes(object.kind)
+  );
+}
+
 function parseCurrentAction(value: unknown, projectDuration: number): AnimationAction | undefined {
   if (!isRecord(value) || typeof value['id'] !== 'string' || typeof value['target'] !== 'string')
     return undefined;
@@ -386,8 +439,23 @@ function parseCurrentAction(value: unknown, projectDuration: number): AnimationA
   )
     return undefined;
   if (value['kind'] === 'move') return undefined;
+  if (
+    value['kind'] === 'stroke' &&
+    (value['from'].length !== 1 ||
+      value['to'].length !== 1 ||
+      value['from'][0]! < 0 ||
+      value['from'][0]! > 100 ||
+      value['to'][0]! < 0 ||
+      value['to'][0]! > 100)
+  )
+    return undefined;
   const action = value as unknown as TweenAnimationAction;
-  if (action.kind !== 'rotate' && action.kind !== 'scale' && action.kind !== 'fade') {
+  if (
+    action.kind !== 'rotate' &&
+    action.kind !== 'scale' &&
+    action.kind !== 'fade' &&
+    action.kind !== 'stroke'
+  ) {
     return {
       id: action.id,
       target: action.target,
@@ -419,7 +487,10 @@ function parseCurrentAction(value: unknown, projectDuration: number): AnimationA
   );
   if (
     ordered.some(
-      (keyframe) => keyframe.time > projectDuration || keyframe.value.length !== action.from.length,
+      (keyframe) =>
+        keyframe.time > projectDuration ||
+        keyframe.value.length !== action.from.length ||
+        (action.kind === 'stroke' && (keyframe.value[0]! < 0 || keyframe.value[0]! > 100)),
     ) ||
     ordered.some((keyframe, index) => index > 0 && keyframe.time - ordered[index - 1]!.time < 1e-8) ||
     new Set(ordered.map((keyframe) => keyframe.id)).size !== ordered.length

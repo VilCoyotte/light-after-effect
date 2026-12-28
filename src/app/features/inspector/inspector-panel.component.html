@@ -4,6 +4,48 @@
     <div class="property-section">
       <label>Nom</label><input [(ngModel)]="object.name" (ngModelChange)="changed.emit()" />
     </div>
+    <div class="property-section object-lifetime-properties">
+      <label>Durée de vie</label>
+      <div class="grid2 compact">
+        <label
+          >Début (s)<input
+            type="number"
+            min="0"
+            [attr.step]="1 / project.fps"
+            [ngModel]="object.lifetimeStart ?? 0"
+            (ngModelChange)="lifetimeStartChange.emit($event)"
+        /></label>
+        <label
+          >Fin (s)<input
+            type="number"
+            min="0"
+            [attr.step]="1 / project.fps"
+            [ngModel]="
+              object.lifetimeEndLinked === false ? (object.lifetimeEnd ?? project.duration) : project.duration
+            "
+            (ngModelChange)="lifetimeEndChange.emit($event)"
+        /></label>
+      </div>
+      <label class="lifetime-link-control">
+        <input
+          type="checkbox"
+          [ngModel]="object.lifetimeEndLinked !== false"
+          (ngModelChange)="lifetimeEndLinkChange.emit($event)"
+        />
+        Lier la fin à la composition
+      </label>
+      <div class="lifetime-summary">
+        Durée : {{ lifetimeDuration(object) | number: '1.0-3' }} s
+        <button
+          *ngIf="object.lifetimeEndLinked === false"
+          type="button"
+          class="tiny"
+          (click)="lifetimeEndLinkChange.emit(true)"
+        >
+          Rétablir le lien
+        </button>
+      </div>
+    </div>
     <div class="property-section" *ngIf="object.kind === 'empty'">
       <label>Contenu du calque</label>
       <div class="content-choices">
@@ -383,6 +425,56 @@
       </p>
     </div>
   </ng-template>
+  <div class="property-section stroke-progress" *ngIf="selected && canAnimateStroke(selected)">
+    <label for="stroke-progress-value">Progression du tracé</label>
+    <div class="grid2 compact">
+      <input
+        id="stroke-progress-value"
+        type="number"
+        min="0"
+        max="100"
+        step="0.1"
+        aria-label="Progression du tracé en pourcentage"
+        [disabled]="strokeProgressLocked(selected)"
+        [ngModel]="currentStrokeProgress"
+        (ngModelChange)="setStrokeProgress($event)"
+      />
+      <label class="muted">%</label>
+    </div>
+    <input
+      type="range"
+      min="0"
+      max="100"
+      step="0.1"
+      aria-label="Curseur de progression du tracé"
+      [disabled]="strokeProgressLocked(selected)"
+      [ngModel]="currentStrokeProgress"
+      (ngModelChange)="setStrokeProgress($event)"
+      (pointerdown)="beginStrokeProgressEdit.emit()"
+      (pointerup)="endStrokeProgressEdit.emit()"
+      (pointercancel)="endStrokeProgressEdit.emit()"
+    />
+    <label
+      >Sens du tracé
+      <select
+        aria-label="Sens de progression du tracé"
+        [ngModel]="selected.strokeDirection || 'normal'"
+        (ngModelChange)="setStrokeDirection(selected, $event)"
+      >
+        <option value="normal">Normal</option>
+        <option value="reverse">Inversé</option>
+      </select>
+    </label>
+    <button
+      class="wide"
+      type="button"
+      aria-label="Ajouter une animation de progression du tracé"
+      [disabled]="selected.locked"
+      (click)="addAction.emit('stroke')"
+    >
+      ＋ Animer la progression
+    </button>
+  </div>
   <div class="anim-title">
     ANIMATIONS
     <select aria-label="Type de la nouvelle animation" [(ngModel)]="newActionKind">
@@ -394,6 +486,7 @@
       <option value="pulse">Pulsation</option>
       <option value="shake">Tremblement</option>
       <option value="typewriter">Machine à écrire</option>
+      <option *ngIf="selected && canAnimateStroke(selected)" value="stroke">Progression du tracé</option>
     </select>
     <button
       class="tiny"
@@ -429,6 +522,7 @@
         <option value="pulse">Pulsation</option>
         <option value="shake">Tremblement</option>
         <option value="typewriter">Machine à écrire</option>
+        <option *ngIf="selected && canAnimateStroke(selected)" value="stroke">Progression du tracé</option>
       </select>
       <span *ngIf="action.kind === 'point'" class="point-animation-name">{{ actionLabel(action) }}</span>
       <button
@@ -504,11 +598,34 @@
           (ngModelChange)="updateParameter(action, 'to', index, $event)"
       /></label>
     </div>
+    <div class="grid2 compact" *ngIf="action.kind === 'stroke'">
+      <label
+        >Valeur initiale (%)<input
+          type="number"
+          min="0"
+          max="100"
+          step="0.1"
+          [disabled]="!!action.locked"
+          [ngModel]="action.from[0]"
+          (ngModelChange)="updateParameter(action, 'from', 0, $event)"
+      /></label>
+      <label
+        >Valeur finale (%)<input
+          type="number"
+          min="0"
+          max="100"
+          step="0.1"
+          [disabled]="!!action.locked"
+          [ngModel]="action.to[0]"
+          (ngModelChange)="updateParameter(action, 'to', 0, $event)"
+      /></label>
+    </div>
     <div
       class="grid2 compact"
       *ngIf="
         action.kind === 'rotate' ||
         action.kind === 'fade' ||
+        action.kind === 'stroke' ||
         action.kind === 'bounce' ||
         action.kind === 'pulse' ||
         action.kind === 'shake'

@@ -20,6 +20,7 @@ const animatedProperties: Record<AnimationKind, readonly string[]> = {
   pulse: ['scaleX', 'scaleY'],
   shake: ['positionX'],
   typewriter: ['text'],
+  stroke: ['strokeProgress'],
 };
 
 function propertiesFor(action: AnimationAction | AnimationInterval): readonly string[] {

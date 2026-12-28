@@ -13,6 +13,7 @@ import type { GeometryPoint, Project, SceneObject } from '../../core/models/proj
 import { evaluateScene } from '../animation/animation-evaluator';
 import type { DrawingPoint, DrawingPreview } from './shape-drawing';
 import { localPointToWorld, pivotLocal, pivotWorld, worldPointToLocal } from './pivot-transform';
+import { visibleStrokePath } from './stroke-geometry';
 
 type DisplayRecord = {
   kind: SceneObject['kind'];
@@ -244,7 +245,7 @@ export class PixiSceneRenderer {
       this.root.addChild(record.container);
     }
     this.drawSelection(
-      evaluated.find((object) => object.id === this.selectedId),
+      evaluated.find((object) => object.id === this.selectedId && object.visible),
       selectedGeometryPointId,
     );
     this.drawDrawingPreview();
@@ -609,7 +610,9 @@ export class PixiSceneRenderer {
     const strokeColor = object.strokeColor ?? object.color;
     const strokeWidth = object.strokeWidth ?? 2;
 
-    if (object.kind === 'line' && !object.geometryPoints) {
+    const strokeProgress = Math.max(0, Math.min(100, object.strokeProgress ?? 100));
+    const strokeDirection = object.strokeDirection ?? 'normal';
+    if (object.kind === 'line' && !object.geometryPoints && strokeProgress === 100) {
       graphic
         .roundRect(0, 0, object.width, object.height, Math.min(object.width, object.height) / 2)
         .fill(object.color);
@@ -647,25 +650,46 @@ export class PixiSceneRenderer {
           ? sampleBezierPath(object.geometryPoints)
           : localGeometryPoints(object)
         : [
-            { x: 0, y: object.height / 2 },
-            { x: object.width, y: object.height / 2 },
+            object.kind === 'line' && !object.geometryPoints && object.width === 0
+              ? { x: 0, y: 0 }
+              : { x: 0, y: object.height / 2 },
+            object.kind === 'line' && !object.geometryPoints && object.width === 0
+              ? { x: 0, y: object.height }
+              : { x: object.width, y: object.height / 2 },
           ];
     }
 
     if (strokeEnabled && strokeWidth > 0) {
+      const strokePath =
+        strokeProgress < 100
+          ? visibleStrokePath(
+              object.kind === 'circle'
+                ? ellipsePoints(object.width, object.height, 256)
+                : object.kind === 'bezier' && object.geometryPoints?.length
+                  ? sampleBezierPath(object.geometryPoints, 96)
+                  : path,
+              strokeProgress,
+              strokeDirection,
+              closed,
+            )
+          : path;
       this.drawStyledStroke(
         graphic,
-        path,
-        closed,
+        strokePath,
+        strokeProgress >= 100 && closed,
         strokeColor,
         strokeWidth,
         object.strokeStyle ?? 'solid',
         object.kind === 'polyline' || object.kind === 'bezier' || object.kind === 'polygon',
+        true,
       );
-    }
-    if (object.kind === 'arrow' && path.length >= 2 && strokeWidth > 0) {
-      const head = arrowHeadPoints(path, strokeWidth);
-      if (head.length) fillPolygon(graphic, head, strokeColor);
+      if (object.kind === 'arrow' && strokeProgress > 0 && strokeEnabled) {
+        const head =
+          strokeProgress >= 100
+            ? arrowHeadPoints(path, strokeWidth)
+            : progressiveArrowHead(strokePath, strokeWidth, strokeDirection);
+        if (head.length) fillPolygon(graphic, head, strokeColor);
+      }
     }
   }
 
@@ -677,6 +701,7 @@ export class PixiSceneRenderer {
     width: number,
     style: 'solid' | 'dashed' | 'dotted',
     roundedPath = false,
+    continuousPattern = roundedPath,
   ): void {
     if (points.length < 2) return;
     const edges = points.slice(1).map((point, index) => [points[index]!, point] as const);
@@ -697,7 +722,7 @@ export class PixiSceneRenderer {
       if (length <= 1e-8) continue;
       const interval = style === 'dotted' ? Math.max(width * 2.4, 2) : Math.max(width * 5, 6);
       const segmentLength = style === 'dotted' ? 0 : Math.max(width * 3, 4);
-      if (roundedPath) {
+      if (continuousPattern) {
         if (style === 'dotted') {
           const firstDot = Math.ceil(pathDistance / interval);
           const lastDot = Math.floor((pathDistance + length) / interval);
@@ -776,9 +801,9 @@ export class PixiSceneRenderer {
       const points = cursor ? [...placed, cursor] : placed;
       this.drawPreviewStroke(points, false);
     } else if (preview.tool === 'bezier') {
-      const points = cursor ? [...placed, cursor] : placed;
+      const points = preview.cursor ? [...preview.placed, preview.cursor] : preview.placed;
       if (points.length >= 2)
-        this.drawPreviewStroke(sampleBezierPath(initializePreviewBezierPoints(points)), false);
+        this.drawPreviewStroke(sampleBezierPath(initializePreviewBezierPoints(points)).map(toCanvas), false);
     } else if (preview.tool === 'polygon') {
       const first = placed[0];
       const path = cursor ? [...placed, cursor] : placed;
@@ -1086,9 +1111,9 @@ function sampleBezierSegments(points: readonly GeometryPoint[], steps = 24): Sam
   return segments;
 }
 
-function sampleBezierPath(points: readonly GeometryPoint[]): DrawingPoint[] {
+function sampleBezierPath(points: readonly GeometryPoint[], steps = 24): DrawingPoint[] {
   if (points.length < 2) return points.map(({ x, y }) => ({ x, y }));
-  const segments = sampleBezierSegments(points);
+  const segments = sampleBezierSegments(points, steps);
   return [segments[0]!.start, ...segments.map((segment) => segment.end)];
 }
 
@@ -1111,12 +1136,9 @@ function cubicBezier(
 }
 
 function initializePreviewBezierPoints(points: readonly DrawingPoint[]): GeometryPoint[] {
-  const minX = Math.min(...points.map((point) => point.x));
-  const minY = Math.min(...points.map((point) => point.y));
-  const local = points.map((point) => ({ x: point.x - minX, y: point.y - minY }));
-  return local.map((point, index) => {
-    const previous = local[index - 1];
-    const next = local[index + 1];
+  return points.map((point, index) => {
+    const previous = points[index - 1];
+    const next = points[index + 1];
     return {
       id: String(index),
       ...point,
@@ -1239,6 +1261,36 @@ function arrowHeadPoints(
   const base = { x: end.x - ux * headLength, y: end.y - uy * headLength };
   return [
     end,
+    { x: base.x - uy * halfWidth, y: base.y + ux * halfWidth },
+    { x: base.x + uy * halfWidth, y: base.y - ux * halfWidth },
+  ];
+}
+
+function progressiveArrowHead(
+  path: readonly DrawingPoint[],
+  strokeWidth: number,
+  direction: 'normal' | 'reverse',
+): DrawingPoint[] {
+  if (path.length < 2) return [];
+  const tip = path.at(-1)!;
+  const previous = path.at(-2)!;
+  const dx = direction === 'reverse' ? previous.x - tip.x : tip.x - previous.x;
+  const dy = direction === 'reverse' ? previous.y - tip.y : tip.y - previous.y;
+  const tangentLength = Math.hypot(dx, dy);
+  if (tangentLength <= 1e-8) return [];
+  const visibleLength = path
+    .slice(1)
+    .reduce(
+      (length, point, index) => length + Math.hypot(point.x - path[index]!.x, point.y - path[index]!.y),
+      0,
+    );
+  const headLength = Math.min(Math.max(strokeWidth * 4, 10), visibleLength * 0.45);
+  const halfWidth = Math.max(strokeWidth * 2.5, 4);
+  const ux = dx / tangentLength;
+  const uy = dy / tangentLength;
+  const base = { x: tip.x - ux * headLength, y: tip.y - uy * headLength };
+  return [
+    tip,
     { x: base.x - uy * halfWidth, y: base.y + ux * halfWidth },
     { x: base.x + uy * halfWidth, y: base.y - ux * halfWidth },
   ];

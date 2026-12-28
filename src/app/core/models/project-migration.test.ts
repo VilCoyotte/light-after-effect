@@ -51,6 +51,59 @@ test('legacy triangles migrate to three stable editable points without changing 
   assert.equal(new Set(triangle.geometryPoints?.map(({ id }) => id)).size, 3);
   assert.equal(triangle.rotation, 0.3);
   assert.equal(triangle.fillEnabled, true);
+  assert.equal(triangle.strokeProgress, 100);
+  assert.equal(triangle.strokeDirection, 'normal');
+});
+
+test('explicit object lifetime settings survive project JSON parsing', () => {
+  const project = parseProjectData({
+    ...baseProject,
+    objects: [{ ...legacyTriangle(), lifetimeStart: 1.25, lifetimeEnd: 3.5, lifetimeEndLinked: false }],
+  });
+  assert.equal(project.objects[0]?.lifetimeStart, 1.25);
+  assert.equal(project.objects[0]?.lifetimeEnd, 3.5);
+  assert.equal(project.objects[0]?.lifetimeEndLinked, false);
+});
+
+test('stroke progress, direction, and animation survive project JSON parsing', () => {
+  const project = parseProjectData({
+    ...baseProject,
+    objects: [
+      {
+        ...legacyTriangle(),
+        id: 'polyline',
+        kind: 'polyline',
+        geometryPoints: [
+          { id: 'line-a', x: 0, y: 0 },
+          { id: 'line-b', x: 100, y: 0 },
+        ],
+        strokeProgress: 42,
+        strokeDirection: 'reverse',
+      },
+    ],
+    actions: [
+      {
+        id: 'stroke-track',
+        target: 'polyline',
+        kind: 'stroke',
+        start: 0,
+        duration: 2,
+        from: [0],
+        to: [100],
+        ease: 'linear',
+        keyframes: [
+          { id: 'stroke-a', time: 0, value: [0] },
+          { id: 'stroke-b', time: 1, value: [40] },
+          { id: 'stroke-c', time: 2, value: [100] },
+        ],
+      },
+    ],
+  });
+
+  assert.equal(project.objects[0]?.strokeProgress, 42);
+  assert.equal(project.objects[0]?.strokeDirection, 'reverse');
+  assert.equal(project.actions[0]?.kind, 'stroke');
+  if (project.actions[0]?.kind === 'stroke') assert.equal(project.actions[0].keyframes.length, 3);
 });
 
 test('custom polygon point IDs and point animation references survive project parsing', () => {

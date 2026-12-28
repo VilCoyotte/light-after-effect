@@ -68,6 +68,7 @@
             min="0"
             [max]="project.duration"
             [step]="1 / project.fps"
+            [style.width]="'calc(' + (project.duration / durationScale) * 100 + '% + 14px)'"
             [ngModel]="time"
             (ngModelChange)="seekTime.emit($event)"
           />
@@ -83,7 +84,35 @@
             >
               <span class="track-name">{{ object.name }}</span>
             </div>
-            <div class="blocks track-object-spacer" aria-hidden="true"></div>
+            <div class="blocks track-object-spacer">
+              <span
+                *ngFor="let tick of ticks"
+                class="gridline"
+                [style.left.%]="(tick / durationScale) * 100"
+                aria-hidden="true"
+              ></span>
+              <div
+                *ngIf="lifetimeVisible(object)"
+                class="object-lifetime"
+                [style.left.%]="(lifetimeStart(object) / durationScale) * 100"
+                [style.width.%]="(lifetimeWidth(object) / durationScale) * 100"
+                [title]="
+                  'Durée de vie · ' +
+                  formatTick(lifetimeStart(object)) +
+                  ' à ' +
+                  formatTick(lifetimeEnd(object)) +
+                  ' s'
+                "
+                [attr.data-object-id]="object.id"
+                (pointerdown)="startLifetimeEdit($event, object)"
+              >
+                <span class="lifetime-grip lifetime-start-grip" title="Modifier l’apparition"></span>
+                <span class="lifetime-label" *ngIf="lifetimeWidth(object) > durationScale * 0.1">
+                  {{ formatTick(lifetimeStart(object)) }}–{{ formatTick(lifetimeEnd(object)) }} s
+                </span>
+                <span class="lifetime-grip lifetime-end-grip" title="Modifier la disparition"></span>
+              </div>
+            </div>
           </div>
           <div class="track-action-row" *ngFor="let action of actionsFor(object.id)">
             <div
@@ -118,6 +147,7 @@
                 [class.position-locked]="action.locked"
                 [style.left.%]="(action.start / durationScale) * 100"
                 [style.width.%]="(action.duration / durationScale) * 100"
+                [style.background]="animationBarBackground(object, action)"
                 [attr.data-action-id]="action.id"
                 [title]="'Animation ' + actionLabel(action)"
                 (pointerdown)="startActionEdit($event, action)"
@@ -139,6 +169,7 @@
                   [class.selected]="selectedKeyframeId === keyframe.id"
                   [class.selected-action]="selectedActionId === action.id"
                   [class.locked]="action.locked"
+                  [class.outside-lifetime]="!isTimeInLifetime(object, keyframe.time)"
                   [attr.data-action-id]="action.id"
                   [attr.data-keyframe-id]="keyframe.id"
                   [style.left.%]="(keyframe.time / durationScale) * 100"

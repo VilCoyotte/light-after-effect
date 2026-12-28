@@ -116,9 +116,38 @@ class DevToolsPage {
       returnByValue: true,
       awaitPromise: true,
     });
-    if (result.exceptionDetails) throw new Error(result.exceptionDetails.text);
+    if (result.exceptionDetails) {
+      throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
+    }
     return result.result.value;
   }
+}
+
+async function captureViewportPixels(page) {
+  const screenshot = await page.command('Page.captureScreenshot', { format: 'png' });
+  const png = Buffer.from(screenshot.data, 'base64');
+  const width = png.readUInt32BE(16);
+  const height = png.readUInt32BE(20);
+  const child = spawn(
+    'ffmpeg',
+    ['-v', 'error', '-i', 'pipe:0', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgba', 'pipe:1'],
+    { stdio: ['pipe', 'pipe', 'pipe'] },
+  );
+  const chunks = [];
+  let stderr = '';
+  child.stdout.on('data', (chunk) => chunks.push(chunk));
+  child.stderr.on('data', (chunk) => (stderr += chunk));
+  const closed = new Promise((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', (code) =>
+      code === 0 ? resolve() : reject(new Error(`Unable to decode Chromium screenshot: ${stderr}`)),
+    );
+  });
+  child.stdin.end(png);
+  await closed;
+  const pixels = Buffer.concat(chunks);
+  assert.equal(pixels.length, width * height * 4, 'Chromium screenshot decodes to a full RGBA viewport');
+  return { width, height, pixels };
 }
 
 const serverPort = await unusedPort();
@@ -283,7 +312,7 @@ try {
     );
   const clickAt = async (selector) => {
     const point = await page.evaluate(
-      `(() => { const element = document.querySelector(${JSON.stringify(selector)}); if (!element) throw new Error('Missing ${selector}'); const rect = element.getBoundingClientRect(); const x = rect.left + rect.width * (element.classList.contains('block') ? 0.25 : 0.5); const y = rect.top + rect.height / 2; return { x, y, width: rect.width, height: rect.height, hit: document.elementFromPoint(x, y)?.outerHTML.slice(0, 160) }; })()`,
+      `(() => { const element = document.querySelector(${JSON.stringify(selector)}); if (!element) throw new Error('Missing ${selector}'); element.scrollIntoView({ block: 'center', inline: 'nearest' }); const rect = element.getBoundingClientRect(); const x = rect.left + rect.width * (element.classList.contains('block') ? 0.25 : 0.5); const y = rect.top + rect.height / 2; return { x, y, width: rect.width, height: rect.height, hit: document.elementFromPoint(x, y)?.outerHTML.slice(0, 160) }; })()`,
     );
     await page.command('Input.dispatchMouseEvent', {
       type: 'mousePressed',
@@ -1239,16 +1268,16 @@ try {
   });
 
   await setDurationFromField(5.9);
-  const refusedDurationState = await page.evaluate(
+  const shortenedDurationState = await page.evaluate(
     `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { duration: app.project.duration, draft: app.timelinePanel.durationDraft, fieldValue: document.querySelector(${JSON.stringify(duration)}).value, error: document.querySelector('[role="alert"]')?.textContent.trim() }; })()`,
   );
-  assert.equal(refusedDurationState.duration, 6);
+  assert.equal(shortenedDurationState.duration, 5.9);
   assert.equal(
-    refusedDurationState.fieldValue,
-    '6',
-    `rejected duration should restore the model value (${JSON.stringify(refusedDurationState)})`,
+    shortenedDurationState.fieldValue,
+    '5.9',
+    `shortened duration should remain in the model (${JSON.stringify(shortenedDurationState)})`,
   );
-  assert.match(refusedDurationState.error, /durée minimale autorisée/);
+  assert.equal(shortenedDurationState.error, undefined);
   assert.deepEqual((await appState()).actions, actionDataBeforeDurationChange);
 
   await page.evaluate(
@@ -1265,8 +1294,8 @@ try {
   assert.equal(expandedDuration.scrubberMax, '30');
   assert.equal(expandedDuration.zoom, '200%');
   await click('.topbar button[title="Annuler"]');
-  assert.equal((await appState()).duration, 6, 'undo restores the prior effective duration');
-  assert.equal(await page.evaluate(`document.querySelector('.ruler-tick.last').textContent.trim()`), '6s');
+  assert.equal((await appState()).duration, 5.9, 'undo restores the prior shortened duration');
+  assert.equal(await page.evaluate(`document.querySelector('.ruler-tick.last').textContent.trim()`), '5,9s');
   await click('.topbar button[title="Rétablir"]');
   expandedDuration = await page.evaluate(
     `(() => ({ duration: window.ng.getComponent(document.querySelector('lae-root')).project.duration, fieldValue: document.querySelector(${JSON.stringify(duration)}).value, label: document.querySelector('.transport .muted').textContent.trim(), lastTick: document.querySelector('.ruler-tick.last').textContent.trim(), scrubberMax: document.querySelector('.scrubber').max }))()`,
@@ -1892,6 +1921,25 @@ try {
     page.evaluate(
       `(async () => { const app = window.ng.getComponent(document.querySelector('lae-root')); const canvas = document.querySelector('canvas').getBoundingClientRect(); const rendered = await app.renderer.app.renderer.extract.canvas({ target: app.renderer.app.stage }); return [...rendered.getContext('2d').getImageData(Math.round(${x} - canvas.left), Math.round(${y} - canvas.top), 1, 1).data]; })()`,
     );
+  const screenNeighborhoodChanged = (before, after, { x, y }, radius = 12) => {
+    assert.equal(before.width, after.width);
+    assert.equal(before.height, after.height);
+    let changedPixels = 0;
+    for (let offsetY = -radius; offsetY <= radius; offsetY++) {
+      for (let offsetX = -radius; offsetX <= radius; offsetX++) {
+        const px = Math.round(x) + offsetX;
+        const py = Math.round(y) + offsetY;
+        if (px < 0 || py < 0 || px >= before.width || py >= before.height) continue;
+        const offset = (py * before.width + px) * 4;
+        const difference = [0, 1, 2].reduce(
+          (sum, channel) => sum + Math.abs(before.pixels[offset + channel] - after.pixels[offset + channel]),
+          0,
+        );
+        if (difference > 60) changedPixels++;
+      }
+    }
+    return changedPixels > 2;
+  };
   const turquoiseHandle = [0x45, 0xd6, 0xbd];
   const orangeHandle = [0xff, 0xb4, 0x54];
   const assertHandleColor = (actual, expected, message) => {
@@ -3282,6 +3330,103 @@ try {
   await delay(100);
   await clickAt('.canvas-zoom-controls button[title="Ajuster et centrer la composition"]');
 
+  const previewBezierAnchors = [
+    [820, 600],
+    [900, 540],
+    [1000, 620],
+  ];
+  const previewBezierCursor = [1110, 560];
+  for (const zoomPercent of [25, 50, 54.26, 100, 150, 200]) {
+    await clickAt('.canvas-zoom-controls button[title="Ajuster et centrer la composition"]');
+    await setCanvasZoomPercent(zoomPercent);
+    await delay(250);
+    await click(shapeButton);
+    await delay(50);
+    const previewToolIndex = await page.evaluate(
+      `([...document.querySelectorAll('.shape-tool-menu button')].findIndex(button => button.textContent.includes('Courbe de Bézier')))`,
+    );
+    assert.ok(previewToolIndex >= 0, `Bezier preview tool is available at ${zoomPercent}%`);
+    await clickAt(`.shape-tool-menu button:nth-child(${previewToolIndex + 1})`);
+    await clickAtPoint(await compositionPoint(...previewBezierAnchors[0]));
+
+    if (zoomPercent === 54.26) {
+      const view = await getCanvasTransform();
+      const panStart = {
+        x: view.canvas.left + view.canvas.width / 2,
+        y: view.canvas.top + view.canvas.height / 2,
+      };
+      await page.command('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: panStart.x,
+        y: panStart.y,
+        buttons: 0,
+      });
+      await page.command('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x: panStart.x,
+        y: panStart.y,
+        button: 'middle',
+        buttons: 4,
+        clickCount: 1,
+      });
+      await page.command('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: panStart.x + 37,
+        y: panStart.y + 23,
+        buttons: 4,
+      });
+      await page.command('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x: panStart.x + 37,
+        y: panStart.y + 23,
+        button: 'middle',
+        buttons: 0,
+        clickCount: 1,
+      });
+      assert.deepEqual(
+        await getCanvasTransform().then(({ view: { x, y } }) => [x - view.view.x, y - view.view.y]),
+        [37, 23],
+        'the view can be panned while a Bezier curve is under construction',
+      );
+    }
+
+    const previewBeforeNextAnchor = await captureViewportPixels(page);
+    for (const point of previewBezierAnchors.slice(1)) {
+      await clickAtPoint(await compositionPoint(...point));
+    }
+    await moveMouse(await compositionPoint(...previewBezierCursor));
+    const expectedPreviewAnchor = await compositionPoint(...previewBezierAnchors[1]);
+    const renderedPreview = await captureViewportPixels(page);
+    assert.equal(
+      screenNeighborhoodChanged(previewBeforeNextAnchor, renderedPreview, expectedPreviewAnchor),
+      true,
+      `actual Chromium pixels change at the clicked Bezier anchor when its preview is rendered at ${zoomPercent}%`,
+    );
+    const pendingPreview = await appState();
+    assert.equal(pendingPreview.constructionPointCount, previewBezierAnchors.length);
+    await page.command('Input.dispatchKeyEvent', {
+      type: 'rawKeyDown',
+      key: 'Escape',
+      code: 'Escape',
+      windowsVirtualKeyCode: 27,
+    });
+    await page.command('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: 'Escape',
+      code: 'Escape',
+      windowsVirtualKeyCode: 27,
+    });
+    await delay(50);
+    assert.equal((await appState()).constructionPointCount, 0, 'Escape cancels Bezier preview construction');
+    assert.equal(
+      screenNeighborhoodChanged(renderedPreview, await captureViewportPixels(page), expectedPreviewAnchor),
+      true,
+      `Escape removes the preview pixels at ${zoomPercent}%`,
+    );
+  }
+
+  await clickAt('.canvas-zoom-controls button[title="Ajuster et centrer la composition"]');
+
   const bezierPoints = [
     [1200, 360],
     [1310, 300],
@@ -3289,6 +3434,7 @@ try {
     [1530, 310],
   ];
   const bezierFrameBefore = await frameHash();
+  const bezierScreenBefore = await captureViewportPixels(page);
   await click(shapeButton);
   await delay(50);
   const bezierToolIndex = await page.evaluate(
@@ -3328,6 +3474,14 @@ try {
     `Enter creates the Bezier curve from real canvas clicks (tool=${state.drawingTool}, objects=${state.objects.length})`,
   );
   assert.equal(drawnBezier.geometryPoints.length, 4);
+  for (const [index, point] of bezierPoints.entries()) {
+    const geometryPoint = drawnBezier.geometryPoints[index];
+    assert.ok(
+      Math.abs(drawnBezier.x - drawnBezier.width / 2 + geometryPoint.x - point[0]) < 0.001 &&
+        Math.abs(drawnBezier.y - drawnBezier.height / 2 + geometryPoint.y - point[1]) < 0.001,
+      `final Bezier anchor ${index + 1} matches its clicked composition coordinate`,
+    );
+  }
   assert.equal(
     new Set(
       drawnBezier.geometryPoints
@@ -3340,6 +3494,15 @@ try {
     await frameHash(),
     bezierFrameBefore,
     'the cubic path is visible in the rendered export frame',
+  );
+  assert.equal(
+    screenNeighborhoodChanged(
+      bezierScreenBefore,
+      await captureViewportPixels(page),
+      await compositionPoint(...bezierPoints[0]),
+    ),
+    true,
+    'the final curve is visible on the screen at the same clicked anchor',
   );
 
   await click('.topbar button[title="Mode sélection"]');
@@ -3380,6 +3543,7 @@ try {
   await clickAt('lae-inspector-panel button[aria-label="Sélectionner le point 3"]');
   state = await appState();
   assert.equal(state.selectedGeometryPointId, bezierMiddleId, 'insertion preserves the existing anchor ID');
+  await delay(50);
 
   const selectedBezierPoint = state.evaluated.geometryPoints.find((point) => point.id === bezierMiddleId);
   const outgoingBefore = { ...selectedBezierPoint.outgoingTangent };
@@ -3504,8 +3668,111 @@ try {
   await click('.topbar button[title="Mode sélection"]');
   await clickAtPoint(await compositionPoint(...polygonPoints[5]));
   assert.equal((await appState()).selectedId, drawnPolygon.id, 'the rendered polygon can be selected');
+  await page.evaluate(
+    `(() => { const toggle = [...document.querySelectorAll('lae-inspector-panel label.style-toggle')].find(label => label.textContent.includes('Contour')); const input = toggle?.querySelector('input'); if (input && !input.checked) input.click(); })()`,
+  );
+  const fullPolygonFrame = await frameHash();
+  await page.evaluate(
+    `(() => { const input = document.querySelector('lae-inspector-panel input[aria-label="Progression du tracé en pourcentage"]'); input.value = '0'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  state = await appState();
+  assert.equal(state.evaluated.strokeProgress, 0);
+  const zeroProgressPolygonFrame = await frameHash();
+  assert.notEqual(
+    zeroProgressPolygonFrame,
+    fullPolygonFrame,
+    'zero progress removes the outline while retaining the polygon fill',
+  );
+  const fillPixelAtZero = await renderedCanvasPixelAt(await compositionPoint(580, 650));
+  assert.ok(fillPixelAtZero[3] > 0, 'the closed polygon fill remains visible at zero outline progress');
+  await page.evaluate(
+    `(() => { const input = document.querySelector('lae-inspector-panel input[aria-label="Progression du tracé en pourcentage"]'); input.value = '75'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  assert.equal(
+    (await appState()).evaluated.strokeProgress,
+    75,
+    'numeric progress changes render immediately',
+  );
+  assert.equal(
+    await page.evaluate(
+      'document.querySelector("lae-inspector-panel input[aria-label=\\"Curseur de progression du tracé\\"]").value',
+    ),
+    '75',
+    'the percentage field and slider remain synchronized',
+  );
+  await page.evaluate(
+    `(() => { const select = document.querySelector('lae-inspector-panel select[aria-label="Sens de progression du tracé"]'); select.value = 'reverse'; select.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  const reversePolygonFrame = await frameHash();
+  assert.notEqual(
+    reversePolygonFrame,
+    zeroProgressPolygonFrame,
+    'reverse direction displays the requested partial outline',
+  );
+  await page.evaluate(
+    `(() => { const input = document.querySelector('lae-inspector-panel input[aria-label="Progression du tracé en pourcentage"]'); input.value = '100'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); const select = document.querySelector('lae-inspector-panel select[aria-label="Sens de progression du tracé"]'); select.value = 'normal'; select.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  await page.evaluate(
+    `document.querySelector('lae-inspector-panel button[aria-label="Ajouter une animation de progression du tracé"]')?.scrollIntoView({ block: 'center' })`,
+  );
+  await clickAt('lae-inspector-panel button[aria-label="Ajouter une animation de progression du tracé"]');
+  await delay(100);
+  await setProperty('Valeur initiale (%)', 0);
+  await setProperty('Valeur finale (%)', 100);
+  await page.evaluate(
+    `(() => { const input = document.querySelector('lae-inspector-panel .anim-card.selected .grid2 label input'); input.value = '0'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`,
+  );
+  await page.evaluate(
+    `(() => { const selects = document.querySelectorAll('lae-inspector-panel .anim-card.selected .anim-row select'); const easing = selects[selects.length - 1]; easing.value = 'linear'; easing.dispatchEvent(new Event('input', { bubbles: true })); easing.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  state = await appState();
+  const strokeAction = state.actions.find(
+    (action) => action.kind === 'stroke' && action.target === drawnPolygon.id,
+  );
+  assert.ok(strokeAction, 'the inspector creates a stroke progress animation');
+  assert.equal(strokeAction.ease, 'linear', 'the test selects linear interpolation in the inspector');
+  assert.equal(
+    await page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.timelinePanel.actionLabel(app.project.actions.find(action => action.id === ${JSON.stringify(strokeAction.id)})); })()`,
+    ),
+    'Progression du tracé 1',
+    'the timeline labels the property-specific animation',
+  );
+  await page.evaluate(
+    `(() => { const slider = document.querySelector('.scrubber'); slider.value = String(${strokeAction.start + strokeAction.duration / 2}); slider.dispatchEvent(new Event('input', { bubbles: true })); slider.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  state = await appState();
+  const expectedStrokeProgress = (100 * (state.time - strokeAction.start)) / strokeAction.duration;
+  assert.ok(
+    Math.abs(state.evaluated.strokeProgress - expectedStrokeProgress) < 0.001 &&
+      Math.abs(state.evaluated.strokeProgress - 50) <= 100 / 30,
+    `stroke progress interpolates at the middle of its timeline interval (${state.evaluated.strokeProgress}% at ${state.time}s)`,
+  );
+  const halfProgressPolygonFrame = await frameHash();
+  assert.notEqual(
+    halfProgressPolygonFrame,
+    fullPolygonFrame,
+    'the animated partial outline appears in the rendered frame',
+  );
+  await page.evaluate(
+    `(() => { const slider = document.querySelector('.scrubber'); slider.value = String(${strokeAction.start + strokeAction.duration}); slider.dispatchEvent(new Event('input', { bubbles: true })); slider.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  assert.ok(
+    Math.abs((await appState()).evaluated.strokeProgress - 100) < 1e-8,
+    'the animated outline reaches full progress',
+  );
+  await clickAtPoint(await compositionPoint(...polygonPoints[5]));
+  await page.evaluate(
+    `document.querySelector('lae-inspector-panel button[aria-label="Modifier les points"]')?.scrollIntoView({ block: 'center' })`,
+  );
   await clickAt('lae-inspector-panel button[aria-label="Modifier les points"]');
+  await delay(100);
   const polygonSelectedId = drawnPolygon.geometryPoints[5].id;
+  const polygonPointEditor = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { selectedId: app.selectedId, expectedId: ${JSON.stringify(drawnPolygon.id)}, pointEditing: app.pointEditing, objectKind: app.selected?.kind, pointCount: app.selected?.geometryPoints?.length, pointControls: [...document.querySelectorAll('lae-inspector-panel .point-choice-list button')].map(button => button.getAttribute('aria-label')) }; })()`,
+  );
+  assert.equal(polygonPointEditor.selectedId, drawnPolygon.id, JSON.stringify(polygonPointEditor));
+  assert.equal(polygonPointEditor.pointEditing, true, JSON.stringify(polygonPointEditor));
   await page.evaluate(
     `document.querySelector('lae-inspector-panel button[aria-label="Sélectionner le point 6"]')?.scrollIntoView({ block: 'center' })`,
   );
@@ -3622,9 +3889,217 @@ try {
   );
   await clickAt('lae-inspector-panel button[aria-label="Terminer l’édition des points"]');
 
+  const lifetimeBeforeEdit = await appState();
+  const triangleActionsBeforeLifetimeEdit = structuredClone(
+    lifetimeBeforeEdit.actions.filter((action) => action.target === editableTriangle.id),
+  );
+  await page.evaluate(`(() => {
+    const inputs = document.querySelectorAll('lae-inspector-panel .object-lifetime-properties input[type="number"]');
+    inputs[0].value = '0.5'; inputs[0].dispatchEvent(new Event('input', { bubbles: true }));
+    inputs[1].value = '4'; inputs[1].dispatchEvent(new Event('input', { bubbles: true }));
+  })()`);
+  state = await appState();
+  const lifetimeTriangle = state.objects.find((object) => object.id === editableTriangle.id);
+  assert.equal(lifetimeTriangle.lifetimeStart, 0.5, 'inspector changes object appearance time');
+  assert.equal(lifetimeTriangle.lifetimeEnd, 4, 'editing end explicitly stores the selected end');
+  assert.equal(lifetimeTriangle.lifetimeEndLinked, false, 'editing end disables composition-end linking');
+  assert.deepEqual(
+    state.actions.filter((action) => action.target === editableTriangle.id),
+    triangleActionsBeforeLifetimeEdit,
+    'lifetime resize in the inspector leaves all object animation data unchanged',
+  );
+  await page.evaluate(`(() => window.ng.getComponent(document.querySelector('lae-root')).seek(0.25))()`);
+  assert.equal(
+    (await appState()).evaluated?.visible,
+    false,
+    'the selected object is hidden before its lifetime',
+  );
+  await page.evaluate(`(() => window.ng.getComponent(document.querySelector('lae-root')).seek(2))()`);
+  assert.equal(
+    (await appState()).evaluated?.visible,
+    true,
+    'the selected object renders during its lifetime',
+  );
+  await page.evaluate(`(() => window.ng.getComponent(document.querySelector('lae-root')).seek(4))()`);
+  assert.equal(
+    (await appState()).evaluated?.visible,
+    false,
+    'the selected object is hidden at the exclusive end',
+  );
+  const lifetimeBar = await page.evaluate(`(() => {
+    const bar = document.querySelector('.object-lifetime[data-object-id="${editableTriangle.id}"]');
+    bar?.scrollIntoView({ block: 'center', inline: 'nearest' });
+    const axis = bar?.parentElement?.getBoundingClientRect();
+    const handle = bar?.querySelector('.lifetime-start-grip');
+    const handleRect = handle?.getBoundingClientRect();
+    return bar && axis && handleRect ? { x: handleRect.left + handleRect.width / 2, y: handleRect.top + handleRect.height / 2, targetX: axis.left + (1.5 / window.ng.getComponent(document.querySelector('lae-root')).project.duration) * axis.width } : null;
+  })()`);
+  assert.ok(lifetimeBar, 'the lifetime bar is visibly rendered on the object main row');
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: lifetimeBar.x,
+    y: lifetimeBar.y,
+    button: 'left',
+    buttons: 1,
+  });
+  const lifetimePointerMode = await page.evaluate(`(() => {
+    const component = window.ng.getComponent(document.querySelector('lae-timeline-panel'));
+    const hit = document.elementFromPoint(${lifetimeBar.x}, ${lifetimeBar.y});
+    return { mode: component.lifetimeEdit?.mode ?? null, hit: hit?.outerHTML.slice(0, 180) ?? null };
+  })()`);
+  assert.equal(
+    lifetimePointerMode.mode,
+    'start',
+    `the left lifetime grip receives pointer input (${JSON.stringify(lifetimePointerMode)})`,
+  );
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: lifetimeBar.targetX,
+    y: lifetimeBar.y,
+    button: 'left',
+    buttons: 1,
+  });
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: lifetimeBar.targetX,
+    y: lifetimeBar.y,
+    button: 'left',
+    buttons: 0,
+  });
+  state = await appState();
+  assert.equal(
+    state.objects.find((object) => object.id === editableTriangle.id).lifetimeStart,
+    1.5,
+    'timeline handle drag resizes the lifetime in frame increments',
+  );
+  const endGrip = await page.evaluate(`(() => {
+    const bar = document.querySelector('.object-lifetime[data-object-id="${editableTriangle.id}"]');
+    const axis = bar.parentElement.getBoundingClientRect();
+    const handle = bar.querySelector('.lifetime-end-grip').getBoundingClientRect();
+    return { x: handle.left + handle.width / 2, y: handle.top + handle.height / 2, targetX: axis.left + (3.5 / window.ng.getComponent(document.querySelector('lae-root')).project.duration) * axis.width };
+  })()`);
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: endGrip.x,
+    y: endGrip.y,
+    button: 'left',
+    buttons: 1,
+  });
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: endGrip.targetX,
+    y: endGrip.y,
+    button: 'left',
+    buttons: 1,
+  });
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: endGrip.targetX,
+    y: endGrip.y,
+    button: 'left',
+    buttons: 0,
+  });
+  state = await appState();
+  assert.equal(
+    state.objects.find((object) => object.id === editableTriangle.id).lifetimeEnd,
+    3.5,
+    'the right timeline handle resizes disappearance',
+  );
+  const actionsBeforeLifetimeShift = structuredClone(
+    state.actions.filter((action) => action.target === editableTriangle.id),
+  );
+  const lifetimeShift = await page.evaluate(`(() => {
+    const bar = document.querySelector('.object-lifetime[data-object-id="${editableTriangle.id}"]');
+    const axis = bar.parentElement.getBoundingClientRect();
+    const rect = bar.getBoundingClientRect();
+    const duration = window.ng.getComponent(document.querySelector('lae-root')).project.duration;
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, targetX: axis.left + (3 / duration) * axis.width };
+  })()`);
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: lifetimeShift.x,
+    y: lifetimeShift.y,
+    button: 'left',
+    buttons: 1,
+  });
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: lifetimeShift.targetX,
+    y: lifetimeShift.y,
+    button: 'left',
+    buttons: 1,
+  });
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: lifetimeShift.targetX,
+    y: lifetimeShift.y,
+    button: 'left',
+    buttons: 0,
+  });
+  state = await appState();
+  assert.equal(
+    state.objects.find((object) => object.id === editableTriangle.id).lifetimeStart,
+    2,
+    'dragging the bar body shifts its lifetime',
+  );
+  const shiftedActions = state.actions.filter((action) => action.target === editableTriangle.id);
+  assert.equal(
+    shiftedActions.length,
+    actionsBeforeLifetimeShift.length,
+    'global lifetime movement retains each animation',
+  );
+  assert.deepEqual(
+    shiftedActions.map((action) => action.keyframes?.map((keyframe) => keyframe.time)),
+    actionsBeforeLifetimeShift.map((action) => action.keyframes?.map((keyframe) => keyframe.time + 0.5)),
+    'global lifetime movement shifts every keyframe by the same amount',
+  );
+  const keyframedTriangleAction = shiftedActions.find((action) => action.keyframes?.length);
+  assert.ok(keyframedTriangleAction, 'the lifetime shift scenario includes a keyframed object animation');
+  await clickAt(`.track-lock[data-action-id="${keyframedTriangleAction.id}"]`);
+  const lockedLifetimeBefore = await appState();
+  const blockedShift = await page.evaluate(`(() => {
+    const bar = document.querySelector('.object-lifetime[data-object-id="${editableTriangle.id}"]');
+    const axis = bar.parentElement.getBoundingClientRect();
+    const rect = bar.getBoundingClientRect();
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, targetX: axis.left + (3.5 / window.ng.getComponent(document.querySelector('lae-root')).project.duration) * axis.width };
+  })()`);
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: blockedShift.x,
+    y: blockedShift.y,
+    button: 'left',
+    buttons: 1,
+  });
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: blockedShift.targetX,
+    y: blockedShift.y,
+    button: 'left',
+    buttons: 1,
+  });
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: blockedShift.targetX,
+    y: blockedShift.y,
+    button: 'left',
+    buttons: 0,
+  });
+  state = await appState();
+  assert.equal(
+    state.objects.find((object) => object.id === editableTriangle.id).lifetimeStart,
+    2,
+    'a locked keyframed animation blocks the whole-bar shift',
+  );
+  assert.match(state.message, /verrouillée/i, 'a blocked shift explains the animation lock');
+  assert.deepEqual(
+    state.actions,
+    lockedLifetimeBefore.actions,
+    'a blocked shift does not partially move keyframes',
+  );
+
   await verifyRealVideoEncoding(page, profile);
   console.log(
-    'E2E passed: timeline, rotation, pivot, vector, polyline, Bezier, polygon, triangle point editing and canvas navigation; video dialog; Pixi scene frames encoded and probed as real transparent MOV and opaque MP4.',
+    'E2E passed: lifetime inspector and timeline handles, grouped animation shifts and lock rejection; timeline, rotation, pivot, vector, polyline, Bezier, polygon and canvas navigation; transparent MOV and opaque MP4 exports.',
   );
 } finally {
   if (browser) {

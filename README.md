@@ -38,6 +38,7 @@ Engine tests are compiled to the system temporary directory and run with `node -
 - Property editing in the inspector, including content, font, color, position, dimensions, scale, rotation, and opacity.
 - A custom pivot, set as percentages and moved with the mouse or inspector, with visual compensation and undo/redo history.
 - Move, rotate, scale, opacity, bounce, pulse, shake, and typewriter actions with linear and easing interpolation.
+- Progressive drawing and erasing for vector outlines, with normal or reverse direction and keyframed timeline animation; closed-shape fills remain independent.
 - Movable and resizable animation blocks in the timeline.
 - A ready-to-play demo, and JSON project opening and saving with data validation.
 - Transparent PNG sequence export at composition resolution in desktop mode.

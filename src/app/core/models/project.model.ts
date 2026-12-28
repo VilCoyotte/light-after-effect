@@ -11,8 +11,9 @@ export type SceneObjectKind =
   | 'text'
   | 'image';
 export type StrokeStyle = 'solid' | 'dashed' | 'dotted';
+export type StrokeDirection = 'normal' | 'reverse';
 export type AnimationKind =
-  'move' | 'rotate' | 'scale' | 'fade' | 'bounce' | 'pulse' | 'shake' | 'typewriter';
+  'move' | 'rotate' | 'scale' | 'fade' | 'bounce' | 'pulse' | 'shake' | 'typewriter' | 'stroke';
 export type EasingKind = 'linear' | 'easeIn' | 'easeOut' | 'easeInOut';
 
 export interface AnimationKeyframe<TValue = number[]> {
@@ -57,6 +58,12 @@ export interface SceneObject {
   pivotOffsetY?: number;
   /** Missing values in older projects are treated as a centered, locked pivot. */
   pivotLocked?: boolean;
+  /** Structural visibility start in composition seconds. Missing values default to zero. */
+  lifetimeStart?: number;
+  /** Explicit visibility end in composition seconds; ignored while linked to composition end. */
+  lifetimeEnd?: number;
+  /** Missing values in older projects default to true to preserve full-composition visibility. */
+  lifetimeEndLinked?: boolean;
   /** Local path vertices for triangles, polygons, lines, polylines, Bezier curves and arrows. */
   geometryPoints?: GeometryPoint[];
   fillEnabled?: boolean;
@@ -65,6 +72,10 @@ export interface SceneObject {
   strokeColor?: string;
   strokeWidth?: number;
   strokeStyle?: StrokeStyle;
+  /** Percentage of the vector outline to reveal; older projects default to 100. */
+  strokeProgress?: number;
+  /** Direction of trace reveal. The first path vertex remains the origin for closed shapes. */
+  strokeDirection?: StrokeDirection;
   opacity: number;
   color: string;
   text: string;
@@ -110,7 +121,7 @@ export type KeyframedAnimationAction =
   | PositionAnimationAction
   | PointAnimationAction
   | (TweenAnimationAction & {
-      kind: 'rotate' | 'scale' | 'fade';
+      kind: 'rotate' | 'scale' | 'fade' | 'stroke';
       keyframes: AnimationKeyframe<number[]>[];
     });
 

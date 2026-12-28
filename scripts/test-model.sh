@@ -6,6 +6,7 @@ trap 'rm -rf "$TEMP_OUTPUT"' EXIT
   src/app/engine/animation/animation-evaluator.test.ts \
   src/app/engine/rendering/pivot-transform.test.ts \
   src/app/engine/rendering/shape-drawing.test.ts \
+  src/app/engine/rendering/stroke-geometry.test.ts \
   src/app/core/services/video-export-settings.test.ts \
   src/app/core/models/project-migration.test.ts \
   --target ES2022 \
@@ -18,6 +19,7 @@ node --test \
   "$TEMP_OUTPUT/engine/animation/animation-evaluator.test.js" \
   "$TEMP_OUTPUT/engine/rendering/pivot-transform.test.js" \
   "$TEMP_OUTPUT/engine/rendering/shape-drawing.test.js" \
+  "$TEMP_OUTPUT/engine/rendering/stroke-geometry.test.js" \
   "$TEMP_OUTPUT/core/services/video-export-settings.test.js" \
   "$TEMP_OUTPUT/core/models/project-migration.test.js" \
   electron/services/video-export.test.cjs

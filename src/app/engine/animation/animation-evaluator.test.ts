@@ -13,6 +13,67 @@ test('evaluation at the same time is deterministic and leaves base data unchange
   assert.deepEqual(project.objects, original);
 });
 
+test('object lifetime is evaluated at exact inclusive-start and exclusive-end boundaries', () => {
+  const project = createDemoProject();
+  const object = project.objects[0]!;
+  object.lifetimeStart = 1;
+  object.lifetimeEnd = 3;
+  object.lifetimeEndLinked = false;
+  object.opacity = 0.8;
+  project.actions = [
+    {
+      id: 'lifetime-fade',
+      target: object.id,
+      kind: 'fade',
+      start: 0,
+      duration: 4,
+      from: [0.2],
+      to: [0.8],
+      ease: 'linear',
+    },
+  ];
+  const evaluateVisibility = (time: number) =>
+    evaluateScene(project, time).find((item) => item.id === object.id)!;
+  assert.equal(evaluateVisibility(0.999).visible, false);
+  assert.equal(evaluateVisibility(1).visible, true);
+  assert.equal(evaluateVisibility(2.999).visible, true);
+  assert.equal(evaluateVisibility(3).visible, false);
+  assert.ok(Math.abs(evaluateVisibility(1).opacity - 0.35) < 1e-10);
+  assert.equal(evaluateVisibility(0).opacity, 0.2);
+  assert.equal(evaluateVisibility(4).opacity, 0.8);
+});
+
+test('linked lifetime follows composition duration and visibility remains independent of evaluation order', () => {
+  const project = createDemoProject();
+  const object = project.objects[0]!;
+  object.lifetimeStart = 2;
+  object.lifetimeEndLinked = true;
+  project.duration = 4;
+  const visible = evaluateScene(project, 3).find((item) => item.id === object.id)?.visible;
+  const hiddenAtEnd = evaluateScene(project, 4).find((item) => item.id === object.id)?.visible;
+  const hiddenBefore = evaluateScene(project, 1).find((item) => item.id === object.id)?.visible;
+  assert.equal(visible, true);
+  assert.equal(hiddenAtEnd, false);
+  assert.equal(hiddenBefore, false);
+  project.duration = 6;
+  assert.equal(evaluateScene(project, 5).find((item) => item.id === object.id)?.visible, true);
+});
+
+test('explicit lifetime end survives composition shrink and reappears after extension', () => {
+  const project = createDemoProject();
+  const object = project.objects[0]!;
+  object.lifetimeStart = 2;
+  object.lifetimeEnd = 8;
+  object.lifetimeEndLinked = false;
+  project.duration = 4;
+  assert.equal(evaluateScene(project, 3).find((item) => item.id === object.id)?.visible, true);
+  assert.equal(evaluateScene(project, 4).find((item) => item.id === object.id)?.visible, false);
+  project.duration = 10;
+  assert.equal(evaluateScene(project, 7.999).find((item) => item.id === object.id)?.visible, true);
+  assert.equal(evaluateScene(project, 8).find((item) => item.id === object.id)?.visible, false);
+  assert.equal(object.lifetimeEnd, 8, 'composition resizing does not rewrite the explicit end value');
+});
+
 test('move interpolation combines with rotation and scale actions on another object', () => {
   const project = createDemoProject();
   const frame = evaluateScene(project, 1.5);
@@ -20,6 +81,45 @@ test('move interpolation combines with rotation and scale actions on another obj
   const orb = frame.find((object) => object.id === 'orb');
   assert.ok(card && card.x > 320 && card.x < 750);
   assert.ok(orb && orb.rotation > 0 && orb.scaleX > 0.5);
+});
+
+test('stroke progress evaluates multiple absolute-time keyframes without mutating its base object', () => {
+  const project = createDemoProject();
+  const object = project.objects.find((item) => item.id === 'card');
+  assert.ok(object);
+  object.strokeProgress = 100;
+  project.actions = [
+    {
+      id: 'stroke-progress-track',
+      target: object.id,
+      kind: 'stroke',
+      start: 0,
+      duration: 2,
+      from: [0],
+      to: [50],
+      ease: 'linear',
+      keyframes: [
+        { id: 'stroke-frame-start', time: 0, value: [0] },
+        { id: 'stroke-frame-full', time: 1, value: [100] },
+        { id: 'stroke-frame-end', time: 2, value: [50] },
+      ],
+    },
+  ];
+  const original = structuredClone(object);
+  for (const [time, expected] of [
+    [0, 0],
+    [0.5, 50],
+    [1, 100],
+    [1.5, 75],
+    [2, 50],
+    [3, 50],
+  ]) {
+    assert.equal(
+      evaluateScene(project, time).find((item) => item.id === object.id)?.strokeProgress,
+      expected,
+    );
+  }
+  assert.deepEqual(object, original);
 });
 
 test('continuous rotation keyframes preserve signed turns and exact intermediate angles', () => {
@@ -270,7 +370,10 @@ test('Bezier tangent identities and animation metadata survive project JSON roun
     },
   ];
   const restored = parseProjectData(JSON.parse(JSON.stringify(project)));
-  assert.deepEqual(restored, project);
+  const expected = structuredClone(project);
+  expected.objects[0]!.strokeProgress = 100;
+  expected.objects[0]!.strokeDirection = 'normal';
+  assert.deepEqual(restored, expected);
 });
 
 test('actions preserve their final values after their duration and respect their start time', () => {

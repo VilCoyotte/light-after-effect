@@ -424,6 +424,12 @@ lae-timeline-panel {
   padding: 7px;
   outline: none;
 }
+.stroke-progress input[type='range'] {
+  width: 100%;
+  margin: 4px 0 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
 .property-section textarea {
   resize: vertical;
   min-height: 60px;
@@ -808,6 +814,54 @@ lae-timeline-panel {
 .track-object-spacer {
   border-bottom: 1px solid #25262e;
 }
+.object-lifetime {
+  position: absolute;
+  z-index: 2;
+  top: 4px;
+  bottom: 4px;
+  min-width: 1px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: visible;
+  border-radius: 4px;
+  background: #35c9a2;
+  color: #0c2620;
+  font-size: 9px;
+  font-weight: 700;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.object-lifetime:active {
+  cursor: grabbing;
+}
+.lifetime-label {
+  min-width: 0;
+  overflow: hidden;
+  padding: 0 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.lifetime-grip {
+  position: absolute;
+  z-index: 3;
+  top: -1px;
+  bottom: -1px;
+  width: 10px;
+  border: 1px solid #a6ffe4;
+  border-radius: 3px;
+  background: #168b70;
+  cursor: ew-resize;
+  touch-action: none;
+}
+.lifetime-start-grip {
+  left: -5px;
+}
+.lifetime-end-grip {
+  right: -5px;
+}
 .gridline {
   position: absolute;
   z-index: 0;
@@ -902,6 +956,36 @@ lae-timeline-panel {
   border-color: #b8a875;
   background: #6a624b;
   cursor: pointer;
+}
+.timeline-keyframe.outside-lifetime {
+  background: #777987;
+  border-color: #b2b3bc;
+}
+.object-lifetime-properties .lifetime-link-control {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 7px;
+  color: #b4b4bf;
+  font-size: 11px;
+}
+.property-section.object-lifetime-properties .lifetime-link-control input {
+  width: auto;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: #35c9a2;
+}
+.lifetime-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 7px;
+  color: #a9a9b5;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
 }
 .timeline-keyframe.locked.selected {
   border-color: #fff;

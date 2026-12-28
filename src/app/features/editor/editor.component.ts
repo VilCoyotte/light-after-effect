@@ -211,6 +211,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private viewportSize = { width: 0, height: 0 };
   private spacePressed = false;
   private pointerOverWorkArea = false;
+  private lifetimeShiftObjectId: string | null = null;
 
   constructor() {
     this.historySnapshot = this.serializeProject();
@@ -2189,6 +2190,119 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     }
     this.changed();
   }
+  changeSelectedLifetimeStart(value: number): void {
+    const object = this.selected;
+    if (!object || !Number.isFinite(value)) return;
+    const frame = Math.min(1 / this.project.fps, this.project.duration);
+    const end =
+      object.lifetimeEndLinked === false
+        ? (object.lifetimeEnd ?? this.project.duration)
+        : this.project.duration;
+    const start = Math.max(
+      0,
+      Math.min(this.project.duration, end - frame, Math.round(value * this.project.fps) / this.project.fps),
+    );
+    this.changeObjectLifetime(object.id, start, end, object.lifetimeEndLinked !== false);
+  }
+  changeSelectedLifetimeEnd(value: number): void {
+    const object = this.selected;
+    if (!object || !Number.isFinite(value)) return;
+    const frame = Math.min(1 / this.project.fps, this.project.duration);
+    const start = object.lifetimeStart ?? 0;
+    const end = Math.max(
+      start + frame,
+      Math.min(this.project.duration, Math.round(value * this.project.fps) / this.project.fps),
+    );
+    this.changeObjectLifetime(object.id, start, end, false);
+  }
+  setSelectedLifetimeEndLinked(linked: boolean): void {
+    const object = this.selected;
+    if (!object || object.lifetimeEndLinked === linked) return;
+    object.lifetimeEndLinked = linked;
+    if (linked) delete object.lifetimeEnd;
+    else if (object.lifetimeEnd === undefined) object.lifetimeEnd = this.project.duration;
+    this.changed();
+  }
+  changeObjectLifetime(
+    objectId: string,
+    requestedStart: number,
+    requestedEnd: number,
+    linked: boolean,
+  ): void {
+    const object = this.project.objects.find((item) => item.id === objectId);
+    if (!object || !Number.isFinite(requestedStart) || !Number.isFinite(requestedEnd)) return;
+    const frame = Math.min(1 / this.project.fps, this.project.duration);
+    const start = Math.max(0, Math.min(this.project.duration - frame, requestedEnd - frame, requestedStart));
+    const end = linked ? this.project.duration : Math.max(start + frame, requestedEnd);
+    object.lifetimeStart = start;
+    object.lifetimeEndLinked = linked;
+    if (linked) delete object.lifetimeEnd;
+    else object.lifetimeEnd = end;
+    this.changed();
+  }
+  beginObjectLifetimeShift(objectId: string): void {
+    this.lifetimeShiftObjectId = objectId;
+  }
+  blockObjectLifetimeShift(objectId: string): void {
+    const object = this.project.objects.find((item) => item.id === objectId);
+    this.animationMessage = object
+      ? `Impossible de déplacer « ${object.name} » : une de ses animations avec images clés est verrouillée.`
+      : 'Impossible de déplacer cette durée de vie.';
+    this.changeDetector.detectChanges();
+  }
+  shiftObjectLifetime(objectId: string, delta: number): void {
+    if (this.lifetimeShiftObjectId !== objectId || !Number.isFinite(delta)) return;
+    const object = this.project.objects.find((item) => item.id === objectId);
+    if (!object) return;
+    const actions = this.project.actions.filter((action) => action.target === objectId);
+    if (actions.some((action) => action.locked && this.actionHasKeyframes(action))) {
+      this.blockObjectLifetimeShift(objectId);
+      return;
+    }
+    const currentEnd =
+      object.lifetimeEndLinked === false
+        ? (object.lifetimeEnd ?? this.project.duration)
+        : this.project.duration;
+    const times = [object.lifetimeStart ?? 0, currentEnd];
+    for (const action of actions) {
+      times.push(action.start, action.start + action.duration);
+      times.push(...this.animationKeyframes(action).map((keyframe) => keyframe.time));
+    }
+    const minimum = Math.min(...times);
+    const maximum = Math.max(...times);
+    const minDelta = minimum < 0 ? 0 : -minimum;
+    const maxDelta = maximum > this.project.duration ? 0 : this.project.duration - maximum;
+    const appliedDelta =
+      Math.round(Math.max(minDelta, Math.min(maxDelta, delta)) * this.project.fps) / this.project.fps;
+    if (Math.abs(appliedDelta) < 1e-8) return;
+    object.lifetimeStart = (object.lifetimeStart ?? 0) + appliedDelta;
+    object.lifetimeEnd = currentEnd + appliedDelta;
+    object.lifetimeEndLinked = false;
+    for (const action of actions) {
+      action.start += appliedDelta;
+      if (action.kind === 'move' || action.kind === 'point')
+        action.keyframes = action.keyframes.map((keyframe) => ({
+          ...keyframe,
+          time: keyframe.time + appliedDelta,
+        }));
+      else if (action.keyframes?.length)
+        action.keyframes = action.keyframes.map((keyframe) => ({
+          ...keyframe,
+          time: keyframe.time + appliedDelta,
+        }));
+    }
+    this.animationMessage = null;
+    this.changed();
+  }
+  endObjectLifetimeShift(): void {
+    this.lifetimeShiftObjectId = null;
+  }
+  private actionHasKeyframes(action: AnimationAction): boolean {
+    return action.kind === 'move' || action.kind === 'point' || Boolean(action.keyframes?.length);
+  }
+  private animationKeyframes(action: AnimationAction): AnimationKeyframe<readonly number[]>[] {
+    return action.kind === 'move' || action.kind === 'point' ? action.keyframes : (action.keyframes ?? []);
+  }
   addShape() {
     this.shapeMenuOpen = !this.shapeMenuOpen;
     if (this.shapeMenuOpen) {
@@ -2267,6 +2381,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       pivotX: 50,
       pivotY: 50,
       pivotLocked: true,
+      lifetimeStart: 0,
+      lifetimeEndLinked: true,
       ...(geometry.geometryPoints ? { geometryPoints: geometry.geometryPoints } : {}),
       fillEnabled: closed,
       fillColor: '#8b75ff',
@@ -2331,6 +2447,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       scaleX: 1,
       scaleY: 1,
       rotation: 0,
+      lifetimeStart: 0,
+      lifetimeEndLinked: true,
       opacity: 1,
       color: isText ? '#ffffff' : kind === 'circle' ? '#53dbb1' : '#8b75ff',
       text: isText ? 'Votre texte' : '',
@@ -2446,6 +2564,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   addAction(kind: AnimationKind): void {
     const object = this.selected;
     if (!object) return;
+    if (kind === 'stroke' && !isStrokeProgressObject(object)) return;
     if (kind === 'typewriter' && object.kind !== 'text') {
       this.animationMessage = 'L’animation Machine à écrire ne s’applique qu’aux objets texte.';
       return;
@@ -2584,6 +2703,80 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.changed();
   }
 
+  updateStrokeProgress(value: number): void {
+    const object = this.selected;
+    if (!object || !isStrokeProgressObject(object) || !Number.isFinite(value)) return;
+    const progress = Math.max(0, Math.min(100, value));
+    const action = this.strokeProgressAction(object.id);
+    if (action?.locked) return;
+    const hasAction = this.project.actions.some(
+      (item) => item.target === object.id && item.kind === 'stroke',
+    );
+    const selectedAction = this.project.actions.find((item) => item.id === this.selectedActionId);
+    const selectedDifferentProperty =
+      selectedAction?.target === object.id && selectedAction.kind !== 'stroke';
+    if (!action && hasAction && !selectedDifferentProperty) {
+      this.animationMessage = 'Sélectionnez l’animation de progression dans la timeline ou l’inspecteur.';
+      return;
+    }
+    if (!action) {
+      object.strokeProgress = progress;
+      this.animationMessage = null;
+      this.changed();
+      return;
+    }
+    const start = Math.min(action.start, this.time);
+    const end = Math.max(action.start + action.duration, this.time);
+    if (this.reportAnimationConflict({ ...action, start, duration: end - start })) return;
+    const keyframe = this.writeTweenKeyframe(
+      action,
+      this.time,
+      [progress],
+      this.selectedKeyframeId ?? undefined,
+    );
+    this.selectedActionId = action.id;
+    this.selectedKeyframeId = keyframe.id;
+    this.animationMessage = null;
+    this.changed();
+  }
+
+  private strokeProgressAction(
+    targetId: string,
+  ): (TweenAnimationAction & { kind: 'stroke'; keyframes: AnimationKeyframe<number[]>[] }) | undefined {
+    const explicitlySelected = this.project.actions.find((action) => action.id === this.selectedActionId);
+    if (explicitlySelected?.target === targetId) {
+      return explicitlySelected.kind === 'stroke' && explicitlySelected.keyframes
+        ? (explicitlySelected as TweenAnimationAction & {
+            kind: 'stroke';
+            keyframes: AnimationKeyframe<number[]>[];
+          })
+        : undefined;
+    }
+    const selectedKeyframe = this.findSelectedKeyframe();
+    if (selectedKeyframe?.action.target === targetId && selectedKeyframe.action.kind === 'stroke') {
+      return selectedKeyframe.action as TweenAnimationAction & {
+        kind: 'stroke';
+        keyframes: AnimationKeyframe<number[]>[];
+      };
+    }
+    const candidates = this.project.actions.filter(
+      (
+        action,
+      ): action is TweenAnimationAction & { kind: 'stroke'; keyframes: AnimationKeyframe<number[]>[] } =>
+        action.target === targetId && action.kind === 'stroke' && !!action.keyframes,
+    );
+    const active = candidates.filter(
+      (action) => this.time >= action.start && this.time <= action.start + action.duration,
+    );
+    if (active.length) return active.sort((first, second) => second.start - first.start)[0];
+    return (
+      candidates
+        .filter((action) => action.start <= this.time)
+        .sort((first, second) => second.start - first.start)[0] ??
+      (candidates.length === 1 ? candidates[0] : undefined)
+    );
+  }
+
   changeActionTiming(actionId: string, start: number, duration: number): void {
     const action = this.project.actions.find((item) => item.id === actionId);
     if (!action || action.kind === 'move' || action.locked) return;
@@ -2711,6 +2904,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       this.animationMessage = 'L’animation Machine à écrire ne s’applique qu’aux objets texte.';
       return;
     }
+    if (
+      kind === 'stroke' &&
+      !isStrokeProgressObject(this.project.objects.find((object) => object.id === existing.target))
+    )
+      return;
     const candidate =
       kind === 'move'
         ? this.createAnimation(
@@ -2755,6 +2953,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           object.scaleX = current.scaleX;
           object.scaleY = current.scaleY;
         } else if (action.kind === 'fade') object.opacity = current.opacity;
+        else if (action.kind === 'stroke') object.strokeProgress = current.strokeProgress ?? 100;
       }
       this.project.actions = this.project.actions.filter((item) => item.id !== action.id);
     } else {
@@ -2843,7 +3042,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
 
   private writeTweenKeyframe(
     action: TweenAnimationAction & {
-      kind: 'rotate' | 'scale' | 'fade';
+      kind: 'rotate' | 'scale' | 'fade' | 'stroke';
       keyframes: AnimationKeyframe<number[]>[];
     },
     time: number,
@@ -2885,7 +3084,10 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     return (
       action.kind === 'move' ||
       action.kind === 'point' ||
-      ((action.kind === 'rotate' || action.kind === 'scale' || action.kind === 'fade') &&
+      ((action.kind === 'rotate' ||
+        action.kind === 'scale' ||
+        action.kind === 'fade' ||
+        action.kind === 'stroke') &&
         Array.isArray(action.keyframes))
     );
   }
@@ -2932,7 +3134,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     };
   }
 
-  private tweenValuesAtState(kind: 'rotate' | 'scale' | 'fade', state: SceneObject): number[] {
+  private tweenValuesAtState(kind: 'rotate' | 'scale' | 'fade' | 'stroke', state: SceneObject): number[] {
     switch (kind) {
       case 'rotate':
         return [state.rotation];
@@ -2940,6 +3142,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         return [state.scaleX, state.scaleY];
       case 'fade':
         return [state.opacity];
+      case 'stroke':
+        return [state.strokeProgress ?? 100];
     }
   }
 
@@ -2963,6 +3167,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       shake: 'Le tremblement',
       typewriter: 'L’écriture',
       point: 'La position du point',
+      stroke: 'La progression du tracé',
     }[kind];
   }
 
@@ -3036,6 +3241,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       pulse: { from: [0], to: [0.2] },
       shake: { from: [3, 2], to: [10, 5] },
       typewriter: { from: [0], to: [1] },
+      stroke: { from: [object?.strokeProgress ?? 100], to: [object?.strokeProgress ?? 100] },
     };
     const action: TweenAnimationAction = {
       id: existing.id,
@@ -3047,7 +3253,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       ease: 'easeInOut',
       locked: existing.locked ?? false,
     };
-    if (kind === 'rotate' || kind === 'scale' || kind === 'fade') {
+    if (kind === 'rotate' || kind === 'scale' || kind === 'fade' || kind === 'stroke') {
       action.keyframes = createAnimationKeyframePair(start, start + duration, action.from, action.to);
     }
     return action;
@@ -3154,6 +3360,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
             scaleX: scale,
             scaleY: scale,
             rotation: 0,
+            lifetimeStart: 0,
+            lifetimeEndLinked: true,
             opacity: 1,
             color: '#ffffff',
             text: '',
@@ -3197,4 +3405,11 @@ function lerpPoint(start: { x: number; y: number }, end: { x: number; y: number 
     x: start.x + (end.x - start.x) * progress,
     y: start.y + (end.y - start.y) * progress,
   };
+}
+
+function isStrokeProgressObject(object: SceneObject | undefined): boolean {
+  return (
+    !!object &&
+    ['line', 'arrow', 'polyline', 'bezier', 'rect', 'circle', 'triangle', 'polygon'].includes(object.kind)
+  );
 }

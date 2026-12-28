@@ -73,6 +73,13 @@ export function evaluateScene(project: Project, time: number): SceneObject[] {
 
     if (state.kind === 'bezier') enforceBezierTangentLinks(state, actions, time);
 
+    const lifetimeStart = object.lifetimeStart ?? 0;
+    const lifetimeEnd = Math.min(
+      project.duration,
+      object.lifetimeEndLinked === false ? (object.lifetimeEnd ?? project.duration) : project.duration,
+    );
+    state.visible = object.visible && Number.isFinite(time) && time >= lifetimeStart && time < lifetimeEnd;
+
     return state;
   });
 }
@@ -123,6 +130,8 @@ function propertiesFor(kind: TweenAnimationAction['kind'] | 'move' | 'point'): s
       return ['scaleX', 'scaleY'];
     case 'fade':
       return ['opacity'];
+    case 'stroke':
+      return ['strokeProgress'];
     case 'bounce':
       return ['positionY'];
     case 'shake':
@@ -226,6 +235,9 @@ function applyAction(
       break;
     case 'fade':
       state.opacity = values[0] ?? state.opacity;
+      break;
+    case 'stroke':
+      state.strokeProgress = Math.max(0, Math.min(100, values[0] ?? state.strokeProgress ?? 100));
       break;
     case 'bounce':
       if (time <= action.start + action.duration) {
