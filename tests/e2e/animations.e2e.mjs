@@ -172,6 +172,7 @@ try {
       '--headless=new',
       '--no-sandbox',
       '--disable-gpu',
+      '--window-size=1280,900',
       `--remote-debugging-port=${debugPort}`,
       `--user-data-dir=${profile}`,
       'about:blank',
@@ -516,6 +517,89 @@ try {
 
   state = await appState();
   const firstLayerId = state.selectedId;
+  const visibilityRenderPoint = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.project.objects.find(item => item.id === ${JSON.stringify(firstLayerId)}); const bounds = app.renderer.getObjectScreenBounds(object); const extracted = app.renderer.app.renderer.extract.canvas({ target: app.renderer.app.stage }); const pixels = extracted.getContext('2d').getImageData(0, 0, extracted.width, extracted.height).data; for (let y = Math.max(0, Math.ceil(bounds.top + 4)); y < Math.min(extracted.height, Math.floor(bounds.bottom - 4)); y++) for (let x = Math.max(0, Math.ceil(bounds.left + 4)); x < Math.min(extracted.width, Math.floor(bounds.right - 4)); x++) { const alpha = pixels[(y * extracted.width + x) * 4 + 3]; if (alpha > 0) return { x, y, alpha }; } throw new Error('The created text has no rendered pixels inside its bounds'); })()`,
+  );
+  const visibilityPixelBefore = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const canvas = app.renderer.app.renderer.extract.canvas({ target: app.renderer.app.stage }); return [...canvas.getContext('2d').getImageData(${visibilityRenderPoint.x}, ${visibilityRenderPoint.y}, 1, 1).data]; })()`,
+  );
+  assert.ok(
+    visibilityPixelBefore[3] > 0,
+    'the selected layer has visible pixels in the actual PixiJS canvas',
+  );
+  assert.equal(
+    await page.evaluate(
+      `document.querySelector(${JSON.stringify(`.layer[data-object-id="${firstLayerId}"] .visibility-toggle`)})?.getAttribute('aria-label')`,
+    ),
+    'Masquer le calque',
+    'the visible layer exposes the hide tooltip',
+  );
+  const visibilityUndoDepth = state.undoDepth;
+  const visibilityButtonPoint = await page.evaluate(
+    `(() => { const button = document.querySelector(${JSON.stringify(`.layer[data-object-id="${firstLayerId}"] .visibility-toggle`)}); const rect = button.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; })()`,
+  );
+  await clickAtPoint(visibilityButtonPoint);
+  state = await appState();
+  assert.equal(state.objects.find((object) => object.id === firstLayerId)?.visible, false);
+  assert.equal(state.undoDepth, visibilityUndoDepth + 1, 'one visibility click creates one undo step');
+  assert.ok(state.selectedIds.includes(firstLayerId), 'hiding a layer preserves its list selection');
+  assert.ok(
+    await page.evaluate(
+      `Boolean(document.querySelector('.track-object-label[data-object-id="${firstLayerId}"]'))`,
+    ),
+    'hiding a layer keeps its track in the timeline',
+  );
+  const hiddenVisibilityButton = await page.evaluate(
+    `document.querySelector(${JSON.stringify(`.layer[data-object-id="${firstLayerId}"] .visibility-toggle`)})?.getAttribute('aria-label')`,
+  );
+  const visibilityPixelAfterHide = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const canvas = app.renderer.app.renderer.extract.canvas({ target: app.renderer.app.stage }); return [...canvas.getContext('2d').getImageData(${visibilityRenderPoint.x}, ${visibilityRenderPoint.y}, 1, 1).data]; })()`,
+  );
+  assert.equal(hiddenVisibilityButton, 'Afficher le calque', 'the hidden layer exposes the show tooltip');
+  assert.equal(
+    visibilityPixelAfterHide[3],
+    0,
+    'the layer disappears from the rendered PixiJS canvas immediately',
+  );
+  const hiddenVideoPixel = await page.evaluate(
+    `(async () => { const app = window.ng.getComponent(document.querySelector('lae-root')); const scenePoint = app.screenToComposition(${visibilityRenderPoint.x}, ${visibilityRenderPoint.y}); const session = await app.renderer.createVideoFrameSession(app.project, app.project.width, app.project.height, null); try { const pixels = await session.render(0); const offset = (Math.round(scenePoint.y) * app.project.width + Math.round(scenePoint.x)) * 4; return [...pixels.slice(offset, offset + 4)]; } finally { session.destroy(); } })()`,
+  );
+  assert.equal(hiddenVideoPixel[3], 0, 'the shared video-frame renderer also excludes the hidden layer');
+  const hiddenPngPixel = await page.evaluate(
+    `(async () => { const app = window.ng.getComponent(document.querySelector('lae-root')); const scenePoint = app.screenToComposition(${visibilityRenderPoint.x}, ${visibilityRenderPoint.y}); const frame = (await app.renderer.exportFrames(app.project, 1))[0]; const image = new Image(); image.src = frame; await image.decode(); const canvas = document.createElement('canvas'); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight; const context = canvas.getContext('2d'); context.drawImage(image, 0, 0); return [...context.getImageData(Math.round(scenePoint.x), Math.round(scenePoint.y), 1, 1).data]; })()`,
+  );
+  assert.equal(hiddenPngPixel[3], 0, 'PNG export also excludes the hidden layer');
+  await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); app.setObjectSelection([]); app.render(); })()`,
+  );
+  const hiddenCanvasPoint = await page.evaluate(
+    `(() => { const canvas = document.querySelector('canvas').getBoundingClientRect(); return { x: canvas.left + ${visibilityRenderPoint.x}, y: canvas.top + ${visibilityRenderPoint.y} }; })()`,
+  );
+  await clickAtPoint(hiddenCanvasPoint);
+  assert.equal(
+    (await appState()).selectedIds.includes(firstLayerId),
+    false,
+    'an invisible layer cannot be selected by clicking its old canvas position',
+  );
+  await clickAt(`.layer[data-object-id="${firstLayerId}"] .layer-name`);
+  assert.ok(
+    (await appState()).selectedIds.includes(firstLayerId),
+    'an invisible layer remains selectable from its layer row',
+  );
+  await click('.topbar button[title="Annuler"]');
+  assert.equal((await appState()).objects.find((object) => object.id === firstLayerId)?.visible, true);
+  await click('.topbar button[title="Rétablir"]');
+  assert.equal((await appState()).objects.find((object) => object.id === firstLayerId)?.visible, false);
+  await clickAtPoint(
+    await page.evaluate(
+      `(() => { const button = document.querySelector(${JSON.stringify(`.layer[data-object-id="${firstLayerId}"] .visibility-toggle`)}); const rect = button.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; })()`,
+    ),
+  );
+  assert.equal((await appState()).objects.find((object) => object.id === firstLayerId)?.visible, true);
+  const visibilityPixelAfterShow = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const canvas = app.renderer.app.renderer.extract.canvas({ target: app.renderer.app.stage }); return [...canvas.getContext('2d').getImageData(${visibilityRenderPoint.x}, ${visibilityRenderPoint.y}, 1, 1).data]; })()`,
+  );
+  assert.ok(visibilityPixelAfterShow[3] > 0, 'showing a layer restores its rendered pixels immediately');
   await click('.topbar button[title="Dupliquer le calque sélectionné"]');
   state = await appState();
   const secondLayerId = state.selectedId;

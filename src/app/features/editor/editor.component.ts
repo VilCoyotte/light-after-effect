@@ -1465,7 +1465,6 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         (event) => {
           if (event.button !== 0) return;
           event.preventDefault();
-          event.stopPropagation();
           this.finishKeyboardNudge();
           this.startManualGuideDrag(orientation, true);
           workArea.setPointerCapture(event.pointerId);

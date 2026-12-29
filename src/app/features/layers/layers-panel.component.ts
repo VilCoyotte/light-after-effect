@@ -4,6 +4,13 @@ import { NgFor, NgIf } from '@angular/common';
 import { TranslatePipe } from '../../core/services/translate.pipe';
 import type { SceneObject, SceneObjectKind } from '../../core/models/project.model';
 
+type VisibleLayerRow = {
+  object: SceneObject;
+  depth: number;
+  hasChildren: boolean;
+  ancestorsVisible: boolean;
+};
+
 @Component({
   selector: 'lae-layers-panel',
   standalone: true,
@@ -31,7 +38,7 @@ export class LayersPanelComponent {
   @Output() contextActionRequested = new EventEmitter<'group' | 'dissolve' | 'remove-from-group'>();
   contextMenu: { x: number; y: number; object: SceneObject } | null = null;
 
-  get visibleRows(): { object: SceneObject; depth: number; hasChildren: boolean }[] {
+  get visibleRows(): VisibleLayerRow[] {
     const children = new Map<string, SceneObject[]>();
     for (const object of this.objects) {
       if (!object.parentId) continue;
@@ -39,17 +46,30 @@ export class LayersPanelComponent {
       current.unshift(object);
       children.set(object.parentId, current);
     }
-    const rows: { object: SceneObject; depth: number; hasChildren: boolean }[] = [];
-    const append = (object: SceneObject, depth: number, ancestors: Set<string>) => {
+    const rows: VisibleLayerRow[] = [];
+    const append = (
+      object: SceneObject,
+      depth: number,
+      ancestorsVisible: boolean,
+      ancestors: Set<string>,
+    ) => {
       const members = children.get(object.id) ?? [];
-      rows.push({ object, depth, hasChildren: members.length > 0 });
+      rows.push({ object, depth, hasChildren: members.length > 0, ancestorsVisible });
       if (object.kind !== 'group' || !this.expandedGroupIds.includes(object.id) || ancestors.has(object.id))
         return;
       const nextAncestors = new Set(ancestors).add(object.id);
-      for (const member of members) append(member, depth + 1, nextAncestors);
+      for (const member of members) {
+        append(member, depth + 1, ancestorsVisible && object.visible, nextAncestors);
+      }
     };
-    for (const object of [...this.objects].reverse()) if (!object.parentId) append(object, 0, new Set());
+    for (const object of [...this.objects].reverse()) {
+      if (!object.parentId) append(object, 0, true, new Set());
+    }
     return rows;
+  }
+
+  trackByObjectId(_index: number, row: VisibleLayerRow): string {
+    return row.object.id;
   }
 
   toggleGroup(event: PointerEvent, id: string): void {

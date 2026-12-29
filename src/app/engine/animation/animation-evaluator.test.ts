@@ -62,6 +62,41 @@ test('nested groups compose transforms, opacity, visibility, and lifetime withou
   assert.equal(project.objects[2]?.opacity, 0.8);
 });
 
+test('group visibility composes with each descendant visibility without changing local flags', () => {
+  const project = createDemoProject();
+  const first = { ...project.objects[0]!, id: 'first', parentId: 'outer', visible: true };
+  const individuallyHidden = {
+    ...project.objects[1]!,
+    id: 'individually-hidden',
+    parentId: 'inner',
+    visible: false,
+  };
+  const outer = { ...project.objects[1]!, id: 'outer', kind: 'group' as const, visible: false };
+  const inner = {
+    ...project.objects[1]!,
+    id: 'inner',
+    kind: 'group' as const,
+    parentId: 'outer',
+    visible: true,
+  };
+  const second = { ...project.objects[2]!, id: 'second', parentId: 'inner', visible: true };
+  project.objects = [outer, inner, first, individuallyHidden, second];
+
+  const hiddenStates = evaluateScene(project, 0);
+  assert.equal(hiddenStates.find((object) => object.id === 'outer')?.visible, false);
+  assert.equal(hiddenStates.find((object) => object.id === 'inner')?.visible, false);
+  assert.equal(hiddenStates.find((object) => object.id === 'first')?.visible, false);
+  assert.equal(hiddenStates.find((object) => object.id === 'individually-hidden')?.visible, false);
+
+  outer.visible = true;
+  const restoredStates = evaluateScene(project, 0);
+  assert.equal(restoredStates.find((object) => object.id === 'inner')?.visible, true);
+  assert.equal(restoredStates.find((object) => object.id === 'first')?.visible, true);
+  assert.equal(restoredStates.find((object) => object.id === 'second')?.visible, true);
+  assert.equal(restoredStates.find((object) => object.id === 'individually-hidden')?.visible, false);
+  assert.equal(individuallyHidden.visible, false);
+});
+
 test('text progress uses keyframes deterministically and does not change legacy text content', () => {
   const project = createDemoProject();
   const object = {

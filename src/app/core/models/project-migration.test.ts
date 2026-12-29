@@ -35,6 +35,14 @@ function legacyTriangle() {
   };
 }
 
+test('older projects default missing object visibility to active', () => {
+  const objectWithoutVisibility: Record<string, unknown> = { ...legacyTriangle() };
+  delete objectWithoutVisibility['visible'];
+  const project = parseProjectData({ ...baseProject, objects: [objectWithoutVisibility] });
+
+  assert.equal(project.objects[0]?.visible, true);
+});
+
 test('legacy triangles migrate to three stable editable points without changing their shape data', () => {
   const project = parseProjectData({ ...baseProject, objects: [legacyTriangle()] });
   const triangle = project.objects[0]!;

@@ -302,6 +302,33 @@ lae-timeline-panel {
   min-width: 17px;
   padding-inline: 2px;
 }
+.layer .visibility-toggle {
+  display: grid;
+  flex: 0 0 25px;
+  width: 25px;
+  height: 25px;
+  min-width: 25px;
+  min-height: 25px;
+  padding: 2px;
+  place-items: center;
+}
+.visibility-toggle:focus-visible {
+  outline: 1px solid #a99aff;
+  outline-offset: -1px;
+}
+.visibility-icon {
+  display: block;
+  width: 19px;
+  height: 19px;
+}
+.layer.visibility-hidden .visibility-toggle,
+.layer.visibility-hidden .kind,
+.layer.visibility-hidden .layer-name,
+.layer.visibility-inherited-hidden .visibility-toggle,
+.layer.visibility-inherited-hidden .kind,
+.layer.visibility-inherited-hidden .layer-name {
+  opacity: 0.48;
+}
 .layer .group-expander {
   color: #b7fff2;
   font-size: 15px;

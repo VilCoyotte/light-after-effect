@@ -49,16 +49,18 @@ export function parseProjectData(value: unknown): Project {
   if (![value['width'], value['height'], value['fps'], value['duration']].every(isPositiveFiniteNumber)) {
     throw new Error('Project dimensions, frame rate and duration must be positive numbers.');
   }
-  if (!Array.isArray(value['objects']) || !value['objects'].every(isSceneObject)) {
+  if (!Array.isArray(value['objects']) || !value['objects'].every(isRecord)) {
     throw new Error('Project contains an invalid scene object.');
   }
+  const objectValues = (value['objects'] as Record<string, unknown>[]).map((object) =>
+    object['visible'] === undefined ? { ...object, visible: true } : object,
+  );
+  if (!objectValues.every(isSceneObject)) throw new Error('Project contains an invalid scene object.');
   if (!Array.isArray(value['actions'])) {
     throw new Error('Project contains an invalid animation action.');
   }
   const projectDuration = value['duration'] as number;
-  const parsedObjects = (value['objects'] as unknown as Record<string, unknown>[])
-    .map(migrateGeometryPoints)
-    .map(migrateStrokeProperties);
+  const parsedObjects = objectValues.map(migrateGeometryPoints).map(migrateStrokeProperties);
   const actions =
     value['version'] === 1
       ? migrateLegacyActions(value['actions'], projectDuration)
