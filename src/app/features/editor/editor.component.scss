@@ -118,6 +118,37 @@
   flex: 0 0 auto;
 }
 
+.help-menu-control {
+  position: relative;
+  flex: 0 0 auto;
+}
+.help-menu {
+  position: absolute;
+  z-index: 20;
+  top: calc(100% + 6px);
+  right: 0;
+  display: grid;
+  min-width: 220px;
+  padding: 6px;
+  border: 1px solid #44434f;
+  border-radius: 8px;
+  background: #22212a;
+  box-shadow: 0 10px 24px rgb(0 0 0 / 35%);
+}
+.help-menu button,
+.help-menu label {
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+}
+.help-menu label {
+  padding: 5px 8px;
+  color: #c9c7d2;
+  font-size: 12px;
+}
+
 .shape-tool-menu {
   position: fixed;
   z-index: 5;

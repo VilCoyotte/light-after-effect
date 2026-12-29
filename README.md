@@ -40,7 +40,9 @@ Engine tests are compiled to the system temporary directory and run with `node -
 - Move, rotate, scale, opacity, bounce, pulse, shake, and typewriter actions with linear and easing interpolation.
 - Progressive drawing and erasing for vector outlines, with normal or reverse direction and keyframed timeline animation; closed-shape fills remain independent.
 - Movable and resizable animation blocks in the timeline.
-- A ready-to-play demo, and JSON project opening and saving with data validation.
+- The localized 30-second planetary-system showcase, with a 1920 × 1080 composition at 30 FPS, grouped planets, vector geometry, embedded original SVG artwork, and time-based text, stroke, transform, and lifetime animations.
+- An interactive onboarding flow with 12 chapters, automatically replayable editor demonstrations, guided actions, and a Help menu entry. The onboarding works offline, can be hidden at startup, and uses an isolated demo copy so quitting restores the previous project and undo/redo history.
+- JSON project opening and saving with data validation.
 - Transparent PNG sequence export at composition resolution in desktop mode.
 - Video export from Angular using local FFmpeg: MOV/QTRLE with an alpha channel and MP4/H.264, with progress, cancellation, and download.
 - A transparent or colored composition background, independent of the editing checkerboard.
@@ -57,3 +59,5 @@ Engine tests are compiled to the system temporary directory and run with `node -
 The interface is available in English, French, and Spanish. On first launch it follows the operating system language when supported and otherwise uses English. Use the language selector in the top toolbar, or the Electron **Language** menu, to choose Automatic, Français, English, or Español. The choice is stored as a local application preference and is not written into project files. All translation resources are bundled locally, so language switching works offline.
 
 Check locale keys and interpolation parameters with `npm run test:translations`.
+
+The welcome panel appears on first use and offers the tutorial or free exploration of the showcase. The tutorial is always available from **Help → Interactive tutorial**. Its startup prompt preference is local to the application; changing UI language does not rewrite text in a project that is already open.

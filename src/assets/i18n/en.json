@@ -112,7 +112,8 @@
     "language": "Language",
     "auto": "Automatic — system language",
     "quit": "Quit",
-    "groupContext": "Group context"
+    "groupContext": "Group context",
+    "help": "Help"
   },
   "settings": {
     "language": "Language",
@@ -514,5 +515,137 @@
     "transformOpacity": "opacity",
     "animationConflict": "{{first}} overlaps {{second}} on the same property. Adjust the time range to remove this overlap.",
     "selectTextProgressAnimation": "Select the text progress animation in the timeline or inspector."
+  },
+  "tutorial": {
+    "menu": {
+      "start": "Interactive tutorial",
+      "demo": "Open showcase project"
+    },
+    "welcome": {
+      "title": "Welcome to Light After Effect",
+      "body": "Explore a ready-made planetary animation or learn the editor through short demonstrations and hands-on steps.",
+      "start": "Start the tutorial",
+      "explore": "Explore the showcase",
+      "later": "Not now",
+      "dontShow": "Do not show at startup",
+      "showAtStartup": "Show welcome at startup"
+    },
+    "progress": "Chapter {{current}} of {{total}}",
+    "actionComplete": "Nice work. That action is complete; continue whenever you are ready.",
+    "previous": "Previous",
+    "next": "Next",
+    "skip": "Skip step",
+    "quit": "Quit tutorial",
+    "retry": "Try again",
+    "replay": "Replay demonstration",
+    "conclusion": {
+      "title": "You are ready to explore",
+      "body": "You have discovered the editor, timeline, precision tools, project history and export workflow. The showcase remains available from Help.",
+      "explore": "Explore the edited showcase",
+      "restart": "Restart tutorial",
+      "newProject": "Create a new project",
+      "openProject": "Open a project",
+      "saveAs": "Keep this version with Save As"
+    },
+    "chapters": {
+      "discovery": {
+        "title": "Discover Light After Effect",
+        "intro": "This editor brings scene composition, animation and export into one local workspace. The project is a 1920 × 1080 planetary science animation at 30 frames per second.",
+        "demoTitle": "Discover Light After Effect",
+        "demo": "Watch the title, central star and orbital scene appear as the playhead moves.",
+        "practiceTitle": "Explore the interface",
+        "practice": "Select an object in the layer list or on the canvas."
+      },
+      "navigation": {
+        "title": "Navigate and select",
+        "intro": "The layer panel and canvas address the same objects. Selection, multi-selection and view navigation are separate from animation data. Select one or several objects by clicking or dragging a selection rectangle. Layer visibility and object locks are independent of selection. Duplicate, copy and paste are available in the editor. Zoom and pan the canvas without changing scene data; the timeline has its own zoom.",
+        "demoTitle": "Navigate and select",
+        "demo": "The demonstration selects a planet and changes the playhead to show the scene at another moment.",
+        "practiceTitle": "Select a scene object",
+        "practice": "Select a visible planet on the canvas or in the Layers panel."
+      },
+      "creation": {
+        "title": "Create and edit objects",
+        "intro": "Create text, images and native vector shapes from the toolbar. Shapes remain editable in the scene. The scene includes text, an image, an empty annotation layer, rectangles, ellipses, triangles, lines, arrows, polylines, a Bézier curve and a custom polygon. Fills, stroke styles and typography are editable in the inspector.",
+        "demoTitle": "Create and edit objects",
+        "demo": "The tutorial points to the built-in orbital diagram and the shape tools used to create its geometry.",
+        "practiceTitle": "Create a shape",
+        "practice": "Choose a drawing tool, then draw one shape in the workspace."
+      },
+      "transforms": {
+        "title": "Transforms and pivots",
+        "intro": "Position, rotation, scale and opacity can be edited in the inspector or manipulated directly. A pivot defines the center of rotation and scale. Position, rotation, scale and opacity work with direct manipulation and inspector values. Edit an object pivot for rotation and scale; Shift and keyboard controls provide the available geometric constraints and nudges.",
+        "demoTitle": "Transforms and pivots",
+        "demo": "The animated planets illustrate position, rotation and scale changes over time.",
+        "practiceTitle": "Change a position",
+        "practice": "Select an object and change its X or Y position in the inspector."
+      },
+      "timeline": {
+        "title": "Timeline and keyframes",
+        "intro": "Animation blocks and keyframes describe changes over time. Scrub the playhead to inspect exact moments. Use playback, scrubbing, animation blocks, keyframes and individual animation locks. Keyframes can be edited directly in the timeline and the current frame remains the source of truth for preview and export.",
+        "demoTitle": "Timeline and keyframes",
+        "demo": "The playhead moves to a moment where title and planet animations overlap.",
+        "practiceTitle": "Add or change a keyframe",
+        "practice": "Select an animation and add a keyframe at the current playhead position."
+      },
+      "geometry": {
+        "title": "Advanced geometry",
+        "intro": "Polylines, Bézier curves and custom polygons expose editable vertices and, for Bézier curves, tangent handles. Point actions can animate vertex positions and Bézier tangent handles independently. Edit vertices in point mode; the complete path remains editable while its stroke is progressively revealed.",
+        "demoTitle": "Advanced geometry",
+        "demo": "The inset includes a Bézier trajectory and a custom polygon rendered by the scene engine.",
+        "practiceTitle": "Edit a geometry point",
+        "practice": "Select a vector object, enter point editing and move one vertex."
+      },
+      "progressive": {
+        "title": "Progressive animation",
+        "intro": "Stroke progress reveals vector paths over time. Text progress reveals text as characters, words or lines. Text progress supports character, word and line units, with reveal, opacity, position, scale and rotation effects. Order and overlap tune the sequence without changing the editable text.",
+        "demoTitle": "Progressive animation",
+        "demo": "The outer orbit is revealed progressively while the heading uses text progress.",
+        "practiceTitle": "Scrub the reveal",
+        "practice": "Move the playhead across the orbit reveal to inspect its changing stroke."
+      },
+      "lifetimes": {
+        "title": "Object lifetimes",
+        "intro": "Lifetime controls define when an object exists. Visibility hides it, opacity makes it transparent, and lifetime removes it outside its time range.",
+        "demoTitle": "Object lifetimes",
+        "demo": "The planets and science inset enter the composition at different moments.",
+        "practiceTitle": "Change a lifetime",
+        "practice": "Select an object and adjust its start or end in the timeline or inspector."
+      },
+      "groups": {
+        "title": "Multiple selection and groups",
+        "intro": "Groups keep related objects together and can be nested. Children inherit their parent transforms while retaining their own animation. Use multi-selection, duplication, copy/paste and nested groups to organize the scene. Expand groups in Layers or Timeline and enter a group to edit its children. Ungrouping is restricted when inherited or animated transforms cannot be preserved.",
+        "demoTitle": "Multiple selection and groups",
+        "demo": "The planetary group rotates as a parent while its planets retain individual animation.",
+        "practiceTitle": "Create a group",
+        "practice": "Select two adjacent objects in the Layers panel and group them."
+      },
+      "precision": {
+        "title": "Precision tools",
+        "intro": "Grid, snapping, smart guides, alignment and distribution help place objects accurately. Their settings are local to the editor. Tune grid spacing, snapping and smart guides; drag guides from the canvas edges. Alignment and distribution use the chosen reference. Arrow-key nudges are screen-consistent and therefore depend on zoom; Shift increases the step. Shift also constrains drawing and supported transforms.",
+        "demoTitle": "Precision tools",
+        "demo": "The diagram shows the precision controls used to align and snap objects.",
+        "practiceTitle": "Try snapping",
+        "practice": "Enable Snap in the precision controls, then move an object."
+      },
+      "history": {
+        "title": "Saving and history",
+        "intro": "Undo and redo track project edits. Save and Save As preserve the project as JSON; opening or saving is never required to finish this tutorial. Undo and redo preserve edits. Save, Save As and Open use the normal project workflow; unsaved-change protection still applies. No personal file is required to complete the tutorial.",
+        "demoTitle": "Saving and history",
+        "demo": "The timeline and history controls remain available while the demo project is edited.",
+        "practiceTitle": "Try undo or redo",
+        "practice": "Make an edit, then use Undo or Redo to verify the change."
+      },
+      "export": {
+        "title": "Export",
+        "intro": "Export PNG images or video in the formats supported by your current browser or desktop runtime. Choose a destination explicitly; this tutorial never exports automatically. PNG image export and MOV with alpha or MP4 with a chosen background depend on available encoders. The dialog exposes filename, size, frame rate, quality, progress and cancellation; no destination is chosen without your action.",
+        "demoTitle": "Export",
+        "demo": "The export dialog lists available formats and settings for this environment.",
+        "practiceTitle": "Open export settings",
+        "practice": "Open the video export dialog. You can close it without exporting."
+      }
+    },
+    "finishDrawing": "Finish or cancel the current drawing before starting the tutorial.",
+    "finishPivot": "Finish or cancel pivot editing before starting the tutorial."
   }
 }

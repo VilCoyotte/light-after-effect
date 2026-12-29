@@ -1,5 +1,15 @@
 # Architecture
 
+## Showcase and interactive tutorial
+
+`src/app/core/models/demo-project.ts` builds the planetary showcase from one shared object/action definition and localized copy for English, French, and Spanish. Technical object/action IDs and animation geometry stay identical across variants. The scene uses local native shapes and an embedded original SVG data URL.
+
+`src/app/features/tutorial/tutorial.service.ts` owns a declarative 12-chapter, 36-step path and progression signals. `tutorial-overlay.component.*` renders welcome, progress, target highlight, navigation and conclusion as UI-only elements. Stable `data-tutorial-target` attributes identify UI targets; guided validation is recorded by the editor only after the associated model operation succeeds. Demonstrations call the editor selection/render/time commands and can be replayed.
+
+The feature matrix is maintained in `docs/TUTORIAL_COVERAGE.md`.
+
+Starting the tutorial snapshots the current project, selection, time, dirty flag and undo/redo stacks, then opens a fresh localized showcase copy. Quitting restores that snapshot and the history stacks. Keeping the demonstration discards only this in-memory return snapshot, leaving the editable demo open. The startup welcome preference is stored in local storage, separate from project JSON. To add a chapter, extend the shared chapter/action definitions and all three `tutorial` locale dictionaries, then keep target IDs and model action validation aligned with the editor operation.
+
 ## Source tree
 
 - `src/app/core/models/` defines the JSON project schema and built-in demonstration scene. These files have no Angular or PixiJS dependency.

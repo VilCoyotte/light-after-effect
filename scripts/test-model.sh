@@ -10,6 +10,7 @@ trap 'rm -rf "$TEMP_OUTPUT"' EXIT
   src/app/engine/rendering/text-unit-layout.test.ts \
   src/app/core/services/video-export-settings.test.ts \
   src/app/core/models/project-migration.test.ts \
+  src/app/core/models/demo-project.test.ts \
   src/app/core/services/language-resolution.test.ts \
   --target ES2022 \
   --module commonjs \
@@ -25,5 +26,6 @@ node --test \
   "$TEMP_OUTPUT/engine/rendering/text-unit-layout.test.js" \
   "$TEMP_OUTPUT/core/services/video-export-settings.test.js" \
   "$TEMP_OUTPUT/core/models/project-migration.test.js" \
+  "$TEMP_OUTPUT/core/models/demo-project.test.js" \
   "$TEMP_OUTPUT/core/services/language-resolution.test.js" \
   electron/services/video-export.test.cjs

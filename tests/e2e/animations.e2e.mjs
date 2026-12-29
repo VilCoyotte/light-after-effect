@@ -200,6 +200,326 @@ try {
     page.evaluate(
       `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) throw new Error('Missing ${selector}'); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`,
     );
+  const mouseClick = async (selector) => {
+    const bounds = await page.evaluate(
+      `(() => { const element = document.querySelector(${JSON.stringify(selector)}); if (!element) throw new Error('Missing ${selector}'); const rect = element.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; })()`,
+    );
+    await page.command('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      ...bounds,
+      button: 'left',
+      clickCount: 1,
+    });
+    await page.command('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      ...bounds,
+      button: 'left',
+      clickCount: 1,
+    });
+  };
+  const mouseClickAt = async ({ x, y }) => {
+    await page.command('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x,
+      y,
+      button: 'left',
+      buttons: 1,
+      clickCount: 1,
+    });
+    await page.command('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x,
+      y,
+      button: 'left',
+      buttons: 0,
+      clickCount: 1,
+    });
+  };
+
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (
+      await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen()`)
+    )
+      break;
+    await delay(50);
+  }
+  const welcome = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { open: app.tutorial.welcomeOpen(), name: app.project.name, size: [app.project.width, app.project.height], duration: app.project.duration, count: app.project.objects.length }; })()`,
+  );
+  assert.equal(welcome.open, true, 'first use presents the welcome dialog');
+  assert.deepEqual(welcome.size, [1920, 1080]);
+  assert.equal(welcome.duration, 30);
+  assert.ok(welcome.count >= 50, 'startup loads the ready-to-edit showcase scene');
+  const personalProjectSnapshot = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return JSON.stringify({ project: app.project, selection: app.selectedObjectIds, time: app.time }); })()`,
+  );
+  await mouseClick('[data-tutorial-action="welcome-start"]');
+  await page.evaluate(`new Promise(resolve => setTimeout(resolve, 120))`);
+  const tutorialStart = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { active: app.tutorial.active(), steps: app.tutorial.stepCount, target: document.querySelector('.tutorial-focus')?.getBoundingClientRect().width }; })()`,
+  );
+  assert.equal(tutorialStart.active, true, 'welcome starts the interactive tutorial');
+  assert.equal(tutorialStart.steps, 36, 'twelve chapters each have presentation, demo, and guided steps');
+  assert.ok(tutorialStart.target > 0, 'tutorial highlight has a visible target bounds');
+  await click('[data-tutorial-action="next"]');
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (
+      await page.evaluate(
+        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === 1`,
+      )
+    )
+      break;
+    await delay(50);
+  }
+  const demoRunId = await page.evaluate(
+    `window.ng.getComponent(document.querySelector('lae-root')).tutorial.demoRunId()`,
+  );
+  await click('[data-tutorial-action="replay"]');
+  const replayedDemo = await page.evaluate(
+    `window.ng.getComponent(document.querySelector('lae-root')).tutorial.demoRunId()`,
+  );
+  assert.equal(replayedDemo, demoRunId + 1, 'automatic demonstration can be replayed');
+  await delay(200);
+  const demoNextButton = await page.evaluate(
+    `(() => { const button = document.querySelector('[data-tutorial-action="next"]'); return { exists: !!button, text: button?.textContent?.trim(), disabled: button?.disabled, bounds: button?.getBoundingClientRect().toJSON() }; })()`,
+  );
+  assert.ok(demoNextButton.exists && !demoNextButton.disabled, JSON.stringify(demoNextButton));
+  await click('[data-tutorial-action="next"]');
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (
+      await page.evaluate(
+        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === 2`,
+      )
+    )
+      break;
+    await delay(50);
+  }
+  const afterDemoNext = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { index: app.tutorial.currentIndex(), active: app.tutorial.active(), step: app.tutorial.step()?.id }; })()`,
+  );
+  assert.equal(afterDemoNext.index, 2, `Next should open the guided step: ${JSON.stringify(afterDemoNext)}`);
+  await page.evaluate(
+    `document.querySelector('.layer[data-object-id="planet-group"]').scrollIntoView({ block: 'center' })`,
+  );
+  await page.evaluate(`new Promise(requestAnimationFrame)`);
+  const layerHitTarget = await page.evaluate(
+    `(() => { const row = document.querySelector('.layer[data-object-id="planet-group"]'); const label = row.querySelector('.layer-name'); const rect = label.getBoundingClientRect(); const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2); return { hit: hit?.className, card: document.querySelector('.step-card')?.getBoundingClientRect().toJSON(), row: row.getBoundingClientRect().toJSON(), label: rect.toJSON(), target: document.querySelector('[data-tutorial-target="layers"]')?.getBoundingClientRect().toJSON(), step: document.querySelector('#tutorial-step-title')?.textContent?.trim() }; })()`,
+  );
+  assert.ok(
+    !String(layerHitTarget.hit).includes('tutorial-card'),
+    `tutorial popup does not intercept the layer row: ${JSON.stringify(layerHitTarget)}`,
+  );
+  await mouseClick('.layer[data-object-id="planet-group"] .layer-name');
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (
+      await page.evaluate(
+        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.actionValidated() && Boolean([...document.querySelectorAll('[data-tutorial-action="next"]')].find(element => element.getBoundingClientRect().width > 0))`,
+      )
+    )
+      break;
+    await delay(50);
+  }
+  const guidedResult = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { validated: app.tutorial.actionValidated(), step: app.tutorial.step(), selected: app.selectedObjectIds, nextVisible: [...document.querySelectorAll('[data-tutorial-action="next"]')].some(element => element.getBoundingClientRect().width > 0) }; })()`,
+  );
+  assert.equal(
+    guidedResult.validated,
+    true,
+    `guided selection step validates an actual layer selection: ${JSON.stringify({ ...guidedResult, layerHitTarget })}`,
+  );
+  assert.equal(guidedResult.nextVisible, true, 'Next appears visibly after selecting an object from Layers');
+  await click('[data-tutorial-action="next"]');
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (
+      await page.evaluate(
+        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === 3`,
+      )
+    )
+      break;
+    await delay(50);
+  }
+  assert.equal(
+    await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex()`),
+    3,
+    'Next advances from the selection step to step 4',
+  );
+  await click('[data-tutorial-action="previous"]');
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (
+      await page.evaluate(
+        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === 2`,
+      )
+    )
+      break;
+    await delay(50);
+  }
+  await page.evaluate(
+    `document.querySelector('.layer[data-object-id="title"] .layer-name').scrollIntoView({ block: 'center' })`,
+  );
+  await page.evaluate(`new Promise(requestAnimationFrame)`);
+  await mouseClick('.layer[data-object-id="title"] .layer-name');
+  const secondLayerSelection = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const label = document.querySelector('.layer[data-object-id="title"] .layer-name'); const rect = label.getBoundingClientRect(); return { validated: app.tutorial.actionValidated(), selected: app.selectedId, hit: document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)?.className, card: document.querySelector('.step-card')?.getBoundingClientRect().toJSON() }; })()`,
+  );
+  assert.equal(
+    secondLayerSelection.validated,
+    true,
+    `selecting another layer from the guided step: ${JSON.stringify(secondLayerSelection)}`,
+  );
+  await click('[data-tutorial-action="next"]');
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (
+      await page.evaluate(
+        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === 3`,
+      )
+    )
+      break;
+    await delay(50);
+  }
+  await click('[data-tutorial-action="previous"]');
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (
+      await page.evaluate(
+        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === 2`,
+      )
+    )
+      break;
+    await delay(50);
+  }
+  await page.evaluate(`new Promise(requestAnimationFrame)`);
+  await click('[data-tutorial-action="retry"]');
+  assert.equal(
+    await page.evaluate(
+      `window.ng.getComponent(document.querySelector('lae-root')).tutorial.actionValidated()`,
+    ),
+    false,
+    'Try again keeps the guided action pending',
+  );
+  const canvasPlanet = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.project.objects.find(item => item.id === 'orb'); const bounds = app.renderer.getObjectScreenBounds(object); const rect = document.querySelector('canvas').getBoundingClientRect(); return { x: rect.left + (bounds.left + bounds.right) / 2, y: rect.top + (bounds.top + bounds.bottom) / 2 }; })()`,
+  );
+  await mouseClickAt(canvasPlanet);
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (
+      await page.evaluate(
+        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.actionValidated() && Boolean([...document.querySelectorAll('[data-tutorial-action="next"]')].find(element => element.getBoundingClientRect().width > 0))`,
+      )
+    )
+      break;
+    await delay(50);
+  }
+  const canvasSelectionResult = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { validated: app.tutorial.actionValidated(), selected: app.selectedId, nextVisible: [...document.querySelectorAll('[data-tutorial-action="next"]')].some(element => element.getBoundingClientRect().width > 0) }; })()`,
+  );
+  assert.deepEqual(
+    canvasSelectionResult,
+    { validated: true, selected: 'orb', nextVisible: true },
+    'a real canvas click on a different object validates and reveals Next',
+  );
+  await click('[data-tutorial-action="next"]');
+  await click('[data-tutorial-action="previous"]');
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (
+      await page.evaluate(
+        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === 2`,
+      )
+    )
+      break;
+    await delay(50);
+  }
+  await page.evaluate(`new Promise(requestAnimationFrame)`);
+  await mouseClickAt(canvasPlanet);
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (
+      await page.evaluate(
+        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.actionValidated()`,
+      )
+    )
+      break;
+    await delay(50);
+  }
+  const alreadySelectedResult = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { validated: app.tutorial.actionValidated(), selected: app.selectedId, nextVisible: [...document.querySelectorAll('[data-tutorial-action="next"]')].some(element => element.getBoundingClientRect().width > 0) }; })()`,
+  );
+  assert.equal(
+    alreadySelectedResult.validated,
+    true,
+    `clicking the already-selected canvas object validates and reveals Next: ${JSON.stringify(alreadySelectedResult)}`,
+  );
+  assert.equal(alreadySelectedResult.selected, 'orb');
+  assert.equal(alreadySelectedResult.nextVisible, true);
+  const tutorialIndexBeforeLanguageChange = await page.evaluate(
+    `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex()`,
+  );
+  await setSelect('.language-control select', 'en');
+  assert.deepEqual(
+    await page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { index: app.tutorial.currentIndex(), title: document.querySelector('#tutorial-step-title')?.textContent?.trim() }; })()`,
+    ),
+    { index: tutorialIndexBeforeLanguageChange, title: 'Explore the interface' },
+    'changing language translates the active step without resetting progress',
+  );
+  await setSelect('.language-control select', 'fr');
+  await mouseClick('[data-tutorial-action="quit"]');
+  const afterTutorialExit = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return JSON.stringify({ project: app.project, selection: app.selectedObjectIds, time: app.time }); })()`,
+  );
+  assert.equal(
+    afterTutorialExit,
+    personalProjectSnapshot,
+    'quitting tutorial restores the original project and editing state',
+  );
+
+  await click('.help-menu-control > button');
+  await click('[data-help-action="tutorial"]');
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).tutorial.active()`))
+      break;
+    await delay(50);
+  }
+  await click('[data-tutorial-action="next"]');
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (
+      await page.evaluate(
+        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === 1`,
+      )
+    )
+      break;
+    await delay(50);
+  }
+  await click('[data-tutorial-action="next"]');
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (
+      await page.evaluate(
+        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === 2`,
+      )
+    )
+      break;
+    await delay(50);
+  }
+  await page.evaluate(
+    `document.querySelector('.layer[data-object-id="title"] .layer-name').scrollIntoView({ block: 'center' })`,
+  );
+  await page.evaluate(`new Promise(requestAnimationFrame)`);
+  await mouseClick('.layer[data-object-id="title"] .layer-name');
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (
+      await page.evaluate(
+        `Boolean([...document.querySelectorAll('[data-tutorial-action="next"]')].find(element => element.getBoundingClientRect().width > 0))`,
+      )
+    )
+      break;
+    await delay(50);
+  }
+  assert.equal(
+    await page.evaluate(
+      `Boolean([...document.querySelectorAll('[data-tutorial-action="next"]')].find(element => element.getBoundingClientRect().width > 0))`,
+    ),
+    true,
+    'a new tutorial session validates a real layer selection and shows Next',
+  );
+  await click('[data-tutorial-action="quit"]');
+
   const projectBeforeLanguageSwitch = await page.evaluate(
     `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { objectIds: app.project.objects.map(object => object.id), selection: [...app.selectedObjectIds], time: app.time, undoCount: app.undoHistory.length }; })()`,
   );
@@ -254,6 +574,19 @@ try {
   await page.command('Page.reload');
   await reloadFinished;
   await waitForApp(page);
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (
+      await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen()`)
+    )
+      break;
+    await delay(50);
+  }
+  assert.equal(
+    await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen()`),
+    true,
+    'the welcome prompt remains enabled after dismissing it temporarily',
+  );
+  await click('[data-tutorial-action="welcome-later"]');
   assert.deepEqual(
     await page.evaluate(
       `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { language: app.i18n.language(), preference: app.i18n.preference() }; })()`,
@@ -261,6 +594,35 @@ try {
     { language: 'fr', preference: 'fr' },
     'a manually selected language survives an application reload',
   );
+  await click('.help-menu-control > button');
+  assert.equal(
+    await page.evaluate(`document.querySelector('.help-menu input[type="checkbox"]').checked`),
+    true,
+    'Help exposes the enabled startup welcome preference',
+  );
+  await click('.help-menu input[type="checkbox"]');
+  assert.equal(await page.evaluate(`localStorage.getItem('lae.tutorialWelcomeEnabled')`), 'false');
+  const disabledWelcomeReload = page.waitForEvent('Page.loadEventFired');
+  await page.command('Page.reload');
+  await disabledWelcomeReload;
+  await waitForApp(page);
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (
+      await page.evaluate(
+        `window.ng.getComponent(document.querySelector('lae-root')).project.duration === 30`,
+      )
+    )
+      break;
+    await delay(50);
+  }
+  assert.equal(
+    await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen()`),
+    false,
+    'disabled startup welcome stays hidden after reload',
+  );
+  await click('.help-menu-control > button');
+  await click('.help-menu input[type="checkbox"]');
+  assert.equal(await page.evaluate(`localStorage.getItem('lae.tutorialWelcomeEnabled')`), 'true');
   await click('.video-export-trigger');
   const videoDialogState = await page.evaluate(
     `(async () => { const app = window.ng.getComponent(document.querySelector('lae-root')); for (let attempt = 0; attempt < 100 && app.videoToolsChecking; attempt++) await new Promise(resolve => setTimeout(resolve, 50)); const select = document.querySelector('.video-export-options select'); return { visible: Boolean(document.querySelector('.video-export-dialog')), selectedFormat: select?.value, formatOptions: [...(select?.options ?? [])].map(option => ({ value: option.value, selected: option.selected, text: option.textContent })), componentFormat: app.videoFormat, selectedResolution: document.querySelectorAll('.video-export-options select')[1]?.value, selectedFps: document.querySelectorAll('.video-export-options select')[2]?.value, browserFormats: app.browserVideoFormats, desktopMode: app.videoExportDesktopMode, encoderAvailable: app.videoTools?.available }; })()`,
@@ -289,7 +651,7 @@ try {
     `(() => { const originalFetch = window.fetch.bind(window); window.fetch = async (input, init) => { if (typeof input === 'string' && input.endsWith('/api/video-export/sessions') && init?.method === 'POST') window.__laeExportRequest = JSON.parse(init.body); const response = await originalFetch(input, init); if (typeof input === 'string' && input.endsWith('/api/video-export/sessions') && init?.method === 'POST') window.__laeSessionReply = await response.clone().json(); return response; }; })()`,
   );
   const originalProjectDuration = await page.evaluate(
-    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const duration = app.project.duration; app.project.duration = 0.1; app.videoFps = 24; app.changeDetector.detectChanges(); return duration; })()`,
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const duration = app.project.duration; const backgroundColor = app.project.backgroundColor; app.project.backgroundColor = null; app.project.duration = 0.1; app.videoFps = 24; app.changeDetector.detectChanges(); return { duration, backgroundColor }; })()`,
   );
   await click('.video-export-actions button.primary');
   const browserExportState = await page.evaluate(
@@ -369,7 +731,7 @@ try {
     'visible scene content remains present in the transparent browser MOV',
   );
   await page.evaluate(
-    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); app.project.duration = ${originalProjectDuration}; app.videoExportOpen = false; app.changeDetector.detectChanges(); })()`,
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); app.project.duration = ${originalProjectDuration.duration}; app.project.backgroundColor = ${JSON.stringify(originalProjectDuration.backgroundColor)}; app.videoExportOpen = false; app.changeDetector.detectChanges(); })()`,
   );
   const appState = () =>
     page.evaluate(

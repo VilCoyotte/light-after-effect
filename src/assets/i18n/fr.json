@@ -112,7 +112,8 @@
     "language": "Langue",
     "auto": "Automatique — langue du système",
     "quit": "Quitter",
-    "groupContext": "Contexte du groupe"
+    "groupContext": "Contexte du groupe",
+    "help": "Aide"
   },
   "settings": {
     "language": "Langue",
@@ -514,5 +515,137 @@
     "transformOpacity": "l’opacité",
     "animationConflict": "{{first}} chevauche {{second}} sur une même propriété. Modifiez la plage temporelle pour supprimer ce chevauchement.",
     "selectTextProgressAnimation": "Sélectionnez l’animation de progression du texte dans la timeline ou l’inspecteur."
+  },
+  "tutorial": {
+    "menu": {
+      "start": "Tutoriel interactif",
+      "demo": "Ouvrir le projet de démonstration"
+    },
+    "welcome": {
+      "title": "Bienvenue dans Light After Effect",
+      "body": "Explorez une animation planétaire prête à l’emploi ou découvrez l’éditeur avec de courtes démonstrations et des manipulations guidées.",
+      "start": "Commencer le tutoriel",
+      "explore": "Explorer la démonstration",
+      "later": "Plus tard",
+      "dontShow": "Ne plus afficher au démarrage",
+      "showAtStartup": "Afficher l’accueil au démarrage"
+    },
+    "progress": "Chapitre {{current}} sur {{total}}",
+    "actionComplete": "Très bien. Cette action est terminée ; poursuivez quand vous le souhaitez.",
+    "previous": "Précédent",
+    "next": "Suivant",
+    "skip": "Passer cette étape",
+    "quit": "Quitter le tutoriel",
+    "retry": "Réessayer",
+    "replay": "Rejouer la démonstration",
+    "conclusion": {
+      "title": "Vous pouvez explorer librement",
+      "body": "Vous avez découvert l’éditeur, la timeline, les outils de précision, l’historique et l’export. Le projet de démonstration reste accessible depuis Aide.",
+      "explore": "Explorer la démonstration modifiée",
+      "restart": "Recommencer le tutoriel",
+      "newProject": "Créer un nouveau projet",
+      "openProject": "Ouvrir un projet",
+      "saveAs": "Conserver cette version avec Sauvegarder sous"
+    },
+    "chapters": {
+      "discovery": {
+        "title": "Découvrir Light After Effect",
+        "intro": "Cet éditeur réunit composition, animation et export dans un espace de travail local. Le projet est une animation scientifique planétaire en 1920 × 1080 à 30 images par seconde.",
+        "demoTitle": "Découvrir Light After Effect",
+        "demo": "Observez le titre, l’étoile centrale et le système orbital au fil de la tête de lecture.",
+        "practiceTitle": "Explorer l’interface",
+        "practice": "Sélectionnez un objet dans la liste des calques ou sur le canvas."
+      },
+      "navigation": {
+        "title": "Naviguer et sélectionner",
+        "intro": "Le panneau des calques et le canvas donnent accès aux mêmes objets. La sélection multiple et la navigation de la vue restent indépendantes des animations. Sélectionnez un ou plusieurs objets par clic ou rectangle de sélection. La visibilité des calques et le verrouillage des objets sont indépendants de la sélection. Dupliquer, copier et coller sont disponibles. Zoomez et déplacez la vue sans modifier la scène ; la timeline possède son propre zoom.",
+        "demoTitle": "Naviguer et sélectionner",
+        "demo": "La démonstration sélectionne une planète et déplace la tête de lecture.",
+        "practiceTitle": "Sélectionner un objet",
+        "practice": "Sélectionnez une planète visible sur le canvas ou dans le panneau Calques."
+      },
+      "creation": {
+        "title": "Créer et modifier des objets",
+        "intro": "Créez des textes, images et formes vectorielles depuis la barre d’outils. Les formes restent modifiables dans la scène. La scène contient du texte, une image, un calque vide d’annotations, des rectangles, ellipses, triangles, lignes, flèches, polylignes, une courbe de Bézier et un polygone personnalisé. Les remplissages, styles de contour et propriétés typographiques se règlent dans l’inspecteur.",
+        "demoTitle": "Créer et modifier des objets",
+        "demo": "Le tutoriel montre le schéma orbital intégré et les outils qui servent à créer ses formes.",
+        "practiceTitle": "Créer une forme",
+        "practice": "Choisissez un outil de dessin, puis dessinez une forme dans l’espace de travail."
+      },
+      "transforms": {
+        "title": "Transformations et pivots",
+        "intro": "La position, la rotation, l’échelle et l’opacité se modifient dans l’inspecteur ou directement. Le pivot définit le centre de rotation et d’échelle. La position, la rotation, l’échelle et l’opacité se manipulent directement ou dans l’inspecteur. Modifiez le pivot pour la rotation et l’échelle ; Maj et les flèches du clavier appliquent les contraintes et déplacements disponibles.",
+        "demoTitle": "Transformations et pivots",
+        "demo": "Les planètes animées illustrent la position, la rotation et l’échelle dans le temps.",
+        "practiceTitle": "Modifier une position",
+        "practice": "Sélectionnez un objet et modifiez sa position X ou Y dans l’inspecteur."
+      },
+      "timeline": {
+        "title": "Timeline et images clés",
+        "intro": "Les blocs d’animation et les images clés décrivent les changements dans le temps. Déplacez la tête de lecture pour inspecter un instant précis. Utilisez la lecture, le scrubbing, les blocs d’animation, les images clés et leur verrouillage individuel. Les images clés se modifient dans la timeline ; le temps courant reste la source commune de l’aperçu et de l’export.",
+        "demoTitle": "Timeline et images clés",
+        "demo": "La tête de lecture rejoint un instant où le titre et les planètes s’animent ensemble.",
+        "practiceTitle": "Ajouter ou modifier une image clé",
+        "practice": "Sélectionnez une animation et ajoutez une image clé à la position actuelle de la tête de lecture."
+      },
+      "geometry": {
+        "title": "Géométrie avancée",
+        "intro": "Les polylignes, courbes de Bézier et polygones personnalisés exposent leurs sommets. Les courbes de Bézier possèdent aussi des poignées de tangente. Les animations de points modifient indépendamment la position des sommets et les poignées de tangente de Bézier. Le mode points permet leur édition ; le tracé complet reste éditable pendant sa révélation progressive.",
+        "demoTitle": "Géométrie avancée",
+        "demo": "L’encart comprend une trajectoire de Bézier et un polygone personnalisé rendu par la scène.",
+        "practiceTitle": "Modifier un point géométrique",
+        "practice": "Sélectionnez une forme vectorielle, activez la modification des points et déplacez un sommet."
+      },
+      "progressive": {
+        "title": "Animations progressives",
+        "intro": "La progression du tracé révèle les contours au fil du temps. La progression du texte le révèle par caractère, mot ou ligne. La progression du texte utilise les unités caractère, mot et ligne, avec les effets révélation, opacité, position, échelle et rotation. L’ordre et le chevauchement règlent la séquence sans modifier le texte éditable.",
+        "demoTitle": "Animations progressives",
+        "demo": "L’orbite extérieure se dessine progressivement et le titre utilise la progression du texte.",
+        "practiceTitle": "Parcourir le tracé",
+        "practice": "Déplacez la tête de lecture sur la révélation de l’orbite pour voir le contour évoluer."
+      },
+      "lifetimes": {
+        "title": "Durées de vie",
+        "intro": "La durée de vie définit quand un objet existe. La visibilité le masque, l’opacité le rend transparent et la durée de vie le retire hors de sa plage temporelle.",
+        "demoTitle": "Durées de vie",
+        "demo": "Les planètes et l’encart scientifique apparaissent à des moments différents.",
+        "practiceTitle": "Modifier une durée de vie",
+        "practice": "Sélectionnez un objet et ajustez son début ou sa fin dans la timeline ou l’inspecteur."
+      },
+      "groups": {
+        "title": "Sélection multiple et groupes",
+        "intro": "Les groupes rassemblent des objets et peuvent être imbriqués. Les enfants héritent des transformations du parent tout en gardant leurs animations. La sélection multiple, la duplication, le copier-coller et les groupes imbriqués organisent la scène. Dépliez les groupes dans Calques ou Timeline et entrez dans un groupe pour modifier ses enfants. La dissociation est limitée si les transformations héritées ou animées ne peuvent pas être conservées.",
+        "demoTitle": "Sélection multiple et groupes",
+        "demo": "Le groupe planétaire tourne comme parent, tandis que les planètes gardent leurs animations individuelles.",
+        "practiceTitle": "Créer un groupe",
+        "practice": "Sélectionnez deux objets adjacents dans Calques et groupez-les."
+      },
+      "precision": {
+        "title": "Outils de précision",
+        "intro": "La grille, le magnétisme, les guides intelligents, l’alignement et la distribution aident à positionner précisément les objets. Réglez l’espacement de la grille, le magnétisme et les guides intelligents ; faites glisser un guide depuis le bord du canvas. L’alignement et la distribution utilisent le référentiel choisi. Les flèches déplacent d’une distance visuelle constante, donc dépendante du zoom ; Maj augmente le pas et contraint aussi le dessin ou certaines transformations.",
+        "demoTitle": "Outils de précision",
+        "demo": "Le schéma montre les commandes de précision utilisées pour aligner et aimanter les objets.",
+        "practiceTitle": "Essayer le magnétisme",
+        "practice": "Activez Magnétisme dans les outils de précision, puis déplacez un objet."
+      },
+      "history": {
+        "title": "Sauvegarde et historique",
+        "intro": "Annuler et rétablir suivent les modifications. Sauvegarder et Sauvegarder sous conservent le projet au format JSON ; aucun enregistrement n’est imposé ici. Annuler et Rétablir conservent les modifications. Sauvegarder, Sauvegarder sous et Ouvrir suivent le fonctionnement habituel ; la protection des changements non sauvegardés s’applique toujours. Aucun fichier personnel n’est requis pour finir le tutoriel.",
+        "demoTitle": "Sauvegarde et historique",
+        "demo": "La timeline et l’historique restent disponibles pendant l’édition de la démonstration.",
+        "practiceTitle": "Essayer Annuler ou Rétablir",
+        "practice": "Effectuez une modification, puis utilisez Annuler ou Rétablir pour vérifier son effet."
+      },
+      "export": {
+        "title": "Export",
+        "intro": "Exportez des images PNG ou une vidéo dans les formats disponibles dans le navigateur ou l’application desktop. Choisissez explicitement une destination ; aucun export ne démarre ici. L’export PNG, le MOV avec alpha et le MP4 sur fond choisi dépendent des encodeurs disponibles. La fenêtre propose nom, dimensions, fréquence, qualité, progression et annulation ; aucun fichier ne sera choisi sans votre action.",
+        "demoTitle": "Export",
+        "demo": "La fenêtre d’export présente les formats et réglages disponibles dans cet environnement.",
+        "practiceTitle": "Ouvrir les réglages d’export",
+        "practice": "Ouvrez la fenêtre d’export vidéo. Vous pouvez la refermer sans exporter."
+      }
+    },
+    "finishDrawing": "Terminez ou annulez le dessin en cours avant de démarrer le tutoriel.",
+    "finishPivot": "Terminez ou annulez la modification du pivot avant de démarrer le tutoriel."
   }
 }

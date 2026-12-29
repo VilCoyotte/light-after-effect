@@ -147,3 +147,11 @@ Ne pas poursuivre automatiquement sur une autre fonctionnalité après la livrai
 - Translation resources must be local and work offline. Keep the automatic system-language preference distinct from the resolved display language.
 - Check new and changed UI in all three languages. Longer French and Spanish labels must not introduce clipping, overlap, inaccessible controls, or unnecessary horizontal scrolling.
 - A language change must not mutate project data or reset editing, playback, navigation, or history state.
+
+## Showcase and tutorial maintenance
+
+- When changing an editor feature, check whether a tutorial chapter, demonstration target, or guided action uses it.
+- Evaluate important new features for inclusion in the tutorial without expanding chapters for minor implementation details.
+- Keep tutorial copy in all three locale files and preserve stable tutorial step IDs and `data-tutorial-target` identifiers.
+- Do not change the localized showcase geometry or animation data without checking all language variants and rendering representative times.
+- Guided steps must validate the completed editor operation, not merely a click. Tutorial overlays must remain UI-only and never enter project exports.

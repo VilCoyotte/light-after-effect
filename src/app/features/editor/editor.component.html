@@ -1,5 +1,5 @@
 <div class="app-shell" [class.pivot-editing]="pivotEditing" [style.--timeline-height.px]="timelineHeight">
-  <header class="topbar">
+  <header class="topbar" data-tutorial-target="toolbar">
     <div class="brand">
       <img class="logo" src="assets/branding/logo.png" alt="" aria-hidden="true" />
       <b>light<span> after effect</span></b>
@@ -26,6 +26,7 @@
         <button
           #shapeMenuButton
           type="button"
+          data-tutorial-target="shape-tool"
           title="{{ 'tools.shape' | translate }}"
           [attr.aria-expanded]="shapeMenuOpen"
           (click)="addShape()"
@@ -61,13 +62,21 @@
       <button class="export" (click)="exportPng()">{{ 'tools.exportPng' | translate }}</button>
       <button
         class="export video-export-trigger"
+        data-tutorial-target="export"
         type="button"
         title="{{ 'tools.exportVideo' | translate }}"
         (click)="openVideoExport()"
       >
         {{ 'tools.exportVideo' | translate }}
       </button>
-      <button title="{{ 'common.cancel' | translate }}" [disabled]="!canUndo" (click)="undo()">↶</button>
+      <button
+        data-tutorial-target="undo"
+        title="{{ 'common.cancel' | translate }}"
+        [disabled]="!canUndo"
+        (click)="undo()"
+      >
+        ↶
+      </button>
       <button title="{{ 'tools.redo' | translate }}" [disabled]="!canRedo" (click)="redo()">↷</button>
       <button
         title="{{ 'tools.duplicate' | translate }}"
@@ -109,10 +118,47 @@
       <span class="active-language">{{
         i18n.translate('settings.currentLanguage', { language: i18n.languageDisplayName(i18n.language()) })
       }}</span>
+      <div class="help-menu-control">
+        <button
+          type="button"
+          data-tutorial-target="help"
+          [attr.aria-expanded]="helpMenuOpen"
+          (click)="helpMenuOpen = !helpMenuOpen"
+        >
+          {{ 'menu.help' | translate }}
+        </button>
+        <div class="help-menu" *ngIf="helpMenuOpen" role="menu">
+          <button
+            type="button"
+            data-help-action="tutorial"
+            role="menuitem"
+            (click)="helpMenuOpen = false; startTutorial()"
+          >
+            {{ 'tutorial.menu.start' | translate }}
+          </button>
+          <button
+            type="button"
+            data-help-action="demo"
+            role="menuitem"
+            (click)="helpMenuOpen = false; openShowcase()"
+          >
+            {{ 'tutorial.menu.demo' | translate }}
+          </button>
+          <label
+            ><input
+              type="checkbox"
+              [checked]="tutorial.welcomeEnabled()"
+              (change)="setTutorialWelcomePreference($event)"
+            />
+            {{ 'tutorial.welcome.showAtStartup' | translate }}</label
+          >
+        </div>
+      </div>
     </div>
   </header>
   <main class="workspace">
     <lae-layers-panel
+      data-tutorial-target="layers"
       [objects]="project.objects"
       [selectedId]="selectedId"
       [selectedIds]="selectedObjectIds"
@@ -132,7 +178,11 @@
     <section class="stage-area">
       <div class="stage-head">
         <span>{{ 'common.scene' | translate }} · {{ project.width }} × {{ project.height }}</span>
-        <div class="precision-controls" aria-label="{{ 'precision.tools' | translate }}">
+        <div
+          class="precision-controls"
+          data-tutorial-target="precision"
+          aria-label="{{ 'precision.tools' | translate }}"
+        >
           <button
             type="button"
             [class.active-tool]="gridVisible"
@@ -218,7 +268,7 @@
           />
         </label>
       </div>
-      <div #stageHolder class="stage-holder">
+      <div #stageHolder class="stage-holder" data-tutorial-target="canvas">
         <div
           class="guide-drag-edge guide-drag-edge-horizontal"
           role="button"
@@ -283,6 +333,7 @@
       </div>
     </section>
     <lae-inspector-panel
+      data-tutorial-target="inspector"
       [project]="project"
       [selected]="selected"
       [selectedObjects]="selectedObjects"
@@ -382,6 +433,7 @@
     (keydown)="adjustTimelineHeight($event)"
   ></div>
   <lae-timeline-panel
+    data-tutorial-target="timeline"
     [project]="project"
     [time]="time"
     [playing]="playing"
@@ -774,4 +826,14 @@
       </div>
     </section>
   </div>
+  <lae-tutorial-overlay
+    (startTutorial)="startTutorial()"
+    (exploreDemo)="exploreDemoFromWelcome()"
+    (exitTutorial)="exitTutorial()"
+    (keepDemo)="keepTutorialDemo()"
+    (restartTutorial)="restartTutorial()"
+    (newProject)="newProjectFromTutorial()"
+    (openProject)="openProjectFromTutorial()"
+    (saveAsProject)="saveTutorialDemoAs()"
+  />
 </div>

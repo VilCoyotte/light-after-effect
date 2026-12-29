@@ -1,5 +1,5 @@
 import type { AfterViewInit, OnDestroy } from '@angular/core';
-import { ChangeDetectorRef, Component, ElementRef, inject, NgZone, ViewChild } from '@angular/core';
+import { ChangeDetectorRef, Component, effect, ElementRef, inject, NgZone, ViewChild } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { TranslatePipe } from '../../core/services/translate.pipe';
 import { I18nService, type LanguagePreference } from '../../core/services/i18n.service';
@@ -19,7 +19,9 @@ import type {
   TweenAnimationAction,
 } from '../../core/models/project.model';
 import { DEFAULT_TEXT_ANIMATION_SETTINGS } from '../../core/models/project.model';
-import { createDemoProject } from '../../core/models/demo-project';
+import { createDemoProject, createShowcaseProject } from '../../core/models/demo-project';
+import { TutorialOverlayComponent } from '../tutorial/tutorial-overlay.component';
+import { TutorialService } from '../tutorial/tutorial.service';
 import { ProjectFileService } from '../../core/services/project-file.service';
 import {
   VideoExportService,
@@ -163,6 +165,7 @@ type ManualGuideDrag = {
     LayersPanelComponent,
     InspectorPanelComponent,
     TimelinePanelComponent,
+    TutorialOverlayComponent,
   ],
 })
 export class EditorComponent implements AfterViewInit, OnDestroy {
@@ -173,6 +176,33 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   @ViewChild('timelineResizer', { static: true }) timelineResizerRef!: ElementRef<HTMLDivElement>;
   @ViewChild(TimelinePanelComponent) timelinePanel?: TimelinePanelComponent;
   project: Project = createDemoProject();
+  helpMenuOpen = false;
+  private tutorialOrigin: {
+    project: string;
+    selectedObjectIds: string[];
+    selectedActionId: string | null;
+    selectedKeyframeId: string | null;
+    selectedGeometryPointId: string | null;
+    editingGroupId: string | null;
+    expandedGroupIds: string[];
+    pointEditing: boolean;
+    playing: boolean;
+    time: number;
+    dirty: boolean;
+    gridVisible: boolean;
+    snappingEnabled: boolean;
+    smartGuidesEnabled: boolean;
+    gridSpacing: number;
+    manualGuides: PrecisionGuide[];
+    selectedManualGuideId: string | null;
+    zoom: number;
+    viewCenter: { x: number; y: number };
+    timelineHeight: number;
+    undoHistory: string[];
+    redoHistory: string[];
+    undoSelectionHistory: string[][];
+    redoSelectionHistory: string[][];
+  } | null = null;
   selectedObjectIds: string[] = ['title'];
   expandedGroupIds: string[] = [];
   editingGroupId: string | null = null;
@@ -277,6 +307,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private readonly projectFiles = inject(ProjectFileService);
   readonly i18n = inject(I18nService);
   private readonly videoExports = inject(VideoExportService);
+  readonly tutorial = inject(TutorialService);
   private readonly host = inject(ElementRef<HTMLElement>);
   private readonly zone = inject(NgZone);
   private readonly changeDetector = inject(ChangeDetectorRef);
@@ -324,6 +355,34 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   constructor() {
     this.historySnapshot = this.serializeProject();
     this.readPrecisionPreferences();
+    effect(() => {
+      const step = this.tutorial.step();
+      this.tutorial.demoRunId();
+      if (this.tutorial.active() && step?.kind === 'demonstration') this.runTutorialDemonstration(step.id);
+    });
+  }
+
+  private runTutorialDemonstration(stepId: string): void {
+    const objectIds: Record<string, string> = {
+      'discovery-demo': 'title',
+      'navigation-demo': 'planet-blue',
+      'creation-demo': 'science-triangle',
+      'transforms-demo': 'planet-teal',
+      'timeline-demo': 'title',
+      'geometry-demo': 'trajectory',
+      'progressive-demo': 'orbit-outer',
+      'lifetimes-demo': 'planet-amber',
+      'groups-demo': 'planet-group',
+      'precision-demo': 'science-polygon',
+      'history-demo': 'title',
+      'export-demo': 'conclusion',
+    };
+    const index = this.tutorial.step()?.chapter ?? 1;
+    this.select(objectIds[stepId] ?? 'title');
+    this.time = [0, 3, 5, 10, 12, 23, 6, 24, 13, 25, 2, 28][index - 1] ?? 0;
+    this.timelinePanel?.syncProjectState(this.project, this.time);
+    this.render();
+    this.changeDetector.detectChanges();
   }
 
   async setLanguagePreference(event: Event): Promise<void> {
@@ -331,6 +390,182 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     if (value === 'auto' || value === 'en' || value === 'fr' || value === 'es') {
       await this.i18n.setPreference(value as LanguagePreference);
     }
+  }
+
+  setTutorialWelcomePreference(event: Event): void {
+    this.tutorial.setWelcomeEnabled((event.currentTarget as HTMLInputElement).checked);
+  }
+
+  private localizedShowcase(): Project {
+    return createShowcaseProject(this.i18n.language());
+  }
+
+  private clearHistoryForProject(): void {
+    this.undoHistory.length = 0;
+    this.redoHistory.length = 0;
+    this.undoSelectionHistory.length = 0;
+    this.redoSelectionHistory.length = 0;
+    this.historySnapshot = this.serializeProject();
+    this.historySelectionSnapshot = [...this.selectedObjectIds];
+    this.transactionSnapshot = null;
+  }
+
+  async openShowcase(): Promise<void> {
+    if (this.tutorialOrigin) this.exitTutorial();
+    if (this.dirty && !confirm(this.i18n.translate('project.unsaved'))) return;
+    this.setPointEditing(false);
+    this.project = this.localizedShowcase();
+    this.selectedId = 'title';
+    this.selectedActionId = null;
+    this.selectedKeyframeId = null;
+    this.time = 0;
+    this.playing = false;
+    this.dirty = false;
+    this.clearHistoryForProject();
+    this.fit();
+    await this.renderer.prepareImages(this.project);
+    this.render();
+  }
+
+  async startTutorial(): Promise<void> {
+    if (this.shapeDrawing.tool) {
+      this.animationMessage = this.i18n.translate('tutorial.finishDrawing');
+      this.changeDetector.detectChanges();
+      return;
+    }
+    if (this.pivotEditing) {
+      this.animationMessage = this.i18n.translate('tutorial.finishPivot');
+      this.changeDetector.detectChanges();
+      return;
+    }
+    if (!this.tutorialOrigin) {
+      const offset = this.renderer.viewOffset;
+      this.tutorialOrigin = {
+        project: this.serializeProject(),
+        selectedObjectIds: [...this.selectedObjectIds],
+        selectedActionId: this.selectedActionId,
+        selectedKeyframeId: this.selectedKeyframeId,
+        selectedGeometryPointId: this.selectedGeometryPointId,
+        editingGroupId: this.editingGroupId,
+        expandedGroupIds: [...this.expandedGroupIds],
+        pointEditing: this.pointEditing,
+        playing: this.playing,
+        time: this.time,
+        dirty: this.dirty,
+        gridVisible: this.gridVisible,
+        snappingEnabled: this.snappingEnabled,
+        smartGuidesEnabled: this.smartGuidesEnabled,
+        gridSpacing: this.gridSpacing,
+        manualGuides: this.manualGuides.map((guide) => ({ ...guide })),
+        selectedManualGuideId: this.selectedManualGuideId,
+        zoom: this.zoom,
+        viewCenter: {
+          x: (this.viewportSize.width / 2 - offset.x) / this.zoom,
+          y: (this.viewportSize.height / 2 - offset.y) / this.zoom,
+        },
+        timelineHeight: this.timelineHeight,
+        undoHistory: [...this.undoHistory],
+        redoHistory: [...this.redoHistory],
+        undoSelectionHistory: this.undoSelectionHistory.map((items) => [...items]),
+        redoSelectionHistory: this.redoSelectionHistory.map((items) => [...items]),
+      };
+    }
+    await this.openTutorialShowcase();
+    this.tutorial.start();
+    this.changeDetector.detectChanges();
+  }
+
+  private async openTutorialShowcase(): Promise<void> {
+    this.setPointEditing(false);
+    this.editingGroupId = null;
+    this.expandedGroupIds = [];
+    this.renderer.setEditingGroup(null);
+    this.project = this.localizedShowcase();
+    this.selectedId = 'title';
+    this.selectedActionId = null;
+    this.selectedKeyframeId = null;
+    this.time = 0;
+    this.playing = false;
+    this.dirty = false;
+    this.clearHistoryForProject();
+    this.fit();
+    await this.renderer.prepareImages(this.project);
+    this.render();
+  }
+
+  exitTutorial(): void {
+    const origin = this.tutorialOrigin;
+    this.tutorial.stop();
+    if (origin) {
+      this.project = JSON.parse(origin.project) as Project;
+      this.selectedObjectIds = origin.selectedObjectIds.filter((id) =>
+        this.project.objects.some((object) => object.id === id),
+      );
+      this.selectedActionId = origin.selectedActionId;
+      this.selectedKeyframeId = origin.selectedKeyframeId;
+      this.selectedGeometryPointId = origin.selectedGeometryPointId;
+      this.editingGroupId = origin.editingGroupId;
+      this.expandedGroupIds = [...origin.expandedGroupIds];
+      this.setPointEditing(origin.pointEditing);
+      this.time = Math.min(origin.time, this.project.duration);
+      this.playing = origin.playing;
+      this.dirty = origin.dirty;
+      this.gridVisible = origin.gridVisible;
+      this.snappingEnabled = origin.snappingEnabled;
+      this.smartGuidesEnabled = origin.smartGuidesEnabled;
+      this.gridSpacing = origin.gridSpacing;
+      this.gridSpacingInput = String(origin.gridSpacing);
+      this.gridSpacingChoice = this.gridSpacingOptions.includes(origin.gridSpacing)
+        ? String(origin.gridSpacing)
+        : 'custom';
+      this.manualGuides = origin.manualGuides.map((guide) => ({ ...guide }));
+      this.selectedManualGuideId = origin.selectedManualGuideId;
+      this.timelineHeight = this.clampTimelineHeight(origin.timelineHeight);
+      this.undoHistory.splice(0, this.undoHistory.length, ...origin.undoHistory);
+      this.redoHistory.splice(0, this.redoHistory.length, ...origin.redoHistory);
+      this.undoSelectionHistory.splice(0, this.undoSelectionHistory.length, ...origin.undoSelectionHistory);
+      this.redoSelectionHistory.splice(0, this.redoSelectionHistory.length, ...origin.redoSelectionHistory);
+      this.historySnapshot = this.serializeProject();
+      this.historySelectionSnapshot = [...this.selectedObjectIds];
+      this.renderer.setEditingGroup(this.editingGroupId);
+      this.zoom = Math.max(this.minimumCanvasZoom, Math.min(this.maximumCanvasZoom, origin.zoom));
+      this.zoomInput = String(Math.round(this.zoom * 100));
+      this.renderer.setView(
+        this.zoom,
+        this.viewportSize.width / 2 - origin.viewCenter.x * this.zoom,
+        this.viewportSize.height / 2 - origin.viewCenter.y * this.zoom,
+      );
+      this.savePrecisionPreferences();
+      this.timelinePanel?.syncProjectState(this.project, this.time);
+      this.tutorialOrigin = null;
+    }
+    this.changeDetector.detectChanges();
+  }
+
+  keepTutorialDemo(): void {
+    this.tutorial.stop();
+    this.tutorialOrigin = null;
+    this.changeDetector.detectChanges();
+  }
+
+  async restartTutorial(): Promise<void> {
+    await this.openTutorialShowcase();
+    this.tutorial.start();
+  }
+  async exploreDemoFromWelcome(): Promise<void> {
+    await this.openShowcase();
+  }
+  newProjectFromTutorial(): void {
+    this.exitTutorial();
+    this.newProject();
+  }
+  async openProjectFromTutorial(): Promise<void> {
+    this.exitTutorial();
+    await this.open();
+  }
+  saveTutorialDemoAs(): void {
+    this.keepTutorialDemo();
+    void this.saveAs();
   }
 
   toggleGrid(): void {
@@ -341,6 +576,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
 
   toggleSnapping(): void {
     this.snappingEnabled = !this.snappingEnabled;
+    this.tutorial.record('toggle-snap');
     this.activeGuideLines = [];
     this.savePrecisionPreferences();
     this.render();
@@ -656,6 +892,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.beginHistoryTransaction();
     for (const command of commands) this.writeObjectPosition(command.id, command.x, command.y);
     this.changed();
+    this.tutorial.record('align-objects');
     this.endHistoryTransaction();
   }
 
@@ -949,6 +1186,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
 
   async ngAfterViewInit() {
     await this.renderer.initialize(this.canvasRef.nativeElement);
+    await this.i18n.initialize();
+    this.project = createShowcaseProject(this.i18n.language());
+    await this.renderer.prepareImages(this.project);
+    this.historySnapshot = this.serializeProject();
+    this.historySelectionSnapshot = ['title'];
+    this.tutorial.initializeWelcome();
     this.timelineHeight = this.clampTimelineHeight(this.timelineHeight);
     this.fit();
     const preview = this.canvasRef.nativeElement.parentElement?.parentElement;
@@ -986,6 +1229,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           break;
         case 'resetZoom':
           this.resetCanvasZoom();
+          break;
+        case 'tutorial':
+          this.startTutorial();
+          break;
+        case 'demo':
+          this.openShowcase();
           break;
         default:
           console.warn('Unsupported native menu action.', action);
@@ -1906,6 +2155,33 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       },
       { signal: this.listenerController.signal },
     );
+    workArea.addEventListener(
+      'click',
+      (event) => {
+        if (
+          event.button !== 0 ||
+          this.drawingTool ||
+          this.pointEditing ||
+          this.pivotEditing ||
+          this.spacePressed
+        )
+          return;
+        const rect = el.getBoundingClientRect();
+        const picked = this.renderer.pickObject(
+          this.project,
+          this.time,
+          event.clientX - rect.left,
+          event.clientY - rect.top,
+        );
+        const hit = picked ? this.canvasSelectionTarget(picked) : undefined;
+        if (hit)
+          this.zone.run(() => {
+            this.tutorial.record('select-object');
+            this.changeDetector.detectChanges();
+          });
+      },
+      { signal: this.listenerController.signal },
+    );
     window.addEventListener(
       'pointermove',
       (e) => {
@@ -2760,6 +3036,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
 
   selectObjectsFromLayer(request: { id: string; control: boolean; shift: boolean }): void {
     if (this.pivotEditing) return;
+    this.tutorial.record('select-object');
     const requestedObject = this.project.objects.find((object) => object.id === request.id);
     const ids = this.project.objects.map((object) => object.id);
     const current = new Set(this.selectedObjectIds);
@@ -3330,6 +3607,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       }
     }
     this.changed();
+    this.tutorial.record('edit-geometry');
   }
 
   updateSelectedTangent(value: {
@@ -3666,6 +3944,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   async openVideoExport(): Promise<void> {
+    this.tutorial.record('open-export');
     this.videoExportOpen = true;
     this.videoFileName = this.project.name;
     this.videoExportStatus = 'configuring';
@@ -3837,6 +4116,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.groupRotationValue = 0;
     this.groupScaleValue = 100;
     this.time = Math.max(0, Math.min(this.project.duration, t));
+    this.tutorial.record('seek-timeline');
     this.clearSelectedKeyframeIfTimeChanged(this.time);
     this.render();
     this.timelinePanel?.syncProjectState(this.project, this.time);
@@ -3864,6 +4144,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       Math.min(this.project.duration, end - frame, Math.round(value * this.project.fps) / this.project.fps),
     );
     this.changeObjectLifetime(object.id, start, end, object.lifetimeEndLinked !== false);
+    this.tutorial.record('change-lifetime');
   }
   changeSelectedLifetimeEnd(value: number): void {
     const object = this.selected;
@@ -3875,6 +4156,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       Math.min(this.project.duration, Math.round(value * this.project.fps) / this.project.fps),
     );
     this.changeObjectLifetime(object.id, start, end, false);
+    this.tutorial.record('change-lifetime');
   }
   setSelectedLifetimeEndLinked(linked: boolean): void {
     const object = this.selected;
@@ -4088,6 +4370,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.selectedActionId = null;
     this.selectedKeyframeId = null;
     this.changed();
+    this.tutorial.record('create-shape');
     this.endHistoryTransaction();
   }
   addObject(kind: SceneObjectKind) {
@@ -4379,6 +4662,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.selectedKeyframeId = null;
     this.animationMessage = null;
     this.changed();
+    this.tutorial.record('group-objects');
     this.endHistoryTransaction();
   }
 
@@ -4789,6 +5073,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       object.y = y;
     }
     this.changed();
+    this.tutorial.record('transform-object');
   }
 
   updateAnimatedProperty(property: 'rotation' | 'scaleX' | 'scaleY' | 'opacity', value: number): void {
@@ -5106,6 +5391,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       this.render();
       this.changeDetector.detectChanges();
     }
+    this.tutorial.record('create-keyframe');
   }
 
   moveAnimationKeyframe(actionId: string, keyframeId: string, requestedTime: number): void {
@@ -5135,6 +5421,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.time = time;
     this.animationMessage = null;
     this.changed();
+    this.tutorial.record('create-keyframe');
   }
 
   togglePositionLock(actionId: string): void {
@@ -5535,6 +5822,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   newProject() {
+    if (this.tutorialOrigin) this.exitTutorial();
     if (this.dirty && !confirm(this.i18n.translate('project.unsaved'))) return;
     this.setPointEditing(false);
     this.objectClipboard = null;
@@ -5559,7 +5847,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.setPointEditing(false);
     this.objectClipboard = null;
     this.selectedGeometryPointId = null;
-    this.project = createDemoProject();
+    this.project = this.localizedShowcase();
     this.clearManualGuides();
     this.selectedId = this.project.objects[0]?.id ?? null;
     this.selectedKeyframeId = null;
@@ -5569,6 +5857,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.changed();
   }
   async open() {
+    if (this.tutorialOrigin) this.exitTutorial();
     if (this.dirty && !confirm(this.i18n.translate('project.unsaved'))) return;
     try {
       const project = await this.projectFiles.openProject();

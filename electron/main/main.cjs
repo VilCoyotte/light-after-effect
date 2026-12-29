@@ -86,6 +86,19 @@ function updateApplicationMenu(window) {
       ],
     },
     {
+      label: textFor(currentLanguage, 'menu.help'),
+      submenu: [
+        {
+          label: textFor(currentLanguage, 'tutorial.menu.start'),
+          click: () => window.webContents.send('menu:action', 'tutorial'),
+        },
+        {
+          label: textFor(currentLanguage, 'tutorial.menu.demo'),
+          click: () => window.webContents.send('menu:action', 'demo'),
+        },
+      ],
+    },
+    {
       label: textFor(currentLanguage, 'menu.language'),
       submenu: [
         {
