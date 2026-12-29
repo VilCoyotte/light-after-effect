@@ -196,7 +196,7 @@ export class ShapeDrawingController {
   }
 
   private constrain(point: DrawingPoint, shift: boolean): DrawingPoint {
-    const start = this.placed[0];
+    const start = this.placed.at(-1);
     if (!start || !this.tool) return point;
     if (this.tool === 'horizontal-line') return { x: point.x, y: start.y };
     if (this.tool === 'vertical-line') return { x: start.x, y: point.y };
@@ -208,6 +208,13 @@ export class ShapeDrawingController {
         x: start.x + Math.sign(dx || 1) * size,
         y: start.y + Math.sign(dy || 1) * size,
       };
+    }
+    if (shift && (this.tool === 'free-line' || this.tool === 'arrow' || this.tool === 'polyline')) {
+      const dx = point.x - start.x;
+      const dy = point.y - start.y;
+      const length = Math.hypot(dx, dy);
+      const angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+      return { x: start.x + Math.cos(angle) * length, y: start.y + Math.sin(angle) * length };
     }
     return point;
   }

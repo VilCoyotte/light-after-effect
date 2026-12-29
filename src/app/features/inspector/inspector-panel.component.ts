@@ -41,6 +41,7 @@ export class InspectorPanelComponent {
   @Input() canCollectiveScale = true;
   @Input() canCollectiveOpacity = true;
   @Input() canCollectiveStyle = true;
+  @Input() alignmentReference: 'selection' | 'composition' | 'parent' = 'selection';
   @Input() collectiveFillCompatible = false;
   @Input() collectiveStrokeCompatible = false;
   @Input() selectedActions: AnimationAction[] = [];
@@ -75,6 +76,9 @@ export class InspectorPanelComponent {
     property: 'opacity' | 'fillColor' | 'strokeColor' | 'strokeWidth';
     value: number | string;
   }>();
+  @Output() alignmentReferenceChange = new EventEmitter<'selection' | 'composition' | 'parent'>();
+  @Output() alignRequested = new EventEmitter<'left' | 'centerX' | 'right' | 'top' | 'centerY' | 'bottom'>();
+  @Output() distributeRequested = new EventEmitter<'horizontal' | 'vertical'>();
   @Output() textProgressChanged = new EventEmitter<number>();
   @Output() textSettingsChanged = new EventEmitter<Partial<TextAnimationSettings>>();
   @Output() regenerateTextOrder = new EventEmitter<void>();
@@ -143,6 +147,12 @@ export class InspectorPanelComponent {
     return object.kind === 'group'
       ? this.project.objects.filter((member) => member.parentId === object.id).length
       : 0;
+  }
+
+  hasCommonGroupParent(): boolean {
+    if (this.selectedObjects.length === 0) return false;
+    const parentId = this.selectedObjects[0]?.parentId;
+    return !!parentId && this.selectedObjects.every((object) => object.parentId === parentId);
   }
 
   textAnimationLocked(object: SceneObject): boolean {

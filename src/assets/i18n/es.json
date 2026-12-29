@@ -2,6 +2,28 @@
   "app": {
     "name": "Light After Effect"
   },
+  "precision": {
+    "tools": "Herramientas de precisión",
+    "grid": "Cuadrícula",
+    "gridSpacing": "Espaciado de cuadrícula",
+    "custom": "Personalizado…",
+    "customSpacing": "Espaciado personalizado",
+    "snap": "Ajuste",
+    "guides": "Guías inteligentes",
+    "createHorizontalGuide": "Arrastra desde este borde para añadir una guía horizontal",
+    "createVerticalGuide": "Arrastra desde este borde para añadir una guía vertical",
+    "align": "Alinear",
+    "referenceSelection": "Selección",
+    "referenceParent": "Grupo principal",
+    "alignLeft": "Alinear a la izquierda",
+    "alignCenterX": "Centrar horizontalmente",
+    "alignRight": "Alinear a la derecha",
+    "alignTop": "Alinear arriba",
+    "alignCenterY": "Centrar verticalmente",
+    "alignBottom": "Alinear abajo",
+    "distributeHorizontal": "Distribuir horizontalmente",
+    "distributeVertical": "Distribuir verticalmente"
+  },
   "common": {
     "add": "Añadir",
     "cancel": "Cancelar",

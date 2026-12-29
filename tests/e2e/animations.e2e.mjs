@@ -2149,7 +2149,7 @@ try {
   const pivotBeforeEscape = structuredClone(state.objects.find((object) => object.kind === 'image'));
   await click('lae-inspector-panel .pivot-controls button');
   await click('.pivot-confirmation .primary');
-  await setProperty('X (%)', 83);
+  await setProperty('Pivot X', 83);
   await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
   await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
   state = await appState();
@@ -2161,8 +2161,8 @@ try {
 
   await click('lae-inspector-panel .pivot-controls button');
   await click('.pivot-confirmation .primary');
-  await setProperty('X (%)', 83);
-  await setProperty('Y (%)', 27);
+  await setProperty('Pivot X', 83);
+  await setProperty('Pivot Y', 27);
   await click('lae-inspector-panel .pivot-controls button');
   state = await appState();
   assert.equal(
@@ -2537,7 +2537,7 @@ try {
   assert.equal((await appState()).selectedId, drawnHorizontal.id, 'created horizontal line can be selected');
   await clickAt('lae-inspector-panel button[aria-label="Modifier les points"]');
   assert.equal((await appState()).pointEditing, true, 'point editing is an explicit inspector mode');
-  await clickAt('lae-inspector-panel button[aria-label="Sélectionner le point B"]');
+  await clickAt('lae-inspector-panel button[data-geometry-point-index="1"]');
   const initialLineState = (await appState()).objects.find((object) => object.id === drawnHorizontal.id);
   const pointBId = initialLineState.geometryPoints[1].id;
   const initialTransform = {
@@ -2700,7 +2700,7 @@ try {
   await setSelect('lae-inspector-panel .vector-style select', 'solid');
   assert.equal(await frameHash(), solidPolylineHash, 'solid polyline joins render consistently');
   await clickAt('lae-inspector-panel button[aria-label="Modifier les points"]');
-  await clickAt('lae-inspector-panel button[aria-label="Sélectionner le point 3"]');
+  await clickAt('lae-inspector-panel button[data-geometry-point-index="2"]');
   const polylineBeforeAnimation = (await appState()).objects.find((object) => object.id === drawnPolyline.id);
   const polylineTransformBeforeAnimation = {
     x: polylineBeforeAnimation.x,
@@ -2860,9 +2860,9 @@ try {
     'Redo restores the inserted vertex with its stable ID',
   );
   await page.evaluate(
-    `document.querySelector('lae-inspector-panel button[aria-label="Sélectionner le point 2"]')?.scrollIntoView({ block: 'center' })`,
+    `document.querySelector('lae-inspector-panel button[data-geometry-point-index="1"]')?.scrollIntoView({ block: 'center' })`,
   );
-  await clickAt('lae-inspector-panel button[aria-label="Sélectionner le point 2"]');
+  await clickAt('lae-inspector-panel button[data-geometry-point-index="1"]');
   await delay(50);
   assert.equal((await appState()).selectedGeometryPointId, insertedPointId);
   await page.evaluate(
@@ -2889,7 +2889,7 @@ try {
     6,
   );
 
-  await clickAt('lae-inspector-panel button[aria-label="Sélectionner le point 4"]');
+  await clickAt('lae-inspector-panel button[data-geometry-point-index="3"]');
   const lockedPolylineAction = state.actions.find(
     (action) => action.kind === 'point' && action.pointId === animatedVertexId,
   );
@@ -2902,7 +2902,7 @@ try {
     'a vertex with a locked point animation cannot be deleted',
   );
   await click(`.track-lock[data-action-id="${lockedPolylineAction.id}"]`);
-  await clickAt('lae-inspector-panel button[aria-label="Sélectionner le point 4"]');
+  await clickAt('lae-inspector-panel button[data-geometry-point-index="3"]');
   await rightClickAtPoint(await compositionPoint(1200, 485));
   const secondPolylineDeleteMenu = await page.evaluate(
     `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { menu: document.querySelector('.point-context-menu')?.textContent?.trim(), selection: app.selectedGeometryPointId, selectedAction: app.selectedActionId, confirmation: app.pointDeletionConfirmation, message: app.pointEditMessage, actions: app.project.actions.filter(action => action.kind === 'point' && action.target === ${JSON.stringify(drawnPolyline.id)}).map(action => ({ pointId: action.pointId, locked: action.locked })) }; })()`,
@@ -2957,7 +2957,7 @@ try {
     await setSelect('.video-export-options > label:nth-child(3) select', 'hd');
     await setSelect('.video-export-options > label:nth-child(4) select', '24');
     await page.evaluate(
-      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const input = document.querySelector('[aria-label="Nom du fichier vidéo"]'); input.value = ${JSON.stringify(fileName)}; input.dispatchEvent(new Event('input', { bubbles: true })); app.project.duration = 0.125; const action = app.project.actions.find(item => item.kind === 'point' && item.pointId === ${JSON.stringify(animatedVertexId)}); action.start = 0; action.duration = 0.125; action.keyframes[0].time = 0; action.keyframes[0].value = [100, 0]; action.keyframes.at(-1).time = 0.125; action.keyframes.at(-1).value = [100, 70]; app.changeDetector.detectChanges(); })()`,
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const input = document.querySelector('[aria-label="Nom du fichier"]'); if (!input) throw new Error('Missing video filename input'); input.value = ${JSON.stringify(fileName)}; input.dispatchEvent(new Event('input', { bubbles: true })); app.project.duration = 0.125; const action = app.project.actions.find(item => item.kind === 'point' && item.pointId === ${JSON.stringify(animatedVertexId)}); action.start = 0; action.duration = 0.125; action.keyframes[0].time = 0; action.keyframes[0].value = [100, 0]; action.keyframes.at(-1).time = 0.125; action.keyframes.at(-1).value = [100, 70]; app.changeDetector.detectChanges(); })()`,
     );
     await click('.video-export-actions button.primary');
     let result;
@@ -3060,7 +3060,7 @@ try {
     await clickAt('lae-inspector-panel button[aria-label="Modifier les points"]');
   }
   const deletePolylineVertex = async (ordinal, expectedCount) => {
-    const pointSelector = `lae-inspector-panel button[aria-label="Sélectionner le point ${ordinal}"]`;
+    const pointSelector = `lae-inspector-panel button[data-geometry-point-index="${ordinal - 1}"]`;
     await page.evaluate(
       `document.querySelector(${JSON.stringify(pointSelector)})?.scrollIntoView({ block: 'center', inline: 'nearest' })`,
     );
@@ -3665,7 +3665,7 @@ try {
   assertHandleColor(await pointColorAt(0), turquoiseHandle, 'the initially selected vertex is turquoise');
   assertHandleColor(await pointColorAt(5), orangeHandle, 'an unselected vertex keeps its normal color');
   const sixthPointId = manyPointPolyline.geometryPoints[5].id;
-  const sixthPointSelector = 'lae-inspector-panel button[aria-label="Sélectionner le point 6"]';
+  const sixthPointSelector = 'lae-inspector-panel button[data-geometry-point-index="5"]';
   await page.evaluate(
     `document.querySelector(${JSON.stringify(sixthPointSelector)})?.scrollIntoView({ block: 'center' })`,
   );
@@ -3921,7 +3921,7 @@ try {
   assert.equal((await appState()).selectedId, drawnBezier.id, 'the rendered Bezier path can be selected');
   await clickAt('lae-inspector-panel button[aria-label="Modifier les points"]');
   const bezierMiddleId = drawnBezier.geometryPoints[1].id;
-  await clickAt('lae-inspector-panel button[aria-label="Sélectionner le point 2"]');
+  await clickAt('lae-inspector-panel button[data-geometry-point-index="1"]');
   state = await appState();
   assert.equal(state.selectedGeometryPointId, bezierMiddleId);
   assert.ok(state.evaluated.geometryPoints[1].incomingTangent);
@@ -3949,9 +3949,9 @@ try {
   assert.ok(insertedBezierPoint, 'De Casteljau insertion places an anchor on the original rendered curve');
   assert.equal(state.objects.find((object) => object.id === drawnBezier.id).geometryPoints.length, 5);
   await page.evaluate(
-    `document.querySelector('lae-inspector-panel button[aria-label="Sélectionner le point 3"]')?.scrollIntoView({ block: 'center' })`,
+    `document.querySelector('lae-inspector-panel button[data-geometry-point-index="2"]')?.scrollIntoView({ block: 'center' })`,
   );
-  await clickAt('lae-inspector-panel button[aria-label="Sélectionner le point 3"]');
+  await clickAt('lae-inspector-panel button[data-geometry-point-index="2"]');
   state = await appState();
   assert.equal(state.selectedGeometryPointId, bezierMiddleId, 'insertion preserves the existing anchor ID');
   await delay(50);
@@ -3982,7 +3982,7 @@ try {
     'aligned tangent handles remain collinear and point in opposite directions after dragging',
   );
   const tangentAnimationButton = await page.evaluate(
-    `(() => { const button = [...document.querySelectorAll('lae-inspector-panel button')].find(item => item.textContent.includes('Animation de la tangente sortante')); button?.scrollIntoView({ block: 'center' }); return Boolean(button && !button.disabled); })()`,
+    `(() => { const button = [...document.querySelectorAll('lae-inspector-panel button')].find(item => item.getAttribute('aria-label')?.includes('tangente sortante')); button?.scrollIntoView({ block: 'center' }); return Boolean(button && !button.disabled); })()`,
   );
   assert.equal(tangentAnimationButton, true, 'the selected outgoing tangent can get its own animation');
   await clickAt('lae-inspector-panel button[aria-label="Ajouter une animation à la tangente sortante"]');
@@ -4185,9 +4185,9 @@ try {
   assert.equal(polygonPointEditor.selectedId, drawnPolygon.id, JSON.stringify(polygonPointEditor));
   assert.equal(polygonPointEditor.pointEditing, true, JSON.stringify(polygonPointEditor));
   await page.evaluate(
-    `document.querySelector('lae-inspector-panel button[aria-label="Sélectionner le point 6"]')?.scrollIntoView({ block: 'center' })`,
+    `document.querySelector('lae-inspector-panel button[data-geometry-point-index="5"]')?.scrollIntoView({ block: 'center' })`,
   );
-  await clickAt('lae-inspector-panel button[aria-label="Sélectionner le point 6"]');
+  await clickAt('lae-inspector-panel button[data-geometry-point-index="5"]');
   state = await appState();
   assert.equal(state.selectedGeometryPointId, polygonSelectedId);
   assertHandleColor(
@@ -4610,6 +4610,216 @@ try {
     state.objects.find((object) => object.id === groupPair[1].id)?.parentId,
     createdGroup.id,
     'Undo restores the removed member parent',
+  );
+
+  await page.evaluate(
+    `(() => { window.confirm = () => true; const app = window.ng.getComponent(document.querySelector('lae-root')); app.newProject(); app.selectMode(); app.render(); app.changeDetector.detectChanges(); })()`,
+  );
+
+  const precisionExportBeforeGrid = await page.evaluate(
+    `(async () => { const app = window.ng.getComponent(document.querySelector('lae-root')); return (await app.renderer.exportFrames(app.project, 1))[0]; })()`,
+  );
+  await click('.precision-controls button:nth-of-type(1)');
+  await setSelect('.precision-controls select', '20');
+  await click('.precision-controls button:nth-of-type(2)');
+  await click('.precision-controls button:nth-of-type(3)');
+  const precisionSettings = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { gridVisible: app.gridVisible, snappingEnabled: app.snappingEnabled, spacing: app.gridSpacing, preference: JSON.parse(localStorage.getItem('lae.precisionPreferences') ?? '{}') }; })()`,
+  );
+  assert.deepEqual(
+    {
+      gridVisible: precisionSettings.gridVisible,
+      snappingEnabled: precisionSettings.snappingEnabled,
+      spacing: precisionSettings.spacing,
+    },
+    { gridVisible: true, snappingEnabled: true, spacing: 20 },
+    'grid, snap and spacing controls immediately update the precision state',
+  );
+  assert.equal(
+    precisionSettings.preference.gridVisible,
+    true,
+    'precision preferences persist outside the project',
+  );
+  const precisionButtonState = await page.evaluate(
+    `(() => [...document.querySelectorAll('.precision-controls button')].map(button => ({ pressed: button.getAttribute('aria-pressed'), background: getComputedStyle(button).backgroundColor })))()`,
+  );
+  assert.equal(precisionButtonState[1].pressed, 'true', 'the Snap button exposes its selected state');
+  assert.equal(precisionButtonState[2].pressed, 'true', 'the Smart Guide button exposes its selected state');
+  assert.notEqual(
+    precisionButtonState[1].background,
+    precisionButtonState[0].background,
+    'the selected Snap button has a visibly different background',
+  );
+  assert.notEqual(
+    precisionButtonState[2].background,
+    precisionButtonState[0].background,
+    'the selected Smart Guide button has a visibly different background',
+  );
+
+  await page.evaluate(
+    `(() => { const input = document.querySelector('.canvas-zoom-controls input'); input.value = '25'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('blur')); })()`,
+  );
+  await delay(50);
+  const viewportGridGeometry = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const canvas = document.querySelector('canvas').getBoundingClientRect(); return { x: canvas.left + app.renderer.viewOffset.x - app.gridSpacing * app.zoom, y: canvas.top + app.renderer.viewOffset.y - app.gridSpacing * app.zoom }; })()`,
+  );
+  const viewportWithGrid = await captureViewportPixels(page);
+  await click('.precision-controls button:nth-of-type(1)');
+  const viewportWithoutGrid = await captureViewportPixels(page);
+  assert.ok(
+    screenNeighborhoodChanged(viewportWithGrid, viewportWithoutGrid, viewportGridGeometry, 8),
+    'the rendered grid covers the viewport outside the composition at 25% zoom',
+  );
+  await click('.precision-controls button:nth-of-type(1)');
+
+  const guideEdgeGeometry = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const canvas = document.querySelector('canvas').getBoundingClientRect(); return { left: canvas.left, top: canvas.top, height: canvas.height, offsetX: app.renderer.viewOffset.x, offsetY: app.renderer.viewOffset.y, zoom: app.zoom }; })()`,
+  );
+  await dragCanvasPoint(
+    { x: guideEdgeGeometry.left + 100, y: guideEdgeGeometry.top + 6 },
+    {
+      x: guideEdgeGeometry.left + guideEdgeGeometry.offsetX + 250 * guideEdgeGeometry.zoom,
+      y: guideEdgeGeometry.top + guideEdgeGeometry.offsetY + 80 * guideEdgeGeometry.zoom,
+    },
+  );
+  const horizontalGuide = await page.evaluate(
+    `(() => window.ng.getComponent(document.querySelector('lae-root')).manualGuides.map(guide => ({ orientation: guide.orientation, position: guide.position })))()`,
+  );
+  assert.ok(
+    horizontalGuide.some((guide) => guide.orientation === 'horizontal' && Math.abs(guide.position - 80) < 1),
+    `dragging from the top edge creates a horizontal guide at the scene coordinate (${JSON.stringify(horizontalGuide)})`,
+  );
+  await dragCanvasPoint(
+    { x: guideEdgeGeometry.left + 6, y: guideEdgeGeometry.top + guideEdgeGeometry.height / 2 },
+    {
+      x: guideEdgeGeometry.left + guideEdgeGeometry.offsetX + 200 * guideEdgeGeometry.zoom,
+      y: guideEdgeGeometry.top + guideEdgeGeometry.offsetY + 250 * guideEdgeGeometry.zoom,
+    },
+  );
+  const createdManualGuides = await page.evaluate(
+    `(() => window.ng.getComponent(document.querySelector('lae-root')).manualGuides.map(guide => ({ orientation: guide.orientation, position: guide.position })))()`,
+  );
+  assert.ok(
+    createdManualGuides.some(
+      (guide) => guide.orientation === 'vertical' && Math.abs(guide.position - 200) < 1,
+    ),
+    `dragging from the left edge creates a vertical guide at the scene coordinate (${JSON.stringify(createdManualGuides)})`,
+  );
+  await setSelect('.precision-controls select', 'custom');
+  await page.evaluate(
+    `(() => { const input = document.querySelector('.precision-controls input'); input.value = '17.5'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`,
+  );
+  const customSpacing = await page.evaluate(
+    `window.ng.getComponent(document.querySelector('lae-root')).gridSpacing`,
+  );
+  assert.equal(customSpacing, 17.5, 'a positive custom grid interval is applied immediately');
+  await setSelect('.precision-controls select', '20');
+  const precisionExportWithGrid = await page.evaluate(
+    `(async () => { const app = window.ng.getComponent(document.querySelector('lae-root')); return (await app.renderer.exportFrames(app.project, 1))[0]; })()`,
+  );
+  assert.equal(
+    precisionExportWithGrid,
+    precisionExportBeforeGrid,
+    'the editor grid is absent from exported frames',
+  );
+
+  await clickAt('.shape-tool-control button');
+  await clickAt('.shape-tool-menu button');
+  const drawingSurface = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const rect = document.querySelector('canvas').getBoundingClientRect(); return { x: rect.x, y: rect.y, offsetX: app.renderer.viewOffset.x, offsetY: app.renderer.viewOffset.y, zoom: app.zoom }; })()`,
+  );
+  const screenPoint = (x, y) => ({
+    x: drawingSurface.x + drawingSurface.offsetX + x * drawingSurface.zoom,
+    y: drawingSurface.y + drawingSurface.offsetY + y * drawingSurface.zoom,
+  });
+  await clickAtPoint(screenPoint(203, 83));
+  await clickAtPoint(screenPoint(243, 123));
+  const guideSnappedRectangle = await page.evaluate(
+    `(() => { const object = window.ng.getComponent(document.querySelector('lae-root')).project.objects.at(-1); return { left: object.x - object.width / 2, top: object.y - object.height / 2, width: object.width, height: object.height }; })()`,
+  );
+  assert.ok(
+    Math.abs(guideSnappedRectangle.left - 200) < 1 &&
+      Math.abs(guideSnappedRectangle.top - 80) < 1 &&
+      Math.abs(guideSnappedRectangle.width - 40) < 1 &&
+      Math.abs(guideSnappedRectangle.height - 40) < 1,
+    `new objects snap to user guides at non-100% zoom (${JSON.stringify(guideSnappedRectangle)})`,
+  );
+  await clickAtPoint(screenPoint(102, 102));
+  await clickAtPoint(screenPoint(142, 142));
+  const snappedRectangle = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.project.objects.at(-1); return { kind: object.kind, width: object.width, height: object.height, x: object.x, y: object.y, selected: app.selectedId === object.id }; })()`,
+  );
+  assert.deepEqual(
+    {
+      kind: snappedRectangle.kind,
+      width: snappedRectangle.width,
+      height: snappedRectangle.height,
+      selected: snappedRectangle.selected,
+    },
+    { kind: 'rect', width: 40, height: 40, selected: true },
+    `canvas clicks snap to the composition grid and create the expected square (${JSON.stringify(snappedRectangle)})`,
+  );
+  const rectangleXBeforeNudge = snappedRectangle.x;
+  await click('.topbar button[title="Mode sélection"]');
+  const undoDepthBeforeNudge = await page.evaluate(
+    `window.ng.getComponent(document.querySelector('lae-root')).undoHistory.length`,
+  );
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'rawKeyDown',
+    key: 'ArrowRight',
+    code: 'ArrowRight',
+    windowsVirtualKeyCode: 39,
+    nativeVirtualKeyCode: 39,
+  });
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'ArrowRight',
+    code: 'ArrowRight',
+    windowsVirtualKeyCode: 39,
+    nativeVirtualKeyCode: 39,
+  });
+  const nudgeState = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { x: app.project.objects.at(-1).x, zoom: app.zoom, undoDepth: app.undoHistory.length }; })()`,
+  );
+  assert.ok(
+    Math.abs(nudgeState.x - rectangleXBeforeNudge - 1 / nudgeState.zoom) < 1e-6,
+    'one right-arrow nudge moves one screen pixel at the current zoom',
+  );
+  assert.equal(nudgeState.undoDepth, undoDepthBeforeNudge + 1, 'one key press creates one undo transaction');
+
+  await clickAt('.shape-tool-control button');
+  await clickAt('.shape-tool-menu button');
+  await clickAtPoint(screenPoint(302, 202));
+  await clickAtPoint(screenPoint(362, 242));
+  await clickAtPoint(screenPoint(502, 302));
+  await clickAtPoint(screenPoint(582, 382));
+  await click('.topbar button[title="Mode sélection"]');
+  const alignTargets = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const roots = app.project.objects.filter(object => !object.parentId && object.kind !== 'group' && object.visible && !object.locked && !app.project.actions.some(action => action.target === object.id && action.locked && ['move', 'bounce', 'shake'].includes(action.kind))).slice(-3); if (roots.length < 3) throw new Error('Need three unlocked root objects for precision alignment tests'); app.setObjectSelection(roots.map(object => object.id), roots.at(-1).id); app.render(); app.changeDetector.detectChanges(); const bounds = roots.map(object => { const screen = app.renderer.getObjectScreenBounds(app.project.objects.find(item => item.id === object.id)); const a = app.screenToComposition(screen.left, screen.top); const b = app.screenToComposition(screen.right, screen.bottom); return { id: object.id, left: a.x, right: b.x, top: a.y, bottom: b.y }; }); return { ids: roots.map(object => object.id), bounds }; })()`,
+  );
+  assert.equal(alignTargets.ids.length, 3, 'three real project objects are selected for alignment');
+  await clickAt('.precision-align-buttons button:nth-of-type(1)');
+  const alignedBounds = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.selectedTransformObjects.map(object => { const screen = app.renderer.getObjectScreenBounds(app.project.objects.find(item => item.id === object.id)); return { left: app.screenToComposition(screen.left, screen.top).x, right: app.screenToComposition(screen.right, screen.bottom).x }; }); })()`,
+  );
+  assert.ok(
+    alignedBounds.every((bounds) => Math.abs(bounds.left - alignedBounds[0].left) < 1e-5),
+    'the inspector alignment command aligns selected object bounds on the same axis',
+  );
+  await clickAt('.precision-align-buttons button:nth-of-type(7)');
+  const distributedBounds = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.selectedTransformObjects.map(object => { const screen = app.renderer.getObjectScreenBounds(app.project.objects.find(item => item.id === object.id)); return { id: object.id, left: app.screenToComposition(screen.left, screen.top).x, right: app.screenToComposition(screen.right, screen.bottom).x }; }); })()`,
+  );
+  const gapOne = distributedBounds[1].left - distributedBounds[0].right;
+  const gapTwo = distributedBounds[2].left - distributedBounds[1].right;
+  assert.ok(
+    Math.abs(gapOne - gapTwo) < 1e-5,
+    'the inspector distribution command creates equal horizontal gaps',
+  );
+  assert.ok(
+    Math.abs(distributedBounds[0].left - alignedBounds[0].left) < 1e-5 &&
+      Math.abs(distributedBounds[2].right - alignedBounds[2].right) < 1e-5,
+    'horizontal distribution keeps both endpoint objects fixed',
   );
 
   console.log(

@@ -38,7 +38,7 @@ import {
   findAnimationConflicts,
   type AnimationInterval,
 } from '../../engine/animation/animation-conflicts';
-import type { SelectionHandle } from '../../engine/rendering/pixi-scene-renderer';
+import type { PrecisionGuide, SelectionHandle } from '../../engine/rendering/pixi-scene-renderer';
 import { PixiSceneRenderer } from '../../engine/rendering/pixi-scene-renderer';
 import { ShapeDrawingController } from '../../engine/rendering/shape-drawing';
 import type { DrawingTool, DrawnShapeGeometry } from '../../engine/rendering/shape-drawing';
@@ -84,6 +84,7 @@ type CanvasInteraction =
       startGroupRotation: number;
       startGroupScale: number;
       objects: GroupTransformSnapshot[];
+      lockedAxis?: 'x' | 'y';
     }
   | { type: 'point'; id: string; pointId: string; actionId?: string; keyframeId?: string }
   | {
@@ -100,6 +101,11 @@ type CanvasInteraction =
       id: string;
       offsetX: number;
       offsetY: number;
+      startPointerX: number;
+      startPointerY: number;
+      startObjectX: number;
+      startObjectY: number;
+      lockedAxis?: 'x' | 'y';
       keyframeTime?: number;
       keyframeId?: string;
     }
@@ -136,6 +142,14 @@ type GroupTransformSnapshot = {
   scaleY: number;
   pivotX: number;
   pivotY: number;
+};
+
+type ManualGuideDrag = {
+  id: string;
+  orientation: PrecisionGuide['orientation'];
+  fromEdge: boolean;
+  movedInward: boolean;
+  initialPosition: number | null;
 };
 
 @Component({
@@ -292,6 +306,25 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private spacePressed = false;
   private pointerOverWorkArea = false;
   private lifetimeShiftObjectId: string | null = null;
+  private keyboardNudgeCode: string | null = null;
+  private readonly precisionPreferenceKey = 'lae.precisionPreferences';
+  gridVisible = false;
+  snappingEnabled = false;
+  smartGuidesEnabled = true;
+  gridSpacing = 20;
+  gridSpacingInput = '20';
+  private activeGuideLines: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+  manualGuides: PrecisionGuide[] = [];
+  selectedManualGuideId: string | null = null;
+  private manualGuideDrag: ManualGuideDrag | null = null;
+  private readonly gridSpacingOptions = [5, 10, 20, 25, 50, 100];
+  gridSpacingChoice = '20';
+  alignmentReference: 'selection' | 'composition' | 'parent' = 'selection';
+
+  constructor() {
+    this.historySnapshot = this.serializeProject();
+    this.readPrecisionPreferences();
+  }
 
   async setLanguagePreference(event: Event): Promise<void> {
     const value = (event.currentTarget as HTMLSelectElement).value;
@@ -300,11 +333,463 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     }
   }
 
-  constructor() {
-    this.historySnapshot = this.serializeProject();
+  toggleGrid(): void {
+    this.gridVisible = !this.gridVisible;
+    this.savePrecisionPreferences();
+    this.render();
   }
+
+  toggleSnapping(): void {
+    this.snappingEnabled = !this.snappingEnabled;
+    this.activeGuideLines = [];
+    this.savePrecisionPreferences();
+    this.render();
+  }
+
+  toggleSmartGuides(): void {
+    this.smartGuidesEnabled = !this.smartGuidesEnabled;
+    if (!this.smartGuidesEnabled) this.activeGuideLines = [];
+    this.savePrecisionPreferences();
+    this.render();
+  }
+
+  changeGridSpacing(event: Event): void {
+    const value = (event.target as HTMLSelectElement).value;
+    this.gridSpacingChoice = value;
+    if (value !== 'custom') {
+      this.gridSpacing = Number(value);
+      this.gridSpacingInput = value;
+      this.savePrecisionPreferences();
+      this.render();
+    }
+  }
+
+  updateCustomGridSpacing(event: Event): void {
+    const value = (event.target as HTMLInputElement).value;
+    this.gridSpacingInput = value;
+    const spacing = Number(value);
+    if (!Number.isFinite(spacing) || spacing <= 0) return;
+    this.gridSpacing = spacing;
+    this.savePrecisionPreferences();
+    this.render();
+  }
+
+  private readPrecisionPreferences(): void {
+    try {
+      const raw = localStorage.getItem(this.precisionPreferenceKey);
+      if (!raw) return;
+      const value = JSON.parse(raw) as Partial<{
+        gridVisible: boolean;
+        snappingEnabled: boolean;
+        smartGuidesEnabled: boolean;
+        gridSpacing: number;
+      }>;
+      if (typeof value.gridVisible === 'boolean') this.gridVisible = value.gridVisible;
+      if (typeof value.snappingEnabled === 'boolean') this.snappingEnabled = value.snappingEnabled;
+      if (typeof value.smartGuidesEnabled === 'boolean') this.smartGuidesEnabled = value.smartGuidesEnabled;
+      if (
+        typeof value.gridSpacing === 'number' &&
+        Number.isFinite(value.gridSpacing) &&
+        value.gridSpacing > 0
+      ) {
+        this.gridSpacing = value.gridSpacing;
+        this.gridSpacingInput = String(value.gridSpacing);
+        this.gridSpacingChoice = this.gridSpacingOptions.includes(value.gridSpacing)
+          ? String(value.gridSpacing)
+          : 'custom';
+      }
+    } catch {
+      // Invalid browser preferences fall back to the documented defaults.
+    }
+  }
+
+  private savePrecisionPreferences(): void {
+    try {
+      localStorage.setItem(
+        this.precisionPreferenceKey,
+        JSON.stringify({
+          gridVisible: this.gridVisible,
+          snappingEnabled: this.snappingEnabled,
+          smartGuidesEnabled: this.smartGuidesEnabled,
+          gridSpacing: this.gridSpacing,
+        }),
+      );
+    } catch {
+      // Precision tools remain available for this session when storage is disabled.
+    }
+  }
+
+  private startManualGuideDrag(
+    orientation: PrecisionGuide['orientation'],
+    fromEdge: boolean,
+    guide?: PrecisionGuide,
+  ): void {
+    const id = guide?.id ?? crypto.randomUUID();
+    this.selectedManualGuideId = guide?.id ?? null;
+    this.manualGuideDrag = {
+      id,
+      orientation,
+      fromEdge,
+      movedInward: false,
+      initialPosition: guide?.position ?? null,
+    };
+  }
+
+  private updateManualGuideDrag(x: number, y: number): void {
+    const drag = this.manualGuideDrag;
+    if (!drag) return;
+    const screenPosition = drag.orientation === 'horizontal' ? y : x;
+    const position =
+      drag.orientation === 'horizontal' ? this.screenToComposition(0, y).y : this.screenToComposition(x, 0).x;
+    if (drag.fromEdge && screenPosition <= 12) return;
+    if (screenPosition > 12) drag.movedInward = true;
+    let guide = this.manualGuides.find((item) => item.id === drag.id);
+    if (!guide) {
+      guide = { id: drag.id, orientation: drag.orientation, position };
+      this.manualGuides = [...this.manualGuides, guide];
+    }
+    guide.position = position;
+    this.selectedManualGuideId = guide.id;
+    this.render();
+  }
+
+  private finishManualGuideDrag(x: number, y: number, canceled = false): void {
+    const drag = this.manualGuideDrag;
+    if (!drag) return;
+    const guide = this.manualGuides.find((item) => item.id === drag.id);
+    if (canceled) {
+      if (drag.initialPosition === null) {
+        this.manualGuides = this.manualGuides.filter((item) => item.id !== drag.id);
+      } else if (guide) {
+        guide.position = drag.initialPosition;
+      }
+      this.selectedManualGuideId = drag.initialPosition === null ? null : drag.id;
+    } else {
+      const screenPosition = drag.orientation === 'horizontal' ? y : x;
+      if (guide && screenPosition <= 12 && (drag.initialPosition !== null || drag.movedInward)) {
+        this.manualGuides = this.manualGuides.filter((item) => item.id !== guide.id);
+        this.selectedManualGuideId = null;
+      } else if (guide) {
+        guide.position =
+          drag.orientation === 'horizontal'
+            ? this.screenToComposition(0, y).y
+            : this.screenToComposition(x, 0).x;
+        this.selectedManualGuideId = guide.id;
+      }
+    }
+    this.manualGuideDrag = null;
+    this.render();
+  }
+
+  private manualGuideAt(x: number, y: number): PrecisionGuide | undefined {
+    const tolerance = 7;
+    return [...this.manualGuides]
+      .reverse()
+      .map((guide) => ({
+        guide,
+        distance: Math.abs(
+          (guide.orientation === 'vertical' ? this.renderer.viewOffset.x : this.renderer.viewOffset.y) +
+            guide.position * this.zoom -
+            (guide.orientation === 'vertical' ? x : y),
+        ),
+      }))
+      .filter((entry) => entry.distance <= tolerance)
+      .sort((a, b) => a.distance - b.distance)[0]?.guide;
+  }
+
+  private clearManualGuides(): void {
+    this.manualGuides = [];
+    this.selectedManualGuideId = null;
+    this.manualGuideDrag = null;
+  }
+
+  private handlePrecisionArrowKeyDown(event: KeyboardEvent): boolean {
+    const target = event.target;
+    if (
+      target instanceof Element &&
+      (target.closest('lae-timeline-panel') || target.closest('[role="dialog"]'))
+    )
+      return false;
+    const activeElement = document.activeElement;
+    if (activeElement instanceof Element && activeElement.closest('lae-timeline-panel')) return false;
+    if (this.shapeDrawing.tool) return false;
+    const horizontal = event.key === 'ArrowLeft' || event.key === 'ArrowRight';
+    const direction = event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 1;
+    const distance = (event.shiftKey ? 10 : 1) / this.zoom;
+    const dx = horizontal ? direction * distance : 0;
+    const dy = horizontal ? 0 : direction * distance;
+    const selected = this.selected;
+    if (this.pointEditing || this.pivotEditing) {
+      if (!selected || selected.locked) return false;
+      const current = this.evaluatedSelected;
+      if (!current) return false;
+      const pivot = pivotWorld(current);
+      const localOrigin = worldPointToLocal(current, pivot);
+      const localNext = worldPointToLocal(current, { x: pivot.x + dx, y: pivot.y + dy });
+      const localDx = localNext.x - localOrigin.x;
+      const localDy = localNext.y - localOrigin.y;
+      if (this.pivotEditing) {
+        event.preventDefault();
+        this.beginKeyboardNudge(event.code);
+        this.updatePivot({
+          x: (current.pivotX ?? 50) + (localDx / Math.max(1, current.width)) * 100,
+          y: (current.pivotY ?? 50) + (localDy / Math.max(1, current.height)) * 100,
+        });
+        return true;
+      }
+      const point = current.geometryPoints?.find((item) => item.id === this.selectedGeometryPointId);
+      if (!point) return false;
+      event.preventDefault();
+      this.beginKeyboardNudge(event.code);
+      const pointAction = this.project.actions.find(
+        (action): action is PointAnimationAction =>
+          action.id === this.selectedActionId && action.kind === 'point' && action.pointId === point.id,
+      );
+      if (pointAction?.property === 'incomingTangent' || pointAction?.property === 'outgoingTangent') {
+        const tangent = point[pointAction.property];
+        if (tangent && tangent.id === pointAction.handleId) {
+          this.updateSelectedTangent({
+            handleId: tangent.id,
+            property: pointAction.property,
+            x: tangent.x + localDx,
+            y: tangent.y + localDy,
+          });
+        }
+      } else {
+        this.updateSelectedPoint({ x: point.x + localDx, y: point.y + localDy });
+      }
+      return true;
+    }
+    if (!selected) return false;
+    if (this.selectedTransformObjects.length > 1) {
+      if (!this.canCollectiveTransform('move')) return false;
+      event.preventDefault();
+      this.beginKeyboardNudge(event.code);
+      this.applyCollectiveTranslation(dx, dy);
+      return true;
+    }
+    if (selected.locked || this.positionAction(selected.id)?.locked) return false;
+    const current = this.evaluatedSelected;
+    if (!current) return false;
+    event.preventDefault();
+    this.beginKeyboardNudge(event.code);
+    const pivot = pivotWorld(current);
+    this.writeObjectPosition(selected.id, pivot.x + dx, pivot.y + dy);
+    this.changed();
+    return true;
+  }
+
+  private beginKeyboardNudge(code: string): void {
+    if (this.keyboardNudgeCode && this.keyboardNudgeCode !== code) this.finishKeyboardNudge();
+    if (!this.keyboardNudgeCode) {
+      this.keyboardNudgeCode = code;
+      this.beginHistoryTransaction();
+    }
+  }
+
+  private finishKeyboardNudge(): void {
+    if (!this.keyboardNudgeCode) return;
+    this.keyboardNudgeCode = null;
+    this.endHistoryTransaction();
+  }
+
   get selected() {
     return this.project.objects.find((o) => o.id === this.selectedId);
+  }
+
+  setAlignmentReference(reference: 'selection' | 'composition' | 'parent'): void {
+    this.alignmentReference = reference;
+  }
+
+  alignSelectedObjects(alignment: 'left' | 'centerX' | 'right' | 'top' | 'centerY' | 'bottom'): void {
+    const objects = this.selectedTransformObjects;
+    if (objects.length < 2 || !this.canCollectiveTransform('move')) return;
+    const evaluated = evaluateScene(this.project, this.time);
+    let parent: SceneObject | undefined;
+    if (this.alignmentReference === 'parent') {
+      const parentIds = new Set(objects.map((object) => object.parentId ?? null));
+      const parentId = parentIds.size === 1 ? [...parentIds][0] : null;
+      parent = parentId ? evaluated.find((item) => item.id === parentId && item.kind === 'group') : undefined;
+    }
+    const bounds = objects.flatMap((object) => {
+      const state = evaluated.find((item) => item.id === object.id);
+      if (!state) return [];
+      const corners = parent
+        ? this.renderer
+            .getObjectScreenCorners(state)
+            .map((point) => this.parentLocalPoint(this.screenToComposition(point.x, point.y), parent))
+        : undefined;
+      const objectBounds = corners?.length
+        ? {
+            left: Math.min(...corners.map((point) => point.x)),
+            top: Math.min(...corners.map((point) => point.y)),
+            right: Math.max(...corners.map((point) => point.x)),
+            bottom: Math.max(...corners.map((point) => point.y)),
+          }
+        : this.compositionBounds(state);
+      return [{ object, state, bounds: objectBounds }];
+    });
+    if (bounds.length < 2) return;
+    const allBounds = this.combineBounds(bounds.map((item) => item.bounds));
+    let reference = allBounds;
+    if (this.alignmentReference === 'composition') {
+      reference = { left: 0, top: 0, right: this.project.width, bottom: this.project.height };
+    } else if (parent) {
+      reference = { left: 0, top: 0, right: parent.width, bottom: parent.height };
+    }
+
+    const commands = bounds.map(({ state, bounds: objectBounds }) => {
+      let dx = 0;
+      let dy = 0;
+      if (alignment === 'left') dx = reference.left - objectBounds.left;
+      if (alignment === 'centerX')
+        dx = (reference.left + reference.right - objectBounds.left - objectBounds.right) / 2;
+      if (alignment === 'right') dx = reference.right - objectBounds.right;
+      if (alignment === 'top') dy = reference.top - objectBounds.top;
+      if (alignment === 'centerY')
+        dy = (reference.top + reference.bottom - objectBounds.top - objectBounds.bottom) / 2;
+      if (alignment === 'bottom') dy = reference.bottom - objectBounds.bottom;
+      const pivot = pivotWorld(state);
+      const worldDelta = parent ? this.parentWorldVector({ x: dx, y: dy }, parent) : { x: dx, y: dy };
+      return { id: state.id, x: pivot.x + worldDelta.x, y: pivot.y + worldDelta.y };
+    });
+    this.beginHistoryTransaction();
+    for (const command of commands) this.writeObjectPosition(command.id, command.x, command.y);
+    this.changed();
+    this.endHistoryTransaction();
+  }
+
+  distributeSelectedObjects(axis: 'horizontal' | 'vertical'): void {
+    const objects = this.selectedTransformObjects;
+    if (objects.length < 3 || !this.canCollectiveTransform('move')) return;
+    const evaluated = evaluateScene(this.project, this.time);
+    const entries = objects.flatMap((object, index) => {
+      const state = evaluated.find((item) => item.id === object.id);
+      return state ? [{ id: object.id, state, bounds: this.compositionBounds(state), index }] : [];
+    });
+    if (entries.length < 3) return;
+    const horizontal = axis === 'horizontal';
+    const startKey = horizontal ? 'left' : 'top';
+    const endKey = horizontal ? 'right' : 'bottom';
+    const sorted = entries.sort((a, b) => a.bounds[startKey] - b.bounds[startKey] || a.index - b.index);
+    const first = sorted[0]!;
+    const last = sorted.at(-1)!;
+    const totalSpan = last.bounds[endKey] - first.bounds[startKey];
+    const totalObjectSpan = sorted.reduce(
+      (sum, item) => sum + item.bounds[endKey] - item.bounds[startKey],
+      0,
+    );
+    const gap = (totalSpan - totalObjectSpan) / (sorted.length - 1);
+    let cursor = first.bounds[startKey];
+    const commands = sorted.map((item, index) => {
+      const nextStart = index === 0 ? item.bounds[startKey] : cursor + gap;
+      const offset = nextStart - item.bounds[startKey];
+      cursor = nextStart + item.bounds[endKey] - item.bounds[startKey];
+      const pivot = pivotWorld(item.state);
+      return { id: item.id, x: pivot.x + (horizontal ? offset : 0), y: pivot.y + (horizontal ? 0 : offset) };
+    });
+    this.beginHistoryTransaction();
+    for (const command of commands) this.writeObjectPosition(command.id, command.x, command.y);
+    this.changed();
+    this.endHistoryTransaction();
+  }
+
+  private compositionBounds(object: SceneObject): {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+  } {
+    const screen = this.renderer.getObjectScreenBounds(object);
+    const first = this.screenToComposition(screen.left, screen.top);
+    const second = this.screenToComposition(screen.right, screen.bottom);
+    return { left: first.x, top: first.y, right: second.x, bottom: second.y };
+  }
+
+  private combineBounds(bounds: readonly { left: number; top: number; right: number; bottom: number }[]) {
+    return {
+      left: Math.min(...bounds.map((item) => item.left)),
+      top: Math.min(...bounds.map((item) => item.top)),
+      right: Math.max(...bounds.map((item) => item.right)),
+      bottom: Math.max(...bounds.map((item) => item.bottom)),
+    };
+  }
+
+  private snapCompositionPoint(
+    point: { x: number; y: number },
+    altKey: boolean,
+    excludedObjectIds: readonly string[] = this.selectedObjectIds,
+  ): { x: number; y: number } {
+    this.activeGuideLines = [];
+    const showGuides = this.smartGuidesEnabled;
+    if (!this.snappingEnabled && !showGuides) return point;
+    const tolerance = 8 / this.zoom;
+    const excluded = new Set(excludedObjectIds);
+    const xTargets: Array<{ value: number; priority: number }> = [
+      { value: 0, priority: 2 },
+      { value: this.project.width / 2, priority: 2 },
+      { value: this.project.width, priority: 2 },
+    ];
+    const yTargets: Array<{ value: number; priority: number }> = [
+      { value: 0, priority: 2 },
+      { value: this.project.height / 2, priority: 2 },
+      { value: this.project.height, priority: 2 },
+    ];
+    for (const object of evaluateScene(this.project, this.time)) {
+      if (!object.visible || excluded.has(object.id)) continue;
+      const bounds = this.compositionBounds(object);
+      for (const value of [bounds.left, (bounds.left + bounds.right) / 2, bounds.right]) {
+        xTargets.push({ value, priority: 2 });
+      }
+      for (const value of [bounds.top, (bounds.top + bounds.bottom) / 2, bounds.bottom]) {
+        yTargets.push({ value, priority: 2 });
+      }
+    }
+    for (const geometryPoint of this.renderer.visibleGeometryPoints()) {
+      if (excluded.has(geometryPoint.objectId)) continue;
+      const scenePoint = this.screenToComposition(geometryPoint.x, geometryPoint.y);
+      xTargets.push({ value: scenePoint.x, priority: 3 });
+      yTargets.push({ value: scenePoint.y, priority: 3 });
+    }
+    for (const guide of this.manualGuides) {
+      (guide.orientation === 'vertical' ? xTargets : yTargets).push({ value: guide.position, priority: 2 });
+    }
+    const x = this.closestSnap(point.x, xTargets, tolerance);
+    const y = this.closestSnap(point.y, yTargets, tolerance);
+    const gridX = Math.round(point.x / this.gridSpacing) * this.gridSpacing;
+    const gridY = Math.round(point.y / this.gridSpacing) * this.gridSpacing;
+    const nextX =
+      this.snappingEnabled && !altKey
+        ? this.closestSnap(point.x, [...xTargets, { value: gridX, priority: 1 }], tolerance)
+        : x;
+    const nextY =
+      this.snappingEnabled && !altKey
+        ? this.closestSnap(point.y, [...yTargets, { value: gridY, priority: 1 }], tolerance)
+        : y;
+    if (showGuides && !altKey) {
+      if (Math.abs(nextX - point.x) <= tolerance) {
+        const screenX = this.renderer.viewOffset.x + nextX * this.zoom;
+        this.activeGuideLines.push({ x1: screenX, y1: 0, x2: screenX, y2: this.viewportSize.height });
+      }
+      if (Math.abs(nextY - point.y) <= tolerance) {
+        const screenY = this.renderer.viewOffset.y + nextY * this.zoom;
+        this.activeGuideLines.push({ x1: 0, y1: screenY, x2: this.viewportSize.width, y2: screenY });
+      }
+    }
+    return this.snappingEnabled && !altKey ? { x: nextX, y: nextY } : point;
+  }
+
+  private closestSnap(
+    value: number,
+    targets: readonly { value: number; priority: number }[],
+    tolerance: number,
+  ): number {
+    return (
+      [...targets]
+        .map((target) => ({ ...target, distance: Math.abs(target.value - value) }))
+        .filter((target) => target.distance <= tolerance)
+        .sort((a, b) => a.distance - b.distance || b.priority - a.priority)[0]?.value ?? value
+    );
   }
   get selectedObjects(): SceneObject[] {
     const ids = new Set(this.selectedObjectIds);
@@ -528,6 +1013,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       'blur',
       () => {
         this.spacePressed = false;
+        this.finishKeyboardNudge();
         if (this.interaction?.type !== 'pan') {
           this.canvasRef.nativeElement.style.cursor = this.drawingTool ? 'crosshair' : '';
         }
@@ -561,6 +1047,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     document.addEventListener(
       'keydown',
       (event) => {
+        if (event.key === 'Escape' && this.manualGuideDrag) {
+          event.preventDefault();
+          this.finishManualGuideDrag(0, 0, true);
+          return;
+        }
         if (this.pivotConfirmationOpen && event.key === 'Escape') {
           event.preventDefault();
           this.cancelPivotConfirmation();
@@ -639,6 +1130,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           if (this.interaction?.type !== 'pan') this.canvasRef.nativeElement.style.cursor = 'grab';
         }
         if (editingText) return;
+        if (event.key.startsWith('Arrow') && this.handlePrecisionArrowKeyDown(event)) return;
         const objectShortcutContext = !this.pointEditing && !this.pivotEditing && !this.shapeDrawing.tool;
         if (objectShortcutContext && event.key === 'F2' && this.selected?.kind === 'group') {
           event.preventDefault();
@@ -697,6 +1189,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         } else if (event.key === 'Delete') {
           event.preventDefault();
           event.stopPropagation();
+          if (this.selectedManualGuideId) {
+            this.manualGuides = this.manualGuides.filter((guide) => guide.id !== this.selectedManualGuideId);
+            this.selectedManualGuideId = null;
+            this.render();
+            return;
+          }
           if (this.pointEditing) {
             this.requestRemoveGeometryPoint();
             return;
@@ -727,6 +1225,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     document.addEventListener(
       'keyup',
       (event) => {
+        if (event.code === this.keyboardNudgeCode) this.finishKeyboardNudge();
         if (event.code !== 'Space') return;
         this.spacePressed = false;
         if (this.interaction?.type !== 'pan') {
@@ -747,6 +1246,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
 
   private cancelCanvasInteraction(): void {
     this.interaction = null;
+    this.activeGuideLines = [];
     this.renderer.setSelectionMarquee(undefined);
     if (this.transactionSnapshot) {
       const snapshot = this.transactionSnapshot;
@@ -928,6 +1428,13 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
   render() {
     this.renderer.setSelection(this.selectedObjectIds);
+    this.renderer.setPrecisionOverlay(
+      this.gridVisible,
+      this.gridSpacing,
+      this.activeGuideLines,
+      this.manualGuides,
+      this.selectedManualGuideId,
+    );
     this.renderer.render(this.project, this.time, this.selectedGeometryPointId);
   }
   private loopFrame() {
@@ -952,6 +1459,24 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private bindCanvas() {
     const el = this.canvasRef.nativeElement;
     const workArea = this.stageHolderRef.nativeElement;
+    const bindGuideEdge = (selector: string, orientation: PrecisionGuide['orientation']): void => {
+      workArea.querySelector<HTMLElement>(selector)?.addEventListener(
+        'pointerdown',
+        (event) => {
+          if (event.button !== 0) return;
+          event.preventDefault();
+          event.stopPropagation();
+          this.finishKeyboardNudge();
+          this.startManualGuideDrag(orientation, true);
+          workArea.setPointerCapture(event.pointerId);
+          this.canvasRef.nativeElement.style.cursor =
+            orientation === 'horizontal' ? 'row-resize' : 'col-resize';
+        },
+        { signal: this.listenerController.signal },
+      );
+    };
+    bindGuideEdge('.guide-drag-edge-horizontal', 'horizontal');
+    bindGuideEdge('.guide-drag-edge-vertical', 'vertical');
     workArea.addEventListener(
       'pointerenter',
       () => {
@@ -1046,6 +1571,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     el.addEventListener(
       'pointerdown',
       (e) => {
+        this.finishKeyboardNudge();
         const r = el.getBoundingClientRect();
         const x = e.clientX - r.left;
         const y = e.clientY - r.top;
@@ -1064,16 +1590,29 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           workArea.setPointerCapture(e.pointerId);
           return;
         }
+        if (e.button === 0 && !this.shapeDrawing.tool && !this.pointEditing && !this.pivotEditing) {
+          const guide = this.manualGuideAt(x, y);
+          if (guide) {
+            e.preventDefault();
+            this.startManualGuideDrag(guide.orientation, false, guide);
+            workArea.setPointerCapture(e.pointerId);
+            this.canvasRef.nativeElement.style.cursor =
+              guide.orientation === 'horizontal' ? 'row-resize' : 'col-resize';
+            return;
+          }
+        }
+        if (e.button === 0) this.selectedManualGuideId = null;
         if (e.button === 2 && this.shapeDrawing.tool) return;
         if (this.shapeDrawing.tool) {
           e.preventDefault();
           this.zone.run(() => {
             const geometry = this.shapeDrawing.click(
-              this.screenToComposition(x, y),
+              this.snapCompositionPoint(this.screenToComposition(x, y), e.altKey),
               e.shiftKey,
               this.drawingTool === 'polygon' ? 12 / this.zoom : 0,
             );
             if (geometry) this.createDrawnShape(geometry);
+            this.activeGuideLines = [];
             this.updateDrawingPreview();
           });
           return;
@@ -1331,11 +1870,16 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
             if (!hit.locked && !positionAction?.locked) {
               this.beginHistoryTransaction();
               const world = this.screenToComposition(x, y);
+              const hitPivot = pivotWorld(hit);
               this.interaction = {
                 type: 'move',
                 id: hit.id,
-                offsetX: world.x - hit.x,
-                offsetY: world.y - hit.y,
+                offsetX: world.x - hitPivot.x,
+                offsetY: world.y - hitPivot.y,
+                startPointerX: world.x,
+                startPointerY: world.y,
+                startObjectX: hitPivot.x,
+                startObjectY: hitPivot.y,
                 ...(positionAction
                   ? {
                       keyframeTime: this.time,
@@ -1369,6 +1913,10 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         const r = el.getBoundingClientRect();
         const x = e.clientX - r.left;
         const y = e.clientY - r.top;
+        if (this.manualGuideDrag) {
+          this.zone.run(() => this.updateManualGuideDrag(x, y));
+          return;
+        }
         if (this.interaction?.type === 'selectionRect') {
           this.interaction.currentX = x;
           this.interaction.currentY = y;
@@ -1383,7 +1931,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         }
         if (this.interaction?.type === 'group') {
           const world = this.screenToComposition(x, y);
-          this.applyGroupDrag(this.interaction, world.x, world.y);
+          this.applyGroupDrag(this.interaction, world.x, world.y, e.shiftKey, e.altKey);
           return;
         }
         if (this.interaction?.type === 'pan') {
@@ -1399,7 +1947,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         if (this.shapeDrawing.tool && !this.interaction) {
           this.zone.run(() => {
             this.shapeDrawing.move(
-              this.screenToComposition(x, y),
+              this.snapCompositionPoint(this.screenToComposition(x, y), e.altKey),
               e.shiftKey,
               this.drawingTool === 'polygon' ? 12 / this.zoom : 0,
             );
@@ -1412,7 +1960,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         const o = this.project.objects.find((object) => object.id === interaction.id);
         if (!o) return;
         if (interaction.type === 'pivot') {
-          this.zone.run(() => this.updatePivotFromPointer(x, y));
+          this.zone.run(() => this.updatePivotFromPointer(x, y, e.altKey));
           return;
         }
         this.zone.run(() => {
@@ -1420,7 +1968,10 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
             const current = evaluateScene(this.project, this.time).find((item) => item.id === interaction.id);
             const point = current?.geometryPoints?.find((item) => item.id === interaction.pointId);
             if (!point) return;
-            const local = worldPointToLocal(current!, this.screenToComposition(x, y));
+            const local = worldPointToLocal(
+              current!,
+              this.snapCompositionPoint(this.screenToComposition(x, y), e.altKey, [interaction.id]),
+            );
             const action = interaction.actionId
               ? this.project.actions.find(
                   (item): item is PointAnimationAction =>
@@ -1452,7 +2003,10 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
             const point = current?.geometryPoints?.find((item) => item.id === interaction.pointId);
             const tangent = point?.[interaction.property];
             if (!current || !point || tangent?.id !== interaction.handleId) return;
-            const local = worldPointToLocal(current, this.screenToComposition(x, y));
+            const local = worldPointToLocal(
+              current,
+              this.snapCompositionPoint(this.screenToComposition(x, y), e.altKey, [interaction.id]),
+            );
             const tangentX = local.x - point.x;
             const tangentY = local.y - point.y;
             const action = interaction.actionId
@@ -1487,8 +2041,20 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
             }
           } else if (interaction.type === 'move') {
             const world = this.screenToComposition(x, y);
-            const nextX = world.x - interaction.offsetX;
-            const nextY = world.y - interaction.offsetY;
+            let nextX = world.x - interaction.offsetX;
+            let nextY = world.y - interaction.offsetY;
+            const deltaX = world.x - interaction.startPointerX;
+            const deltaY = world.y - interaction.startPointerY;
+            if (e.shiftKey) {
+              if (!interaction.lockedAxis && Math.hypot(deltaX, deltaY) > 2 / this.zoom) {
+                interaction.lockedAxis = Math.abs(deltaX) >= Math.abs(deltaY) ? 'x' : 'y';
+              }
+              if (interaction.lockedAxis === 'x') nextY = interaction.startObjectY;
+              else if (interaction.lockedAxis === 'y') nextX = interaction.startObjectX;
+            } else interaction.lockedAxis = undefined;
+            const snapped = this.snapCompositionPoint({ x: nextX, y: nextY }, e.altKey, [o.id]);
+            if (!e.shiftKey || interaction.lockedAxis === 'x') nextX = snapped.x;
+            if (!e.shiftKey || interaction.lockedAxis === 'y') nextY = snapped.y;
             const positionAction = this.positionAction(o.id);
             if (positionAction) {
               if (positionAction.locked) return;
@@ -1496,29 +2062,23 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
               const start = Math.min(positionAction.start, time);
               const end = Math.max(positionAction.start + positionAction.duration, time);
               if (this.reportAnimationConflict({ ...positionAction, start, duration: end - start })) return;
-              const keyframe = this.writePositionKeyframe(
-                positionAction,
-                time,
-                nextX,
-                nextY,
-                interaction.keyframeId,
-              );
-              interaction.keyframeId = keyframe.id;
-              this.selectedKeyframeId = keyframe.id;
+              this.writeObjectPosition(o.id, nextX, nextY);
+              interaction.keyframeId = this.selectedKeyframeId ?? undefined;
               this.selectedActionId = positionAction.id;
             } else {
-              o.x = nextX;
-              o.y = nextY;
+              this.writeObjectPosition(o.id, nextX, nextY);
             }
           } else if (interaction.type === 'rotate') {
             const world = this.screenToComposition(x, y);
             const angle = Math.atan2(world.y - interaction.centerY, world.x - interaction.centerX);
-            let angleDelta = angle - interaction.previousAngle;
-            if (angleDelta > Math.PI) angleDelta -= Math.PI * 2;
-            else if (angleDelta < -Math.PI) angleDelta += Math.PI * 2;
+            let angleStep = angle - interaction.previousAngle;
+            if (angleStep > Math.PI) angleStep -= Math.PI * 2;
+            else if (angleStep < -Math.PI) angleStep += Math.PI * 2;
             interaction.previousAngle = angle;
-            interaction.accumulatedAngle += angleDelta;
-            const rotation = interaction.rotation + (interaction.accumulatedAngle * 180) / Math.PI;
+            interaction.accumulatedAngle += angleStep;
+            const angleDelta = (interaction.accumulatedAngle * 180) / Math.PI;
+            const rotation =
+              interaction.rotation + (e.shiftKey ? Math.round(angleDelta / 15) * 15 : angleDelta);
             const action = interaction.actionId
               ? this.project.actions.find((item) => item.id === interaction.actionId)
               : undefined;
@@ -1546,7 +2106,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
             if (!preview) return;
             const previousWidth = o.width;
             const previousHeight = o.height;
-            this.resizeObject(preview, interaction, x, y, e.shiftKey);
+            const snappedPointer = this.snapCompositionPoint(this.screenToComposition(x, y), e.altKey, [
+              o.id,
+            ]);
+            const snappedScreenX = this.renderer.viewOffset.x + snappedPointer.x * this.zoom;
+            const snappedScreenY = this.renderer.viewOffset.y + snappedPointer.y * this.zoom;
+            this.resizeObject(preview, interaction, snappedScreenX, snappedScreenY, e.shiftKey);
             if (!interaction.scaleActionId && o.geometryPoints) {
               this.scaleLocalGeometry(
                 o,
@@ -1606,7 +2171,19 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       },
       { signal: this.listenerController.signal },
     );
-    const stopInteraction = () => {
+    const stopInteraction = (event: PointerEvent) => {
+      if (this.manualGuideDrag) {
+        const rect = el.getBoundingClientRect();
+        this.zone.run(() =>
+          this.finishManualGuideDrag(
+            event.clientX - rect.left,
+            event.clientY - rect.top,
+            event.type === 'pointercancel',
+          ),
+        );
+        el.style.cursor = this.drawingTool ? 'crosshair' : '';
+        return;
+      }
       if (!this.interaction) return;
       const completedInteraction = this.interaction;
       const wasPivotEdit = this.interaction.type === 'pivot';
@@ -1654,6 +2231,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         this.changeDetector.detectChanges();
       }
       if (!wasPivotEdit) this.endHistoryTransaction();
+      this.activeGuideLines = [];
+      this.render();
     };
     window.addEventListener('pointerup', stopInteraction, { signal: this.listenerController.signal });
     window.addEventListener('pointercancel', stopInteraction, { signal: this.listenerController.signal });
@@ -1801,6 +2380,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     interaction: Extract<CanvasInteraction, { type: 'group' }>,
     pointerX: number,
     pointerY: number,
+    shiftKey = false,
+    altKey = false,
   ): void {
     let deltaX = 0;
     let deltaY = 0;
@@ -1809,6 +2390,24 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     if (interaction.mode === 'move') {
       deltaX = pointerX - interaction.startX;
       deltaY = pointerY - interaction.startY;
+      if (shiftKey) {
+        if (!interaction.lockedAxis && Math.hypot(deltaX, deltaY) > 2 / this.zoom) {
+          interaction.lockedAxis = Math.abs(deltaX) >= Math.abs(deltaY) ? 'x' : 'y';
+        }
+        if (interaction.lockedAxis === 'x') deltaY = 0;
+        else if (interaction.lockedAxis === 'y') deltaX = 0;
+      } else interaction.lockedAxis = undefined;
+      const currentCenter = {
+        x: interaction.objects.reduce((sum, object) => sum + object.pivotX, 0) / interaction.objects.length,
+        y: interaction.objects.reduce((sum, object) => sum + object.pivotY, 0) / interaction.objects.length,
+      };
+      const movedCenter = this.snapCompositionPoint(
+        { x: currentCenter.x + deltaX, y: currentCenter.y + deltaY },
+        altKey,
+        interaction.objects.map((object) => object.id),
+      );
+      if (!shiftKey || interaction.lockedAxis === 'x') deltaX = movedCenter.x - currentCenter.x;
+      if (!shiftKey || interaction.lockedAxis === 'y') deltaY = movedCenter.y - currentCenter.y;
     } else if (interaction.mode === 'rotate') {
       const angle = Math.atan2(pointerY - interaction.centerY, pointerX - interaction.centerX);
       let step = angle - interaction.previousAngle;
@@ -1816,12 +2415,18 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       else if (step < -Math.PI) step += Math.PI * 2;
       interaction.previousAngle = angle;
       interaction.accumulatedAngle += step;
-      angleDelta = (interaction.accumulatedAngle * 180) / Math.PI;
+      const continuousAngle = (interaction.accumulatedAngle * 180) / Math.PI;
+      angleDelta = shiftKey ? Math.round(continuousAngle / 15) * 15 : continuousAngle;
       this.groupRotationValue = interaction.startGroupRotation + angleDelta;
     } else {
+      const snappedPointer = this.snapCompositionPoint(
+        { x: pointerX, y: pointerY },
+        altKey,
+        interaction.objects.map((object) => object.id),
+      );
       scaleFactor = Math.max(
         0.01,
-        Math.hypot(pointerX - interaction.centerX, pointerY - interaction.centerY) /
+        Math.hypot(snappedPointer.x - interaction.centerX, snappedPointer.y - interaction.centerY) /
           interaction.startDistance,
       );
       this.groupScaleValue = interaction.startGroupScale * scaleFactor;
@@ -2335,6 +2940,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       const index = unique.indexOf(leadId);
       unique.push(...unique.splice(index, 1));
     }
+    if (
+      this.keyboardNudgeCode &&
+      (unique.length !== this.selectedObjectIds.length ||
+        unique.some((id, index) => id !== this.selectedObjectIds[index]))
+    )
+      this.finishKeyboardNudge();
     this.selectedObjectIds = unique;
     this.expandSelectedAncestors(unique);
     this.groupRotationValue = 0;
@@ -3017,10 +3628,10 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.changed();
   }
 
-  private updatePivotFromPointer(screenX: number, screenY: number): void {
+  private updatePivotFromPointer(screenX: number, screenY: number, altKey = false): void {
     const current = this.evaluatedSelected;
     if (!current) return;
-    const world = this.screenToComposition(screenX, screenY);
+    const world = this.snapCompositionPoint(this.screenToComposition(screenX, screenY), altKey, [current.id]);
     const local = worldPointToLocal(current, world);
     this.updatePivot({ x: (local.x / current.width) * 100, y: (local.y / current.height) * 100 });
   }
@@ -3385,6 +3996,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.changeDetector.detectChanges();
   }
   activateDrawingTool(tool: DrawingTool): void {
+    this.finishKeyboardNudge();
     if (this.pivotEditing) return;
     this.setPointEditing(false);
     this.selectedGeometryPointId = null;
@@ -3395,6 +4007,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.changeDetector.detectChanges();
   }
   selectMode(): void {
+    this.finishKeyboardNudge();
     this.setPointEditing(false);
     this.selectedGeometryPointId = null;
     this.shapeDrawing.deactivate();
@@ -3668,6 +4281,21 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     return {
       x: Math.abs(parent.scaleX) > 1e-8 ? unrotatedX / parent.scaleX : 0,
       y: Math.abs(parent.scaleY) > 1e-8 ? unrotatedY / parent.scaleY : 0,
+    };
+  }
+
+  private parentWorldVector(
+    vector: { x: number; y: number },
+    parent?: SceneObject,
+  ): { x: number; y: number } {
+    if (!parent || parent.kind !== 'group') return vector;
+    const state = evaluateScene(this.project, this.time).find((object) => object.id === parent.id) ?? parent;
+    const radians = (state.rotation * Math.PI) / 180;
+    const scaledX = vector.x * state.scaleX;
+    const scaledY = vector.y * state.scaleY;
+    return {
+      x: scaledX * Math.cos(radians) - scaledY * Math.sin(radians),
+      y: scaledX * Math.sin(radians) + scaledY * Math.cos(radians),
     };
   }
 
@@ -4924,6 +5552,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.animationMessage = null;
     this.time = 0;
     this.playing = false;
+    this.clearManualGuides();
     this.changed();
     this.fit();
   }
@@ -4932,6 +5561,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.objectClipboard = null;
     this.selectedGeometryPointId = null;
     this.project = createDemoProject();
+    this.clearManualGuides();
     this.selectedId = this.project.objects[0]?.id ?? null;
     this.selectedKeyframeId = null;
     this.selectedActionId = null;
@@ -4946,6 +5576,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       if (!project) return;
       this.setPointEditing(false);
       this.selectedGeometryPointId = null;
+      this.clearManualGuides();
       await this.renderer.prepareImages(project);
       this.project = project;
       this.objectClipboard = null;

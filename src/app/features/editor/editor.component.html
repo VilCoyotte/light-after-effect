@@ -132,6 +132,54 @@
     <section class="stage-area">
       <div class="stage-head">
         <span>{{ 'common.scene' | translate }} · {{ project.width }} × {{ project.height }}</span>
+        <div class="precision-controls" aria-label="{{ 'precision.tools' | translate }}">
+          <button
+            type="button"
+            [class.active-tool]="gridVisible"
+            [attr.aria-pressed]="gridVisible"
+            (click)="toggleGrid()"
+          >
+            {{ 'precision.grid' | translate }}
+          </button>
+          <select
+            aria-label="{{ 'precision.gridSpacing' | translate }}"
+            [value]="gridSpacingChoice"
+            (change)="changeGridSpacing($event)"
+          >
+            <option value="5">5</option>
+            <option value="10">10</option>
+            <option value="20">20</option>
+            <option value="25">25</option>
+            <option value="50">50</option>
+            <option value="100">100</option>
+            <option value="custom">{{ 'precision.custom' | translate }}</option>
+          </select>
+          <input
+            *ngIf="gridSpacingChoice === 'custom'"
+            type="number"
+            min="0.000001"
+            step="any"
+            aria-label="{{ 'precision.customSpacing' | translate }}"
+            [value]="gridSpacingInput"
+            (input)="updateCustomGridSpacing($event)"
+          />
+          <button
+            type="button"
+            [class.active-tool]="snappingEnabled"
+            [attr.aria-pressed]="snappingEnabled"
+            (click)="toggleSnapping()"
+          >
+            {{ 'precision.snap' | translate }}
+          </button>
+          <button
+            type="button"
+            [class.active-tool]="smartGuidesEnabled"
+            [attr.aria-pressed]="smartGuidesEnabled"
+            (click)="toggleSmartGuides()"
+          >
+            {{ 'precision.guides' | translate }}
+          </button>
+        </div>
         <nav
           *ngIf="editingGroupPath.length"
           class="group-breadcrumb"
@@ -171,6 +219,20 @@
         </label>
       </div>
       <div #stageHolder class="stage-holder">
+        <div
+          class="guide-drag-edge guide-drag-edge-horizontal"
+          role="button"
+          tabindex="0"
+          aria-label="{{ 'precision.createHorizontalGuide' | translate }}"
+          title="{{ 'precision.createHorizontalGuide' | translate }}"
+        ></div>
+        <div
+          class="guide-drag-edge guide-drag-edge-vertical"
+          role="button"
+          tabindex="0"
+          aria-label="{{ 'precision.createVerticalGuide' | translate }}"
+          title="{{ 'precision.createVerticalGuide' | translate }}"
+        ></div>
         <div class="checker">
           <canvas #canvas></canvas>
           <div class="empty-hint" *ngIf="!hasRenderableObjects">
@@ -237,6 +299,7 @@
       [canCollectiveScale]="canCollectiveScale"
       [canCollectiveOpacity]="canCollectiveOpacity"
       [canCollectiveStyle]="canCollectiveStyle"
+      [alignmentReference]="alignmentReference"
       [collectiveFillCompatible]="collectiveFillCompatible"
       [collectiveStrokeCompatible]="collectiveStrokeCompatible"
       [selectedActions]="selectedActions"
@@ -263,6 +326,9 @@
       (changed)="changed()"
       (collectiveTransformChanged)="updateCollectiveTransform($event.property, $event.value)"
       (collectivePropertyChanged)="updateCollectiveProperty($event.property, $event.value)"
+      (alignmentReferenceChange)="setAlignmentReference($event)"
+      (alignRequested)="alignSelectedObjects($event)"
+      (distributeRequested)="distributeSelectedObjects($event)"
       (beginCollectiveEdit)="beginHistoryTransaction()"
       (endCollectiveEdit)="endHistoryTransaction()"
       (textProgressChanged)="updateTextProgress($event)"

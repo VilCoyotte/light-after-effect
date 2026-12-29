@@ -46,6 +46,12 @@ export interface VideoFrameSession {
 export type SelectionHandle =
   'top-left' | 'top' | 'top-right' | 'right' | 'bottom-right' | 'bottom' | 'bottom-left' | 'left' | 'rotate';
 
+export interface PrecisionGuide {
+  id: string;
+  orientation: 'horizontal' | 'vertical';
+  position: number;
+}
+
 /** PixiJS adapter: evaluates domain data and updates reusable display objects. */
 export class PixiSceneRenderer {
   private readonly root = new Container();
@@ -53,6 +59,8 @@ export class PixiSceneRenderer {
   private readonly selectionOverlay = new Graphics();
   private readonly marqueeOverlay = new Graphics();
   private readonly drawingOverlay = new Graphics();
+  private readonly gridOverlay = new Graphics();
+  private readonly precisionOverlay = new Graphics();
   private readonly pointLabels = new Map<string, PixiText>();
   private readonly displayObjects = new Map<string, DisplayRecord>();
   private readonly loadedTextures = new Map<string, Texture>();
@@ -66,6 +74,11 @@ export class PixiSceneRenderer {
   private drawingPreview?: DrawingPreview;
   private currentScene: readonly SceneObject[] = [];
   private editingGroupId: string | null = null;
+  private gridVisible = false;
+  private gridSpacing = 20;
+  private smartGuideLines: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
+  private manualGuides: readonly PrecisionGuide[] = [];
+  private selectedManualGuideId: string | null = null;
 
   async initialize(canvas: HTMLCanvasElement): Promise<void> {
     this.app = new Application();
@@ -76,7 +89,13 @@ export class PixiSceneRenderer {
       autoDensity: true,
       resolution: window.devicePixelRatio || 1,
     });
-    this.app.stage.addChild(this.root, this.selectionOverlay, this.marqueeOverlay, this.drawingOverlay);
+    this.app.stage.addChild(
+      this.root,
+      this.selectionOverlay,
+      this.marqueeOverlay,
+      this.drawingOverlay,
+      this.precisionOverlay,
+    );
   }
 
   async loadImage(src: string): Promise<Texture> {
@@ -127,6 +146,20 @@ export class PixiSceneRenderer {
     this.root.position.set(offsetX, offsetY);
   }
 
+  setPrecisionOverlay(
+    gridVisible: boolean,
+    gridSpacing: number,
+    guides: readonly { x1: number; y1: number; x2: number; y2: number }[] = [],
+    manualGuides: readonly PrecisionGuide[] = [],
+    selectedManualGuideId: string | null = null,
+  ): void {
+    this.gridVisible = gridVisible;
+    this.gridSpacing = gridSpacing;
+    this.smartGuideLines = [...guides];
+    this.manualGuides = manualGuides;
+    this.selectedManualGuideId = selectedManualGuideId;
+  }
+
   setSelection(ids: string | null | readonly string[]): void {
     this.selectedIds = typeof ids === 'string' ? [ids] : [...(ids ?? [])];
   }
@@ -164,8 +197,28 @@ export class PixiSceneRenderer {
     };
   }
 
+  getObjectScreenCorners(object: SceneObject): Array<{ x: number; y: number }> {
+    return this.getCorners(object).map((point) => ({ ...point }));
+  }
+
   getObjectPivotScreenPoint(object: SceneObject): { x: number; y: number } {
     return this.pivotScreenPoint(object);
+  }
+
+  visibleGeometryPoints(): Array<{ id: string; objectId: string; x: number; y: number }> {
+    return this.currentScene
+      .filter((object) => object.visible && object.kind !== 'group')
+      .flatMap((object) =>
+        (object.geometryPoints ?? []).map((point) => {
+          const world = localPointToWorld(object, point);
+          return {
+            id: point.id,
+            objectId: object.id,
+            x: this.root.position.x + world.x * this.zoom,
+            y: this.root.position.y + world.y * this.zoom,
+          };
+        }),
+      );
   }
 
   collectiveBounds(
@@ -319,6 +372,8 @@ export class PixiSceneRenderer {
     this.root.removeChildren();
     this.updateCompositionBackground(project);
     this.root.addChild(this.compositionBackground);
+    this.drawGrid();
+    this.root.addChild(this.gridOverlay);
     for (const object of evaluated) {
       if (!object.visible || object.kind === 'empty' || object.kind === 'group') continue;
       const record = this.getRecord(object);
@@ -341,7 +396,59 @@ export class PixiSceneRenderer {
     else this.drawSelection(selected[0]?.visible ? selected[0] : undefined, selectedGeometryPointId);
     this.drawSelectionMarquee();
     this.drawDrawingPreview();
+    this.drawPrecisionGuides();
     this.app.renderer.render(this.app.stage);
+  }
+
+  private drawGrid(): void {
+    this.gridOverlay.clear();
+    if (!this.gridVisible || !Number.isFinite(this.gridSpacing) || this.gridSpacing <= 0) return;
+    const spacingOnScreen = this.gridSpacing * this.zoom;
+    const stride = spacingOnScreen < 4 ? Math.ceil(4 / spacingOnScreen) : 1;
+    const step = this.gridSpacing * stride;
+    const alpha = Math.min(0.46, Math.max(0.3, 0.36 / Math.sqrt(stride)));
+    const screen = this.app?.renderer.screen;
+    if (!screen) return;
+    const left = -this.root.position.x / this.zoom;
+    const right = (screen.width - this.root.position.x) / this.zoom;
+    const top = -this.root.position.y / this.zoom;
+    const bottom = (screen.height - this.root.position.y) / this.zoom;
+    const firstX = Math.ceil(left / step) * step;
+    const firstY = Math.ceil(top / step) * step;
+    for (let x = firstX; x <= right; x += step) {
+      this.gridOverlay.moveTo(x, top).lineTo(x, bottom);
+    }
+    for (let y = firstY; y <= bottom; y += step) {
+      this.gridOverlay.moveTo(left, y).lineTo(right, y);
+    }
+    this.gridOverlay.stroke({ color: 0xffb347, alpha, width: 1 / this.zoom });
+  }
+
+  private drawPrecisionGuides(): void {
+    this.precisionOverlay.clear();
+    const screen = this.app?.renderer.screen;
+    if (!screen) return;
+    for (const guide of this.manualGuides) {
+      const position =
+        (guide.orientation === 'vertical' ? this.root.position.x : this.root.position.y) +
+        guide.position * this.zoom;
+      if (guide.orientation === 'vertical') {
+        this.precisionOverlay.moveTo(position, 0).lineTo(position, screen.height);
+      } else {
+        this.precisionOverlay.moveTo(0, position).lineTo(screen.width, position);
+      }
+      this.precisionOverlay.stroke({
+        color: guide.id === this.selectedManualGuideId ? 0xffd166 : 0x48d7df,
+        alpha: 0.95,
+        width: guide.id === this.selectedManualGuideId ? 2 : 1.5,
+      });
+    }
+    for (const guide of this.smartGuideLines) {
+      this.precisionOverlay.moveTo(guide.x1, guide.y1).lineTo(guide.x2, guide.y2);
+    }
+    if (this.smartGuideLines.length) {
+      this.precisionOverlay.stroke({ color: 0x35d7cf, alpha: 0.9, width: 1.25 });
+    }
   }
 
   async exportFrames(project: Project, frameCount: number): Promise<string[]> {

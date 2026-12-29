@@ -357,6 +357,10 @@ lae-timeline-panel {
   letter-spacing: 0.5px;
 }
 .stage-head {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  padding-top: 4px;
+  padding-bottom: 4px;
   border-bottom: 1px solid #202127;
 }
 .group-breadcrumb {
@@ -388,12 +392,46 @@ lae-timeline-panel {
   letter-spacing: 0;
 }
 .stage-holder {
+  position: relative;
   display: grid;
   min-width: 0;
   min-height: 0;
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   overflow: hidden;
   padding: 14px;
+}
+
+.guide-drag-edge {
+  position: absolute;
+  z-index: 3;
+  overflow: hidden;
+  background-color: rgb(29 30 37 / 94%);
+  border: 1px solid #44434f;
+  touch-action: none;
+  user-select: none;
+}
+
+.guide-drag-edge-horizontal {
+  top: 14px;
+  left: 14px;
+  right: 14px;
+  height: 12px;
+  cursor: row-resize;
+  background-image: repeating-linear-gradient(90deg, transparent 0 9px, #78717e 9px 10px);
+}
+
+.guide-drag-edge-vertical {
+  top: 14px;
+  bottom: 14px;
+  left: 14px;
+  width: 12px;
+  cursor: col-resize;
+  background-image: repeating-linear-gradient(0deg, transparent 0 9px, #78717e 9px 10px);
+}
+
+.guide-drag-edge:focus-visible {
+  outline: 2px solid #48d7df;
+  outline-offset: -2px;
 }
 .checker {
   position: relative;
@@ -449,6 +487,24 @@ lae-timeline-panel {
   min-width: 0;
   height: 30px;
   padding: 2px;
+}
+
+.precision-align-controls {
+  display: grid;
+  gap: 7px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.precision-align-buttons {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.precision-align-buttons button {
+  min-width: 0;
+  padding: 5px 3px;
 }
 .vector-style .style-toggle {
   display: flex;

@@ -61,6 +61,32 @@ test('horizontal and vertical line tools constrain the opposite coordinate and p
   ]);
 });
 
+test('Shift constrains free lines and arrows to 45 degree increments and polyline segments independently', () => {
+  const controller = new ShapeDrawingController();
+  controller.activate('free-line');
+  controller.click({ x: 0, y: 0 });
+  const diagonal = controller.click({ x: 31, y: 19 }, true);
+  assert.ok(Math.abs((diagonal?.width ?? 0) - (diagonal?.height ?? 0)) < 1e-8);
+
+  controller.activate('arrow');
+  controller.click({ x: 5, y: 10 });
+  const arrow = controller.click({ x: 35, y: 35 }, true);
+  assert.ok(Math.abs((arrow?.width ?? 0) - (arrow?.height ?? 0)) < 1e-8);
+
+  controller.activate('polyline');
+  controller.click({ x: 0, y: 0 });
+  controller.click({ x: 20, y: 5 }, true);
+  controller.click({ x: 35, y: 25 }, true);
+  const polyline = controller.finish();
+  const [first, second, third] = polyline?.geometryPoints ?? [];
+  assert.ok(first && second && third);
+  assert.ok(Math.abs(second.y - first.y) < 1e-8, 'the first segment snaps to the nearest horizontal angle');
+  assert.ok(
+    Math.abs(third.x - second.x - (third.y - second.y)) < 1e-8,
+    'the next Shift constrained segment starts at the most recently placed vertex',
+  );
+});
+
 test('polyline clicks accumulate stable vertices, preview the next segment, and finish only with Enter', () => {
   const controller = new ShapeDrawingController();
   controller.activate('polyline');

@@ -2,6 +2,28 @@
   "app": {
     "name": "Light After Effect"
   },
+  "precision": {
+    "tools": "Precision tools",
+    "grid": "Grid",
+    "gridSpacing": "Grid spacing",
+    "custom": "Custom…",
+    "customSpacing": "Custom grid spacing",
+    "snap": "Snap",
+    "guides": "Smart guides",
+    "createHorizontalGuide": "Drag from this edge to add a horizontal guide",
+    "createVerticalGuide": "Drag from this edge to add a vertical guide",
+    "align": "Align",
+    "referenceSelection": "Selection",
+    "referenceParent": "Group parent",
+    "alignLeft": "Align left",
+    "alignCenterX": "Align horizontal centers",
+    "alignRight": "Align right",
+    "alignTop": "Align top",
+    "alignCenterY": "Align vertical centers",
+    "alignBottom": "Align bottom",
+    "distributeHorizontal": "Distribute horizontally",
+    "distributeVertical": "Distribute vertically"
+  },
   "common": {
     "add": "Add",
     "cancel": "Cancel",

@@ -62,6 +62,84 @@
           (ngModelChange)="collectiveTransformChanged.emit({ property: 'scale', value: $event })"
       /></label>
     </div>
+    <div class="precision-align-controls">
+      <label>
+        {{ 'precision.align' | translate }}
+        <select [ngModel]="alignmentReference" (ngModelChange)="alignmentReferenceChange.emit($event)">
+          <option value="selection">{{ 'precision.referenceSelection' | translate }}</option>
+          <option value="composition">{{ 'common.composition' | translate }}</option>
+          <option *ngIf="hasCommonGroupParent()" value="parent">
+            {{ 'precision.referenceParent' | translate }}
+          </option>
+        </select>
+      </label>
+      <div class="precision-align-buttons">
+        <button
+          type="button"
+          title="{{ 'precision.alignLeft' | translate }}"
+          [disabled]="!canCollectiveMove"
+          (click)="alignRequested.emit('left')"
+        >
+          ⇤
+        </button>
+        <button
+          type="button"
+          title="{{ 'precision.alignCenterX' | translate }}"
+          [disabled]="!canCollectiveMove"
+          (click)="alignRequested.emit('centerX')"
+        >
+          ↔
+        </button>
+        <button
+          type="button"
+          title="{{ 'precision.alignRight' | translate }}"
+          [disabled]="!canCollectiveMove"
+          (click)="alignRequested.emit('right')"
+        >
+          ⇥
+        </button>
+        <button
+          type="button"
+          title="{{ 'precision.alignTop' | translate }}"
+          [disabled]="!canCollectiveMove"
+          (click)="alignRequested.emit('top')"
+        >
+          ⇡
+        </button>
+        <button
+          type="button"
+          title="{{ 'precision.alignCenterY' | translate }}"
+          [disabled]="!canCollectiveMove"
+          (click)="alignRequested.emit('centerY')"
+        >
+          ↕
+        </button>
+        <button
+          type="button"
+          title="{{ 'precision.alignBottom' | translate }}"
+          [disabled]="!canCollectiveMove"
+          (click)="alignRequested.emit('bottom')"
+        >
+          ⇣
+        </button>
+        <button
+          type="button"
+          title="{{ 'precision.distributeHorizontal' | translate }}"
+          [disabled]="selectedObjects.length < 3 || !canCollectiveMove"
+          (click)="distributeRequested.emit('horizontal')"
+        >
+          ⇔
+        </button>
+        <button
+          type="button"
+          title="{{ 'precision.distributeVertical' | translate }}"
+          [disabled]="selectedObjects.length < 3 || !canCollectiveMove"
+          (click)="distributeRequested.emit('vertical')"
+        >
+          ⇕
+        </button>
+      </div>
+    </div>
     <label
       >{{ 'object.commonOpacity' | translate
       }}<input
@@ -311,6 +389,7 @@
             <button
               *ngFor="let point of object.geometryPoints; let index = index"
               type="button"
+              [attr.data-geometry-point-index]="index"
               [attr.aria-label]="
                 'object.selectGeometryPoint' | translate: { point: geometryPointLabel(object, index) }
               "
@@ -386,7 +465,7 @@
                 [disabled]="object.locked || !canAddTangentAnimation(point.id, 'incomingTangent', tangent.id)"
                 (click)="addPointAnimation.emit({ property: 'incomingTangent', handleId: tangent.id })"
               >
-                {{ 'object.addOutgoingTangentAnimation' | translate }}
+                {{ 'object.addIncomingTangentAnimation' | translate }}
               </button>
             </div>
             <div class="grid2 compact geometry-point-coordinates" *ngIf="point.outgoingTangent as tangent">
@@ -417,11 +496,11 @@
               <button
                 class="wide"
                 type="button"
-                aria-label="{{ 'object.addTangentAnimation' | translate }}"
+                aria-label="{{ 'object.addOutgoingTangentAnimation' | translate }}"
                 [disabled]="object.locked || !canAddTangentAnimation(point.id, 'outgoingTangent', tangent.id)"
                 (click)="addPointAnimation.emit({ property: 'outgoingTangent', handleId: tangent.id })"
               >
-                {{ 'object.addTangentAnimation' | translate }}
+                {{ 'object.addOutgoingTangentAnimation' | translate }}
               </button>
             </div>
           </ng-container>

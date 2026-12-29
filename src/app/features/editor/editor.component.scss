@@ -75,6 +75,44 @@
   font-size: 12px;
 }
 
+.precision-controls {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.precision-controls button,
+.precision-controls select,
+.precision-controls input {
+  min-height: 25px;
+  padding: 3px 7px;
+  font-size: 11px;
+}
+
+.precision-controls input {
+  width: 68px;
+}
+
+.precision-controls button[aria-pressed='true'],
+.precision-controls button.active-tool {
+  border-color: #e7a640;
+  background: #65451c;
+  color: #ffe2a8;
+  box-shadow: inset 0 0 0 1px rgb(255 190 90 / 30%);
+}
+
+.precision-controls button[aria-pressed='true']:nth-of-type(2) {
+  border-color: #977ff5;
+  background: #332b59;
+  color: #e5dcff;
+}
+
+.precision-controls button[aria-pressed='true']:nth-of-type(3) {
+  border-color: #3bc9c2;
+  background: #173d3e;
+  color: #bcfffa;
+}
+
 .shape-tool-control {
   position: relative;
   flex: 0 0 auto;

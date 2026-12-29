@@ -2,6 +2,28 @@
   "app": {
     "name": "Light After Effect"
   },
+  "precision": {
+    "tools": "Outils de précision",
+    "grid": "Grille",
+    "gridSpacing": "Espacement de la grille",
+    "custom": "Personnalisé…",
+    "customSpacing": "Espacement personnalisé",
+    "snap": "Magnétisme",
+    "guides": "Repères commentés",
+    "createHorizontalGuide": "Glisser depuis ce bord pour ajouter un repère horizontal",
+    "createVerticalGuide": "Glisser depuis ce bord pour ajouter un repère vertical",
+    "align": "Aligner",
+    "referenceSelection": "Sélection",
+    "referenceParent": "Groupe parent",
+    "alignLeft": "Aligner à gauche",
+    "alignCenterX": "Centrer horizontalement",
+    "alignRight": "Aligner à droite",
+    "alignTop": "Aligner en haut",
+    "alignCenterY": "Centrer verticalement",
+    "alignBottom": "Aligner en bas",
+    "distributeHorizontal": "Distribuer horizontalement",
+    "distributeVertical": "Distribuer verticalement"
+  },
   "common": {
     "add": "Ajouter",
     "cancel": "Annuler",
