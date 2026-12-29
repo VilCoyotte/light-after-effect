@@ -13,6 +13,89 @@ test('evaluation at the same time is deterministic and leaves base data unchange
   assert.deepEqual(project.objects, original);
 });
 
+test('nested groups compose transforms, opacity, visibility, and lifetime without mutating local values', () => {
+  const project = createDemoProject();
+  const leaf = { ...project.objects[0]!, id: 'group-leaf', x: 20, y: 0, opacity: 0.8, parentId: 'inner' };
+  const outer = {
+    ...project.objects[1]!,
+    id: 'outer',
+    kind: 'group' as const,
+    x: 100,
+    y: 100,
+    width: 100,
+    height: 100,
+    rotation: 90,
+    scaleX: 2,
+    scaleY: 2,
+    opacity: 0.5,
+    lifetimeStart: 1,
+    lifetimeEnd: 4,
+    lifetimeEndLinked: false,
+  };
+  const inner = {
+    ...outer,
+    id: 'inner',
+    x: 10,
+    y: 0,
+    rotation: 90,
+    scaleX: 1,
+    scaleY: 1,
+    opacity: 0.5,
+    lifetimeStart: 0,
+    lifetimeEnd: undefined,
+    lifetimeEndLinked: true,
+    parentId: 'outer',
+  };
+  project.objects = [outer, inner, leaf];
+
+  const state = evaluateScene(project, 2).find((object) => object.id === leaf.id)!;
+  assert.ok(Math.abs(state.x - 60) < 1e-10);
+  assert.ok(Math.abs(state.y - 120) < 1e-10);
+  assert.equal(state.rotation, 180);
+  assert.equal(state.scaleX, 2);
+  assert.equal(state.scaleY, 2);
+  assert.equal(state.opacity, 0.2);
+  assert.equal(state.visible, true);
+  assert.equal(evaluateScene(project, 0.5).find((object) => object.id === leaf.id)?.visible, false);
+  assert.equal(evaluateScene(project, 4).find((object) => object.id === leaf.id)?.visible, false);
+  assert.equal(project.objects[2]?.x, 20);
+  assert.equal(project.objects[2]?.opacity, 0.8);
+});
+
+test('text progress uses keyframes deterministically and does not change legacy text content', () => {
+  const project = createDemoProject();
+  const object = {
+    ...project.objects[0]!,
+    id: 'text-object',
+    kind: 'text' as const,
+    text: 'Graphemes',
+    textProgress: 100,
+  };
+  project.objects = [object];
+  project.actions = [
+    {
+      id: 'text-progress',
+      target: object.id,
+      kind: 'textProgress',
+      start: 0,
+      duration: 2,
+      from: [100],
+      to: [0],
+      ease: 'linear',
+      keyframes: [
+        { id: 'text-start', time: 0, value: [100] },
+        { id: 'text-end', time: 2, value: [0] },
+      ],
+    },
+  ];
+  const base = structuredClone(project.objects);
+  const halfway = evaluateScene(project, 1)[0]!;
+  assert.equal(halfway.textProgress, 50);
+  assert.equal(halfway.text, 'Graphemes');
+  assert.deepEqual(evaluateScene(project, 1), evaluateScene(project, 1));
+  assert.deepEqual(project.objects, base);
+});
+
 test('object lifetime is evaluated at exact inclusive-start and exclusive-end boundaries', () => {
   const project = createDemoProject();
   const object = project.objects[0]!;
@@ -590,7 +673,7 @@ test('version 1 movement actions migrate to linear position keyframes', () => {
   legacy['actions'] = [actions[moveIndex]];
   const migrated = parseProjectData(legacy);
   const movement = migrated.actions.find((action) => action.id === 'legacy-move');
-  assert.equal(migrated.version, 3);
+  assert.equal(migrated.version, 4);
   assert.ok(movement?.kind === 'move');
   assert.equal(movement.locked, false);
   assert.deepEqual(
@@ -914,7 +997,7 @@ test('geometry point tracks interpolate independently and compose with global ro
 
 test('version 2 geometry tuples migrate to stable point identifiers', () => {
   const project = createDemoProject();
-  project.version = 2 as 3;
+  project.version = 2 as 4;
   project.objects[0]!.kind = 'line';
   project.objects[0]!.width = 100;
   project.objects[0]!.height = 20;
@@ -923,7 +1006,7 @@ test('version 2 geometry tuples migrate to stable point identifiers', () => {
     [100, 20],
   ] as unknown as (typeof project.objects)[number]['geometryPoints'];
   const loaded = parseProjectData(JSON.parse(JSON.stringify(project)) as unknown);
-  assert.equal(loaded.version, 3);
+  assert.equal(loaded.version, 4);
   assert.deepEqual(
     loaded.objects[0]?.geometryPoints?.map(({ x, y }) => [x, y]),
     [

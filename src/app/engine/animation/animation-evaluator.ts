@@ -8,7 +8,7 @@ import type {
 
 /** Evaluates each action against the base object state so scrubbing is deterministic. */
 export function evaluateScene(project: Project, time: number): SceneObject[] {
-  return project.objects.map((object) => {
+  const localStates = project.objects.map((object) => {
     const state = {
       ...object,
       geometryPoints: object.geometryPoints?.map((point) => ({
@@ -82,6 +82,70 @@ export function evaluateScene(project: Project, time: number): SceneObject[] {
 
     return state;
   });
+  const localById = new Map(localStates.map((object) => [object.id, object]));
+  const worldById = new Map<string, SceneObject>();
+
+  const evaluateWorld = (id: string, resolving = new Set<string>()): SceneObject | undefined => {
+    const cached = worldById.get(id);
+    if (cached) return cached;
+    const local = localById.get(id);
+    if (!local || resolving.has(id)) return undefined;
+    if (!local.parentId) {
+      worldById.set(id, local);
+      return local;
+    }
+    resolving.add(id);
+    const parent = evaluateWorld(local.parentId, resolving);
+    resolving.delete(id);
+    if (!parent || parent.kind !== 'group') return undefined;
+
+    const parentPivotX = parent.x + (parent.pivotOffsetX ?? 0);
+    const parentPivotY = parent.y + (parent.pivotOffsetY ?? 0);
+    const radians = (parent.rotation * Math.PI) / 180;
+    const parentPivotLocalX = (parent.width * (parent.pivotX ?? 50)) / 100 - parent.width / 2;
+    const parentPivotLocalY = (parent.height * (parent.pivotY ?? 50)) / 100 - parent.height / 2;
+    const localX = (local.x - parentPivotLocalX) * parent.scaleX;
+    const localY = (local.y - parentPivotLocalY) * parent.scaleY;
+    const worldPivotX = parentPivotX + localX * Math.cos(radians) - localY * Math.sin(radians);
+    const worldPivotY = parentPivotY + localX * Math.sin(radians) + localY * Math.cos(radians);
+    const offsetX = (local.pivotOffsetX ?? 0) * parent.scaleX;
+    const offsetY = (local.pivotOffsetY ?? 0) * parent.scaleY;
+    const state: SceneObject = {
+      ...local,
+      x: worldPivotX,
+      y: worldPivotY,
+      pivotOffsetX: offsetX * Math.cos(radians) - offsetY * Math.sin(radians),
+      pivotOffsetY: offsetX * Math.sin(radians) + offsetY * Math.cos(radians),
+      rotation: parent.rotation + local.rotation,
+      scaleX: parent.scaleX * local.scaleX,
+      scaleY: parent.scaleY * local.scaleY,
+      opacity: parent.opacity * local.opacity,
+      visible: parent.visible && local.visible,
+    };
+    worldById.set(id, state);
+    return state;
+  };
+
+  const childrenByParent = new Map<string, SceneObject[]>();
+  for (const object of localStates) {
+    if (!object.parentId) continue;
+    const siblings = childrenByParent.get(object.parentId) ?? [];
+    siblings.push(object);
+    childrenByParent.set(object.parentId, siblings);
+  }
+  const result: SceneObject[] = [];
+  const appendBranch = (object: SceneObject, visited: Set<string>) => {
+    if (visited.has(object.id)) return;
+    visited.add(object.id);
+    const state = evaluateWorld(object.id);
+    if (state) result.push(state);
+    if (object.kind === 'group') {
+      for (const child of childrenByParent.get(object.id) ?? []) appendBranch(child, visited);
+    }
+  };
+  const visited = new Set<string>();
+  for (const object of localStates) if (!object.parentId) appendBranch(object, visited);
+  return result;
 }
 
 function enforceBezierTangentLinks(
@@ -132,6 +196,8 @@ function propertiesFor(kind: TweenAnimationAction['kind'] | 'move' | 'point'): s
       return ['opacity'];
     case 'stroke':
       return ['strokeProgress'];
+    case 'textProgress':
+      return ['textProgress'];
     case 'bounce':
       return ['positionY'];
     case 'shake':
@@ -238,6 +304,9 @@ function applyAction(
       break;
     case 'stroke':
       state.strokeProgress = Math.max(0, Math.min(100, values[0] ?? state.strokeProgress ?? 100));
+      break;
+    case 'textProgress':
+      state.textProgress = Math.max(0, Math.min(100, values[0] ?? state.textProgress ?? 100));
       break;
     case 'bounce':
       if (time <= action.start + action.duration) {

@@ -1,6 +1,7 @@
 import {
   Application,
   Assets,
+  CanvasTextMetrics,
   Container,
   Graphics,
   Rectangle,
@@ -14,6 +15,8 @@ import { evaluateScene } from '../animation/animation-evaluator';
 import type { DrawingPoint, DrawingPreview } from './shape-drawing';
 import { localPointToWorld, pivotLocal, pivotWorld, worldPointToLocal } from './pivot-transform';
 import { visibleStrokePath } from './stroke-geometry';
+import { segmentTextUnits, textUnitProgress, textUnitRanks } from './text-unit-layout';
+import { DEFAULT_TEXT_ANIMATION_SETTINGS } from '../../core/models/project.model';
 
 type DisplayRecord = {
   kind: SceneObject['kind'];
@@ -23,6 +26,16 @@ type DisplayRecord = {
   textStyleKey?: string;
   sprite?: Sprite;
   imageSrc?: string;
+  textUnits?: TextUnitDisplay[];
+  textUnitCacheKey?: string;
+};
+
+type TextUnitDisplay = {
+  container: Container;
+  text: PixiText;
+  mask: Graphics;
+  centerX: number;
+  centerY: number;
 };
 
 export interface VideoFrameSession {
@@ -38,6 +51,7 @@ export class PixiSceneRenderer {
   private readonly root = new Container();
   private readonly compositionBackground = new Graphics();
   private readonly selectionOverlay = new Graphics();
+  private readonly marqueeOverlay = new Graphics();
   private readonly drawingOverlay = new Graphics();
   private readonly pointLabels = new Map<string, PixiText>();
   private readonly displayObjects = new Map<string, DisplayRecord>();
@@ -45,10 +59,13 @@ export class PixiSceneRenderer {
   private readonly textureLoads = new Map<string, Promise<Texture>>();
   private app?: Application;
   private zoom = 1;
-  private selectedId: string | null = null;
+  private selectedIds: string[] = [];
+  private selectionMarquee?: { left: number; top: number; right: number; bottom: number };
   private pivotEditing = false;
   private pointEditing = false;
   private drawingPreview?: DrawingPreview;
+  private currentScene: readonly SceneObject[] = [];
+  private editingGroupId: string | null = null;
 
   async initialize(canvas: HTMLCanvasElement): Promise<void> {
     this.app = new Application();
@@ -59,7 +76,7 @@ export class PixiSceneRenderer {
       autoDensity: true,
       resolution: window.devicePixelRatio || 1,
     });
-    this.app.stage.addChild(this.root, this.selectionOverlay, this.drawingOverlay);
+    this.app.stage.addChild(this.root, this.selectionOverlay, this.marqueeOverlay, this.drawingOverlay);
   }
 
   async loadImage(src: string): Promise<Texture> {
@@ -110,8 +127,72 @@ export class PixiSceneRenderer {
     this.root.position.set(offsetX, offsetY);
   }
 
-  setSelection(id: string | null): void {
-    this.selectedId = id;
+  setSelection(ids: string | null | readonly string[]): void {
+    this.selectedIds = typeof ids === 'string' ? [ids] : [...(ids ?? [])];
+  }
+
+  setEditingGroup(id: string | null): void {
+    this.editingGroupId = id;
+  }
+
+  setSelectionMarquee(rectangle?: { left: number; top: number; right: number; bottom: number }): void {
+    this.selectionMarquee = rectangle;
+  }
+
+  getObjectScreenBounds(object: SceneObject): { left: number; top: number; right: number; bottom: number } {
+    if (object.kind === 'group') {
+      const descendants = this.currentScene.filter(
+        (candidate) => candidate.kind !== 'group' && this.isDescendantOf(candidate, object.id),
+      );
+      if (descendants.length > 0) {
+        const bounds = descendants.map((candidate) => this.getCorners(candidate));
+        const points = bounds.flat();
+        return {
+          left: Math.min(...points.map((point) => point.x)),
+          top: Math.min(...points.map((point) => point.y)),
+          right: Math.max(...points.map((point) => point.x)),
+          bottom: Math.max(...points.map((point) => point.y)),
+        };
+      }
+    }
+    const corners = this.getCorners(object);
+    return {
+      left: Math.min(...corners.map((point) => point.x)),
+      top: Math.min(...corners.map((point) => point.y)),
+      right: Math.max(...corners.map((point) => point.x)),
+      bottom: Math.max(...corners.map((point) => point.y)),
+    };
+  }
+
+  getObjectPivotScreenPoint(object: SceneObject): { x: number; y: number } {
+    return this.pivotScreenPoint(object);
+  }
+
+  collectiveBounds(
+    objects: readonly SceneObject[],
+  ): { left: number; top: number; right: number; bottom: number } | undefined {
+    const visible = objects.filter((object) => object.visible);
+    if (visible.length === 0) return undefined;
+    const bounds = visible.map((object) => this.getObjectScreenBounds(object));
+    return {
+      left: Math.min(...bounds.map((bound) => bound.left)),
+      top: Math.min(...bounds.map((bound) => bound.top)),
+      right: Math.max(...bounds.map((bound) => bound.right)),
+      bottom: Math.max(...bounds.map((bound) => bound.bottom)),
+    };
+  }
+
+  collectiveHandleAt(
+    objects: readonly SceneObject[],
+    screenX: number,
+    screenY: number,
+  ): SelectionHandle | undefined {
+    const bounds = this.collectiveBounds(objects);
+    if (!bounds) return undefined;
+    const handles = this.collectiveHandles(bounds);
+    return (Object.entries(handles) as [SelectionHandle, { x: number; y: number }][])
+      .filter(([kind]) => ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'rotate'].includes(kind))
+      .find(([, point]) => Math.hypot(point.x - screenX, point.y - screenY) <= 10)?.[0];
   }
 
   setPivotEditing(editing: boolean): void {
@@ -224,6 +305,7 @@ export class PixiSceneRenderer {
   render(project: Project, time: number, selectedGeometryPointId: string | null = null): void {
     if (!this.app) return;
     const evaluated = evaluateScene(project, time);
+    this.currentScene = evaluated;
     const activeIds = new Set(
       project.objects.filter((object) => object.kind !== 'empty').map((object) => object.id),
     );
@@ -238,16 +320,26 @@ export class PixiSceneRenderer {
     this.updateCompositionBackground(project);
     this.root.addChild(this.compositionBackground);
     for (const object of evaluated) {
-      if (!object.visible || object.kind === 'empty') continue;
+      if (!object.visible || object.kind === 'empty' || object.kind === 'group') continue;
       const record = this.getRecord(object);
       if (!record) continue;
-      this.updateDisplayObject(record, object);
+      const outsideEditingContext =
+        this.editingGroupId !== null &&
+        object.id !== this.editingGroupId &&
+        !this.isDescendantOf(object, this.editingGroupId);
+      this.updateDisplayObject(
+        record,
+        outsideEditingContext ? { ...object, opacity: object.opacity * 0.25 } : object,
+      );
       this.root.addChild(record.container);
     }
-    this.drawSelection(
-      evaluated.find((object) => object.id === this.selectedId && object.visible),
-      selectedGeometryPointId,
+    const selectedSet = new Set(this.selectedIds);
+    const selected = evaluated.filter(
+      (object) => selectedSet.has(object.id) && !this.hasSelectedAncestor(object, selectedSet),
     );
+    if (selected.length > 1 || selected[0]?.kind === 'group') this.drawCollectiveSelection(selected);
+    else this.drawSelection(selected[0]?.visible ? selected[0] : undefined, selectedGeometryPointId);
+    this.drawSelectionMarquee();
     this.drawDrawingPreview();
     this.app.renderer.render(this.app.stage);
   }
@@ -283,7 +375,7 @@ export class PixiSceneRenderer {
         }
         exportRoot.addChild(sceneBackground);
         for (const object of evaluateScene(project, index / project.fps)) {
-          if (!object.visible || object.kind === 'empty') continue;
+          if (!object.visible || object.kind === 'empty' || object.kind === 'group') continue;
           let record = records.get(object.id);
           if (
             !record ||
@@ -360,7 +452,7 @@ export class PixiSceneRenderer {
         }
         exportRoot.addChild(sceneBackground);
         for (const object of evaluateScene(project, time)) {
-          if (!object.visible || object.kind === 'empty') continue;
+          if (!object.visible || object.kind === 'empty' || object.kind === 'group') continue;
           let record = records.get(object.id);
           if (
             !record ||
@@ -401,6 +493,7 @@ export class PixiSceneRenderer {
         if (
           !object.visible ||
           object.kind === 'empty' ||
+          object.kind === 'group' ||
           object.opacity <= 0 ||
           object.scaleX === 0 ||
           object.scaleY === 0
@@ -492,15 +585,18 @@ export class PixiSceneRenderer {
   async extractFrame(): Promise<HTMLCanvasElement> {
     if (!this.app) throw new Error('Pixi renderer has not been initialized.');
     const wasVisible = this.selectionOverlay.visible;
+    const wasMarqueeVisible = this.marqueeOverlay.visible;
     const pointLabelVisibility = new Map(
       [...this.pointLabels].map(([id, label]) => [id, label.visible] as const),
     );
     this.selectionOverlay.visible = false;
+    this.marqueeOverlay.visible = false;
     this.pointLabels.forEach((label) => (label.visible = false));
     try {
       return (await this.app.renderer.extract.canvas({ target: this.app.stage })) as HTMLCanvasElement;
     } finally {
       this.selectionOverlay.visible = wasVisible;
+      this.marqueeOverlay.visible = wasMarqueeVisible;
       this.pointLabels.forEach((label, id) => (label.visible = pointLabelVisibility.get(id) ?? false));
       this.app.renderer.render(this.app.stage);
     }
@@ -582,8 +678,10 @@ export class PixiSceneRenderer {
       if (record.textStyleKey !== styleKey) {
         record.text.style = this.createTextStyle(object);
         record.textStyleKey = styleKey;
+        this.clearTextUnits(record);
       }
       record.text.position.set(object.width / 2, object.height / 2);
+      this.updateTextUnits(record, object);
     } else if (record.sprite) {
       record.sprite.width = object.width;
       record.sprite.height = object.height;
@@ -877,10 +975,108 @@ export class PixiSceneRenderer {
     });
   }
 
+  private updateTextUnits(record: DisplayRecord, object: SceneObject): void {
+    const progress = Math.max(0, Math.min(100, object.textProgress ?? 100));
+    const settings = { ...DEFAULT_TEXT_ANIMATION_SETTINGS, ...object.textAnimation };
+    if (progress === 100) {
+      if (record.text) record.text.visible = true;
+      for (const unit of record.textUnits ?? []) unit.container.visible = false;
+      return;
+    }
+    if (!this.app || !record.text) return;
+    const cacheKey = JSON.stringify([
+      object.text,
+      object.width,
+      object.height,
+      record.textStyleKey,
+      settings.unit,
+    ]);
+    if (record.textUnitCacheKey !== cacheKey) {
+      this.clearTextUnits(record);
+      const style = record.text.style;
+      const metrics = CanvasTextMetrics.measureText(object.text, style);
+      const layouts = segmentTextUnits(metrics.lines, settings.unit);
+      const lineHeight = metrics.lineHeight;
+      const textLeft = (object.width - metrics.width) / 2;
+      const textTop = (object.height - metrics.height) / 2;
+      // Keep Pixi's complete shaped text for every unit; masks animate slices without reflowing neighbors.
+      record.textUnits = layouts
+        .map((layout) => {
+          const segment = layout.segments[0];
+          if (!segment) return undefined;
+          const line = metrics.lines[segment.lineIndex] ?? '';
+          const before = CanvasTextMetrics.measureText(
+            line.slice(0, segment.start),
+            style,
+            undefined,
+            false,
+          ).width;
+          const content = CanvasTextMetrics.measureText(
+            line.slice(segment.start, segment.end),
+            style,
+            undefined,
+            false,
+          ).width;
+          const lineWidth = metrics.lineWidths[segment.lineIndex] ?? metrics.width;
+          const alignedLeft = textLeft + (metrics.width - lineWidth) / 2;
+          const left = alignedLeft + before;
+          const width = Math.max(content, Math.min(2, lineWidth - before));
+          const top = textTop + segment.lineIndex * lineHeight;
+          const centerX = left + width / 2;
+          const centerY = top + lineHeight / 2;
+          const container = new Container();
+          container.position.set(centerX, centerY);
+          const text = new PixiText({ text: object.text, style });
+          text.anchor.set(0.5);
+          text.position.set(object.width / 2 - centerX, object.height / 2 - centerY);
+          const mask = new Graphics().rect(-width / 2, -lineHeight / 2, width, lineHeight).fill(0xffffff);
+          container.addChild(text, mask);
+          text.mask = mask;
+          record.container.addChild(container);
+          return { container, text, mask, centerX, centerY };
+        })
+        .filter((unit): unit is TextUnitDisplay => unit !== undefined);
+      record.textUnitCacheKey = cacheKey;
+    }
+    record.text.visible = false;
+    const units = record.textUnits ?? [];
+    const ranks = textUnitRanks(units.length, settings.order, settings.randomSeed);
+    units.forEach((unit, index) => {
+      const overlap = settings.effect === 'reveal' ? 0 : settings.overlap;
+      const unitProgress = textUnitProgress(progress, ranks[index] ?? index, units.length, overlap);
+      unit.container.visible = unitProgress > 0;
+      const eased = settings.effect === 'reveal' ? (unitProgress >= 1 ? 1 : 0) : unitProgress;
+      const hidden = 1 - eased;
+      unit.container.alpha = settings.effect === 'opacity' ? eased : hidden === 0 ? 1 : eased;
+      unit.container.position.set(
+        unit.centerX + (settings.effect === 'position' ? settings.offsetX * hidden : 0),
+        unit.centerY + (settings.effect === 'position' ? settings.offsetY * hidden : 0),
+      );
+      const scale =
+        settings.effect === 'scale' ? settings.scaleStart / 100 + eased * (1 - settings.scaleStart / 100) : 1;
+      unit.container.scale.set(scale);
+      unit.container.rotation =
+        settings.effect === 'rotation' ? (settings.rotationStart * Math.PI * hidden) / 180 : 0;
+    });
+  }
+
+  private clearTextUnits(record: DisplayRecord): void {
+    for (const unit of record.textUnits ?? []) {
+      unit.text.mask = null;
+      unit.container.destroy({ children: true });
+    }
+    record.textUnits = undefined;
+    record.textUnitCacheKey = undefined;
+  }
+
   private drawSelection(object?: SceneObject, selectedGeometryPointId: string | null = null): void {
     this.selectionOverlay.clear();
     this.pointLabels.forEach((label) => (label.visible = false));
     if (!object) return;
+    if (object.kind === 'group') {
+      this.drawCollectiveSelection([object]);
+      return;
+    }
     const corners = this.getCorners(object);
     this.selectionOverlay.moveTo(corners[0].x, corners[0].y);
     for (const corner of corners.slice(1)) this.selectionOverlay.lineTo(corner.x, corner.y);
@@ -926,6 +1122,122 @@ export class PixiSceneRenderer {
     this.selectionOverlay.moveTo(pivot.x - 10, pivot.y).lineTo(pivot.x + 10, pivot.y);
     this.selectionOverlay.moveTo(pivot.x, pivot.y - 10).lineTo(pivot.x, pivot.y + 10);
     this.selectionOverlay.stroke({ color: this.pivotEditing ? 0xff8a26 : 0x806aff, width: 2 });
+  }
+
+  private drawCollectiveSelection(objects: readonly SceneObject[]): void {
+    this.selectionOverlay.clear();
+    this.pointLabels.forEach((label) => (label.visible = false));
+    const visible = objects.filter((object) => object.visible);
+    if (visible.length === 0) return;
+    for (const object of visible) {
+      if (object.kind === 'group') {
+        const bounds = this.getObjectScreenBounds(object);
+        this.selectionOverlay
+          .rect(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top)
+          .stroke({ color: 0x45d6bd, width: 1, alpha: 0.65 });
+        continue;
+      }
+      const corners = this.getCorners(object);
+      this.selectionOverlay.moveTo(corners[0]!.x, corners[0]!.y);
+      for (const corner of corners.slice(1)) this.selectionOverlay.lineTo(corner.x, corner.y);
+      this.selectionOverlay.closePath().stroke({ color: 0x45d6bd, width: 1, alpha: 0.65 });
+    }
+    const bounds = this.collectiveBounds(visible);
+    if (!bounds) return;
+    const corners = [
+      { x: bounds.left, y: bounds.top },
+      { x: bounds.right, y: bounds.top },
+      { x: bounds.right, y: bounds.bottom },
+      { x: bounds.left, y: bounds.bottom },
+    ];
+    this.selectionOverlay.moveTo(corners[0]!.x, corners[0]!.y);
+    for (const corner of corners.slice(1)) this.selectionOverlay.lineTo(corner.x, corner.y);
+    this.selectionOverlay.closePath().stroke({ color: 0x45d6bd, width: 1.5 });
+    if (this.pivotEditing && visible.length === 1 && visible[0]?.kind === 'group') {
+      const pivot = this.pivotScreenPoint(visible[0]);
+      this.selectionOverlay.circle(pivot.x, pivot.y, 7).fill(0xff8a26).stroke({ color: 0x20202a, width: 2 });
+      this.selectionOverlay.moveTo(pivot.x - 10, pivot.y).lineTo(pivot.x + 10, pivot.y);
+      this.selectionOverlay.moveTo(pivot.x, pivot.y - 10).lineTo(pivot.x, pivot.y + 10);
+      this.selectionOverlay.stroke({ color: 0xff8a26, width: 2 });
+      return;
+    }
+    const center =
+      visible.length === 1 && visible[0]?.kind === 'group'
+        ? this.pivotScreenPoint(visible[0])
+        : { x: (bounds.left + bounds.right) / 2, y: (bounds.top + bounds.bottom) / 2 };
+    const handles = this.collectiveHandles(bounds);
+    for (const [kind, point] of (
+      Object.entries(handles) as [SelectionHandle, { x: number; y: number }][]
+    ).filter(([handle]) =>
+      ['top-left', 'top-right', 'bottom-left', 'bottom-right', 'rotate'].includes(handle),
+    )) {
+      if (kind === 'rotate') {
+        this.selectionOverlay.moveTo((bounds.left + bounds.right) / 2, bounds.top).lineTo(point.x, point.y);
+      }
+      this.selectionOverlay
+        .circle(point.x, point.y, 5)
+        .fill(0xffffff)
+        .stroke({ color: 0x45d6bd, width: 1.5 });
+    }
+    this.selectionOverlay.circle(center.x, center.y, 5).fill(0x45d6bd).stroke({ color: 0x20202a, width: 1 });
+    this.selectionOverlay.moveTo(center.x - 8, center.y).lineTo(center.x + 8, center.y);
+    this.selectionOverlay.moveTo(center.x, center.y - 8).lineTo(center.x, center.y + 8);
+    this.selectionOverlay.stroke({ color: 0x45d6bd, width: 1.5 });
+  }
+
+  private isDescendantOf(object: SceneObject, ancestorId: string): boolean {
+    const parents = new Map(this.currentScene.map((candidate) => [candidate.id, candidate.parentId]));
+    const visited = new Set<string>();
+    let parentId = object.parentId;
+    while (parentId && !visited.has(parentId)) {
+      if (parentId === ancestorId) return true;
+      visited.add(parentId);
+      parentId = parents.get(parentId) ?? undefined;
+    }
+    return false;
+  }
+
+  private hasSelectedAncestor(object: SceneObject, selectedIds: ReadonlySet<string>): boolean {
+    const parents = new Map(this.currentScene.map((candidate) => [candidate.id, candidate.parentId]));
+    const visited = new Set<string>();
+    let parentId = object.parentId;
+    while (parentId && !visited.has(parentId)) {
+      if (selectedIds.has(parentId)) return true;
+      visited.add(parentId);
+      parentId = parents.get(parentId) ?? undefined;
+    }
+    return false;
+  }
+
+  private collectiveHandles(bounds: {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+  }): Record<SelectionHandle, { x: number; y: number }> {
+    const middleX = (bounds.left + bounds.right) / 2;
+    const middleY = (bounds.top + bounds.bottom) / 2;
+    return {
+      'top-left': { x: bounds.left, y: bounds.top },
+      top: { x: middleX, y: bounds.top },
+      'top-right': { x: bounds.right, y: bounds.top },
+      right: { x: bounds.right, y: middleY },
+      'bottom-right': { x: bounds.right, y: bounds.bottom },
+      bottom: { x: middleX, y: bounds.bottom },
+      'bottom-left': { x: bounds.left, y: bounds.bottom },
+      left: { x: bounds.left, y: middleY },
+      rotate: { x: middleX, y: bounds.top - 24 },
+    };
+  }
+
+  private drawSelectionMarquee(): void {
+    this.marqueeOverlay.clear();
+    if (!this.selectionMarquee) return;
+    const rect = this.selectionMarquee;
+    this.marqueeOverlay
+      .rect(rect.left, rect.top, Math.max(0, rect.right - rect.left), Math.max(0, rect.bottom - rect.top))
+      .fill({ color: 0x45d6bd, alpha: 0.12 })
+      .stroke({ color: 0x45d6bd, width: 1.5 });
   }
 
   private drawTangentHandles(object: SceneObject, point: GeometryPoint): void {

@@ -22,6 +22,7 @@ const objectKinds = new Set<SceneObjectKind>([
   'arrow',
   'text',
   'image',
+  'group',
 ]);
 const animationKinds = new Set<AnimationAction['kind']>([
   'move',
@@ -33,13 +34,14 @@ const animationKinds = new Set<AnimationAction['kind']>([
   'shake',
   'typewriter',
   'stroke',
+  'textProgress',
   'point',
 ]);
 
 export function parseProjectData(value: unknown): Project {
   if (
     !isRecord(value) ||
-    (value['version'] !== 1 && value['version'] !== 2 && value['version'] !== 3) ||
+    (value['version'] !== 1 && value['version'] !== 2 && value['version'] !== 3 && value['version'] !== 4) ||
     typeof value['name'] !== 'string'
   ) {
     throw new Error('Unsupported or invalid project file.');
@@ -65,6 +67,7 @@ export function parseProjectData(value: unknown): Project {
   if (new Set(parsedObjects.map((object) => object.id)).size !== parsedObjects.length) {
     throw new Error('Project contains duplicate scene object identifiers.');
   }
+  validateGroupHierarchy(parsedObjects);
   const objectIds = new Set(parsedObjects.map((object) => object.id));
   const parsedActions = actions as AnimationAction[];
   if (parsedActions.some((action) => !objectIds.has(action.target))) {
@@ -73,10 +76,38 @@ export function parseProjectData(value: unknown): Project {
   const objectsById = new Map(parsedObjects.map((object) => [object.id, object]));
   if (
     parsedActions.some(
+      (action) =>
+        objectsById.get(action.target)?.kind === 'group' &&
+        !['move', 'rotate', 'scale', 'fade'].includes(action.kind),
+    )
+  ) {
+    throw new Error('A group can only contain position, rotation, scale, and opacity animations.');
+  }
+  if (
+    parsedActions.some((action) => {
+      if (action.kind !== 'scale' || objectsById.get(action.target)?.kind !== 'group') return false;
+      return (
+        Math.abs((action.from[0] ?? 1) - (action.from[1] ?? action.from[0] ?? 1)) > 1e-8 ||
+        Math.abs((action.to[0] ?? 1) - (action.to[1] ?? action.to[0] ?? 1)) > 1e-8 ||
+        Boolean(action.keyframes?.some((keyframe) => Math.abs(keyframe.value[0] - keyframe.value[1]) > 1e-8))
+      );
+    })
+  ) {
+    throw new Error('Group scale animations must remain uniform.');
+  }
+  if (
+    parsedActions.some(
       (action) => action.kind === 'stroke' && !isStrokeProgressObject(objectsById.get(action.target)),
     )
   ) {
     throw new Error('A stroke progress animation refers to an unsupported scene object.');
+  }
+  if (
+    parsedActions.some(
+      (action) => action.kind === 'textProgress' && objectsById.get(action.target)?.kind !== 'text',
+    )
+  ) {
+    throw new Error('A text progress animation refers to a non-text scene object.');
   }
   const handlesByPoint = new Map(
     parsedObjects.map((object) => [
@@ -125,7 +156,7 @@ export function parseProjectData(value: unknown): Project {
   const compositionBackgroundColor = typeof backgroundColor === 'string' ? backgroundColor : null;
   return {
     ...(value as unknown as Project),
-    version: 3,
+    version: 4,
     backgroundColor: compositionBackgroundColor,
     objects: parsedObjects,
     actions: parsedActions,
@@ -147,6 +178,8 @@ function isFiniteNumber(value: unknown): value is number {
 function isSceneObject(value: unknown): value is SceneObject {
   if (!isRecord(value) || typeof value['id'] !== 'string' || typeof value['name'] !== 'string') return false;
   if (typeof value['kind'] !== 'string' || !objectKinds.has(value['kind'] as SceneObjectKind)) return false;
+  if (value['parentId'] !== undefined && value['parentId'] !== null && typeof value['parentId'] !== 'string')
+    return false;
   if (
     ![
       value['x'],
@@ -159,6 +192,8 @@ function isSceneObject(value: unknown): value is SceneObject {
       value['opacity'],
     ].every(isFiniteNumber)
   )
+    return false;
+  if (value['kind'] === 'group' && Math.abs((value['scaleX'] as number) - (value['scaleY'] as number)) > 1e-8)
     return false;
   const allowsZeroBounds =
     value['kind'] === 'line' ||
@@ -176,6 +211,14 @@ function isSceneObject(value: unknown): value is SceneObject {
   if ((value['opacity'] as number) < 0 || (value['opacity'] as number) > 1) return false;
   if (typeof value['color'] !== 'string' || typeof value['text'] !== 'string') return false;
   if (typeof value['visible'] !== 'boolean' || typeof value['locked'] !== 'boolean') return false;
+  if (
+    (value['textProgress'] !== undefined &&
+      (!isFiniteNumber(value['textProgress']) || value['textProgress'] < 0 || value['textProgress'] > 100)) ||
+    (value['textAnimation'] !== undefined &&
+      (value['kind'] !== 'text' || !isTextAnimationSettings(value['textAnimation']))) ||
+    (value['textProgress'] !== undefined && value['kind'] !== 'text')
+  )
+    return false;
   if (value['fontFamily'] !== undefined && typeof value['fontFamily'] !== 'string') return false;
   if (
     [value['pivotX'], value['pivotY'], value['pivotOffsetX'], value['pivotOffsetY']].some(
@@ -251,6 +294,44 @@ function isSceneObject(value: unknown): value is SceneObject {
     return false;
   if (value['kind'] === 'image' && typeof value['src'] !== 'string') return false;
   return value['src'] === undefined || typeof value['src'] === 'string';
+}
+
+function validateGroupHierarchy(objects: readonly SceneObject[]): void {
+  const byId = new Map(objects.map((object) => [object.id, object]));
+  for (const object of objects) {
+    if (!object.parentId) continue;
+    const parent = byId.get(object.parentId);
+    if (!parent || parent.kind !== 'group' || parent.id === object.id) {
+      throw new Error(`Object « ${object.name} » refers to an invalid group parent.`);
+    }
+    const visited = new Set([object.id]);
+    let ancestor: SceneObject | undefined = parent;
+    while (ancestor) {
+      if (visited.has(ancestor.id)) throw new Error('Project contains a cyclic group hierarchy.');
+      visited.add(ancestor.id);
+      ancestor = ancestor.parentId ? byId.get(ancestor.parentId) : undefined;
+    }
+  }
+}
+
+function isTextAnimationSettings(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    ['character', 'word', 'line'].includes(value['unit'] as string) &&
+    ['reveal', 'opacity', 'position', 'scale', 'rotation'].includes(value['effect'] as string) &&
+    ['normal', 'reverse', 'random'].includes(value['order'] as string) &&
+    isFiniteNumber(value['overlap']) &&
+    value['overlap'] >= 0 &&
+    value['overlap'] <= 100 &&
+    isFiniteNumber(value['offsetX']) &&
+    isFiniteNumber(value['offsetY']) &&
+    isFiniteNumber(value['scaleStart']) &&
+    isFiniteNumber(value['rotationStart']) &&
+    Number.isInteger(value['randomSeed']) &&
+    isFiniteNumber(value['randomSeed']) &&
+    value['randomSeed'] >= 0 &&
+    value['randomSeed'] <= 0xffffffff
+  );
 }
 
 function isGeometryPointData(value: unknown): boolean {
@@ -454,7 +535,8 @@ function parseCurrentAction(value: unknown, projectDuration: number): AnimationA
     action.kind !== 'rotate' &&
     action.kind !== 'scale' &&
     action.kind !== 'fade' &&
-    action.kind !== 'stroke'
+    action.kind !== 'stroke' &&
+    action.kind !== 'textProgress'
   ) {
     return {
       id: action.id,
@@ -490,7 +572,8 @@ function parseCurrentAction(value: unknown, projectDuration: number): AnimationA
       (keyframe) =>
         keyframe.time > projectDuration ||
         keyframe.value.length !== action.from.length ||
-        (action.kind === 'stroke' && (keyframe.value[0]! < 0 || keyframe.value[0]! > 100)),
+        ((action.kind === 'stroke' || action.kind === 'textProgress') &&
+          (keyframe.value[0]! < 0 || keyframe.value[0]! > 100)),
     ) ||
     ordered.some((keyframe, index) => index > 0 && keyframe.time - ordered[index - 1]!.time < 1e-8) ||
     new Set(ordered.map((keyframe) => keyframe.id)).size !== ordered.length

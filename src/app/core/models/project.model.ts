@@ -9,12 +9,51 @@ export type SceneObjectKind =
   | 'bezier'
   | 'arrow'
   | 'text'
-  | 'image';
+  | 'image'
+  | 'group';
 export type StrokeStyle = 'solid' | 'dashed' | 'dotted';
 export type StrokeDirection = 'normal' | 'reverse';
 export type AnimationKind =
-  'move' | 'rotate' | 'scale' | 'fade' | 'bounce' | 'pulse' | 'shake' | 'typewriter' | 'stroke';
+  | 'move'
+  | 'rotate'
+  | 'scale'
+  | 'fade'
+  | 'bounce'
+  | 'pulse'
+  | 'shake'
+  | 'typewriter'
+  | 'stroke'
+  | 'textProgress';
 export type EasingKind = 'linear' | 'easeIn' | 'easeOut' | 'easeInOut';
+export type TextAnimationUnit = 'character' | 'word' | 'line';
+export type TextAnimationEffect = 'reveal' | 'opacity' | 'position' | 'scale' | 'rotation';
+export type TextAnimationOrder = 'normal' | 'reverse' | 'random';
+
+export interface TextAnimationSettings {
+  unit: TextAnimationUnit;
+  effect: TextAnimationEffect;
+  order: TextAnimationOrder;
+  /** Unit-to-unit overlap from 0 to 100 percent. Ignored for reveal. */
+  overlap: number;
+  offsetX: number;
+  offsetY: number;
+  scaleStart: number;
+  rotationStart: number;
+  /** Stable 32-bit seed for deterministic random order. */
+  randomSeed: number;
+}
+
+export const DEFAULT_TEXT_ANIMATION_SETTINGS: Readonly<TextAnimationSettings> = {
+  unit: 'character',
+  effect: 'reveal',
+  order: 'normal',
+  overlap: 25,
+  offsetX: 0,
+  offsetY: 30,
+  scaleStart: 0,
+  rotationStart: 90,
+  randomSeed: 1,
+};
 
 export interface AnimationKeyframe<TValue = number[]> {
   id: string;
@@ -43,6 +82,8 @@ export interface SceneObject {
   id: string;
   name: string;
   kind: SceneObjectKind;
+  /** Group parent; sibling order is inherited from Project.objects order. */
+  parentId?: string | null;
   x: number;
   y: number;
   width: number;
@@ -64,6 +105,10 @@ export interface SceneObject {
   lifetimeEnd?: number;
   /** Missing values in older projects default to true to preserve full-composition visibility. */
   lifetimeEndLinked?: boolean;
+  /** Progress of the text reveal, defaulting to 100 for legacy projects. */
+  textProgress?: number;
+  /** Per-object settings for the sequential text effect. */
+  textAnimation?: TextAnimationSettings;
   /** Local path vertices for triangles, polygons, lines, polylines, Bezier curves and arrows. */
   geometryPoints?: GeometryPoint[];
   fillEnabled?: boolean;
@@ -123,12 +168,16 @@ export type KeyframedAnimationAction =
   | (TweenAnimationAction & {
       kind: 'rotate' | 'scale' | 'fade' | 'stroke';
       keyframes: AnimationKeyframe<number[]>[];
+    })
+  | (TweenAnimationAction & {
+      kind: 'textProgress';
+      keyframes: AnimationKeyframe<number[]>[];
     });
 
 export type AnimationAction = PositionAnimationAction | PointAnimationAction | TweenAnimationAction;
 
 export interface Project {
-  version: 3;
+  version: 4;
   name: string;
   width: number;
   height: number;

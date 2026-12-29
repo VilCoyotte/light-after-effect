@@ -65,6 +65,40 @@ test('explicit object lifetime settings survive project JSON parsing', () => {
   assert.equal(project.objects[0]?.lifetimeEndLinked, false);
 });
 
+test('group hierarchy round-trips and rejects missing parents and cycles', () => {
+  const group = { ...legacyTriangle(), id: 'group', name: 'Group', kind: 'group' };
+  const child = { ...legacyTriangle(), id: 'child', parentId: 'group' };
+  const project = parseProjectData({ ...baseProject, version: 4, objects: [group, child] });
+  assert.equal(project.version, 4);
+  assert.equal(project.objects[1]?.parentId, 'group');
+
+  assert.throws(
+    () => parseProjectData({ ...baseProject, version: 4, objects: [{ ...child, parentId: 'missing' }] }),
+    /invalid group parent/,
+  );
+  assert.throws(
+    () =>
+      parseProjectData({
+        ...baseProject,
+        version: 4,
+        objects: [
+          { ...group, parentId: 'nested' },
+          { ...group, id: 'nested', parentId: 'group' },
+        ],
+      }),
+    /cyclic group hierarchy/,
+  );
+  assert.throws(
+    () =>
+      parseProjectData({
+        ...baseProject,
+        version: 4,
+        objects: [{ ...group, scaleX: 2, scaleY: 1 }],
+      }),
+    /invalid scene object/i,
+  );
+});
+
 test('stroke progress, direction, and animation survive project JSON parsing', () => {
   const project = parseProjectData({
     ...baseProject,
@@ -104,6 +138,51 @@ test('stroke progress, direction, and animation survive project JSON parsing', (
   assert.equal(project.objects[0]?.strokeDirection, 'reverse');
   assert.equal(project.actions[0]?.kind, 'stroke');
   if (project.actions[0]?.kind === 'stroke') assert.equal(project.actions[0].keyframes.length, 3);
+});
+
+test('text animation settings and text progress keyframes survive project JSON parsing', () => {
+  const project = parseProjectData({
+    ...baseProject,
+    objects: [
+      {
+        ...legacyTriangle(),
+        id: 'text',
+        kind: 'text',
+        text: 'Salut',
+        textProgress: 73,
+        textAnimation: {
+          unit: 'word',
+          effect: 'rotation',
+          order: 'random',
+          overlap: 35,
+          offsetX: 0,
+          offsetY: 30,
+          scaleStart: 0,
+          rotationStart: 90,
+          randomSeed: 123,
+        },
+      },
+    ],
+    actions: [
+      {
+        id: 'text-progress-track',
+        target: 'text',
+        kind: 'textProgress',
+        start: 0,
+        duration: 2,
+        from: [100],
+        to: [0],
+        ease: 'linear',
+        keyframes: [
+          { id: 'text-progress-a', time: 0, value: [100] },
+          { id: 'text-progress-b', time: 2, value: [0] },
+        ],
+      },
+    ],
+  });
+  assert.equal(project.objects[0]?.textProgress, 73);
+  assert.equal(project.objects[0]?.textAnimation?.randomSeed, 123);
+  assert.equal(project.actions[0]?.kind, 'textProgress');
 });
 
 test('custom polygon point IDs and point animation references survive project parsing', () => {

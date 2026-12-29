@@ -308,9 +308,9 @@ try {
   );
   const appState = () =>
     page.evaluate(
-      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { duration: app.project.duration, actions: app.project.actions, time: app.time, message: app.animationMessage, pointEditMessage: app.pointEditMessage, objects: app.project.objects, dirty: app.dirty, evaluated: app.evaluatedSelected, selectedId: app.selectedId, selectedActionId: app.selectedActionId, selectedKeyframeId: app.selectedKeyframeId, pivotEditing: app.pivotEditing, pointEditing: app.pointEditing, selectedGeometryPointId: app.selectedGeometryPointId, playing: app.playing, undoDepth: app.undoHistory.length, drawingTool: app.drawingTool, constructionPointCount: app.shapeDrawing.constructionPointCount, spacePressed: app.spacePressed, interaction: app.interaction?.type, zoom: app.zoom, viewOffset: app.renderer.viewOffset, canvasBounds: document.querySelector('canvas').getBoundingClientRect().toJSON(), desktop: !!window.lae }; })()`,
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { duration: app.project.duration, actions: app.project.actions, time: app.time, message: app.animationMessage, pointEditMessage: app.pointEditMessage, objects: app.project.objects, dirty: app.dirty, evaluated: app.evaluatedSelected, selectedId: app.selectedId, selectedIds: app.selectedObjectIds, selectedActionId: app.selectedActionId, selectedKeyframeId: app.selectedKeyframeId, pivotEditing: app.pivotEditing, pointEditing: app.pointEditing, selectedGeometryPointId: app.selectedGeometryPointId, playing: app.playing, undoDepth: app.undoHistory.length, drawingTool: app.drawingTool, constructionPointCount: app.shapeDrawing.constructionPointCount, spacePressed: app.spacePressed, interaction: app.interaction?.type, zoom: app.zoom, viewOffset: app.renderer.viewOffset, canvasBounds: document.querySelector('canvas').getBoundingClientRect().toJSON(), desktop: !!window.lae }; })()`,
     );
-  const clickAt = async (selector) => {
+  const clickAt = async (selector, { control = false, shift = false } = {}) => {
     const point = await page.evaluate(
       `(() => { const element = document.querySelector(${JSON.stringify(selector)}); if (!element) throw new Error('Missing ${selector}'); element.scrollIntoView({ block: 'center', inline: 'nearest' }); const rect = element.getBoundingClientRect(); const x = rect.left + rect.width * (element.classList.contains('block') ? 0.25 : 0.5); const y = rect.top + rect.height / 2; return { x, y, width: rect.width, height: rect.height, hit: document.elementFromPoint(x, y)?.outerHTML.slice(0, 160) }; })()`,
     );
@@ -321,6 +321,7 @@ try {
       button: 'left',
       buttons: 1,
       clickCount: 1,
+      modifiers: (shift ? 8 : 0) | (control ? 2 : 0),
     });
     await page.command('Input.dispatchMouseEvent', {
       type: 'mouseReleased',
@@ -329,9 +330,10 @@ try {
       button: 'left',
       buttons: 0,
       clickCount: 1,
+      modifiers: (shift ? 8 : 0) | (control ? 2 : 0),
     });
   };
-  const clickAtPoint = async ({ x, y, shift = false }) => {
+  const clickAtPoint = async ({ x, y, shift = false, control = false }) => {
     await page.command('Input.dispatchMouseEvent', {
       type: 'mousePressed',
       x,
@@ -339,7 +341,7 @@ try {
       button: 'left',
       buttons: 1,
       clickCount: 1,
-      modifiers: shift ? 8 : 0,
+      modifiers: (shift ? 8 : 0) | (control ? 2 : 0),
     });
     await page.command('Input.dispatchMouseEvent', {
       type: 'mouseReleased',
@@ -348,7 +350,7 @@ try {
       button: 'left',
       buttons: 0,
       clickCount: 1,
-      modifiers: shift ? 8 : 0,
+      modifiers: (shift ? 8 : 0) | (control ? 2 : 0),
     });
   };
   const rightClickAtPoint = async ({ x, y }) => {
@@ -378,6 +380,7 @@ try {
       buttons: 1,
       clickCount: 1,
     });
+    await delay(20);
     for (let step = 1; step <= 8; step += 1) {
       await page.command('Input.dispatchMouseEvent', {
         type: 'mouseMoved',
@@ -390,6 +393,35 @@ try {
       type: 'mouseReleased',
       x: to.x,
       y: to.y,
+      button: 'left',
+      buttons: 0,
+      clickCount: 1,
+    });
+  };
+  const dragArc = async (center, start, delta) => {
+    const radius = Math.hypot(start.x - center.x, start.y - center.y);
+    const startAngle = Math.atan2(start.y - center.y, start.x - center.x);
+    await page.command('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x: start.x,
+      y: start.y,
+      button: 'left',
+      buttons: 1,
+      clickCount: 1,
+    });
+    for (let step = 1; step <= 16; step += 1) {
+      const angle = startAngle + (delta * step) / 16;
+      await page.command('Input.dispatchMouseEvent', {
+        type: 'mouseMoved',
+        x: center.x + Math.cos(angle) * radius,
+        y: center.y + Math.sin(angle) * radius,
+        buttons: 1,
+      });
+    }
+    await page.command('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x: center.x + Math.cos(startAngle + delta) * radius,
+      y: center.y + Math.sin(startAngle + delta) * radius,
       button: 'left',
       buttons: 0,
       clickCount: 1,
@@ -417,6 +449,239 @@ try {
     `(() => { const buttons = [...document.querySelectorAll('.topbar button')]; buttons.find(b => b.textContent.trim() === 'T Texte').click(); })()`,
   );
   let state;
+
+  state = await appState();
+  const firstLayerId = state.selectedId;
+  await click('.topbar button[title="Dupliquer le calque sélectionné"]');
+  state = await appState();
+  const secondLayerId = state.selectedId;
+  assert.equal(state.objects.length, 2, 'the existing duplicate command creates a second independent object');
+  const firstLabelPoint = await page.evaluate(
+    `(() => { const rect = document.querySelector('.track-object-label[data-object-id="${firstLayerId}"]').getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; })()`,
+  );
+  await clickAtPoint({ ...firstLabelPoint, control: true });
+  state = await appState();
+  assert.deepEqual(
+    new Set(state.selectedIds),
+    new Set([firstLayerId, secondLayerId]),
+    'Ctrl-click in the timeline adds a second object',
+  );
+  assert.match(
+    await page.evaluate(`document.querySelector('lae-inspector-panel .panel-title').textContent`),
+    /2 OBJETS SÉLECTIONNÉS/,
+  );
+  const secondLabelPoint = await page.evaluate(
+    `(() => { const rect = document.querySelector('.track-object-label[data-object-id="${secondLayerId}"]').getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; })()`,
+  );
+  await clickAtPoint(secondLabelPoint);
+  state = await appState();
+  assert.deepEqual(
+    state.selectedIds,
+    [secondLayerId],
+    'a normal timeline click replaces the current selection',
+  );
+  await clickAtPoint({ ...firstLabelPoint, shift: true });
+  state = await appState();
+  assert.equal(state.selectedIds.length, 2, 'Shift-click selects the inclusive range of timeline objects');
+
+  const lockedGroupId = state.selectedIds[0];
+  await click(`.layer[data-object-id="${lockedGroupId}"] button[aria-label="Verrouiller le calque"]`);
+  const lockedGroupBefore = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.selectedObjectIds.map(id => { const object = app.project.objects.find(item => item.id === id); return [id, object.x, object.y]; }); })()`,
+  );
+  const lockedGroupPoint = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.project.objects.find(item => item.id === app.selectedId); const bounds = app.renderer.getObjectScreenBounds(object); const rect = document.querySelector('canvas').getBoundingClientRect(); return { x: rect.left + (bounds.left + bounds.right) / 2, y: rect.top + (bounds.top + bounds.bottom) / 2 }; })()`,
+  );
+  await dragCanvasPoint(lockedGroupPoint, { x: lockedGroupPoint.x + 20, y: lockedGroupPoint.y + 20 });
+  state = await appState();
+  assert.deepEqual(
+    state.selectedIds.map((id) => {
+      const object = state.objects.find((item) => item.id === id);
+      return [id, object.x, object.y];
+    }),
+    lockedGroupBefore,
+    'one locked object blocks the entire collective movement',
+  );
+  assert.match(state.message, /Transformation collective bloquée/);
+  await click(`.layer[data-object-id="${lockedGroupId}"] button[aria-label="Déverrouiller le calque"]`);
+
+  const groupBeforeMove = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.selectedObjectIds.map(id => { const object = app.project.objects.find(item => item.id === id); return { id, x: object.x, y: object.y }; }); })()`,
+  );
+  const groupObjectPoint = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.project.objects.find(item => item.id === app.selectedId); const bounds = app.renderer.getObjectScreenBounds(object); const rect = document.querySelector('canvas').getBoundingClientRect(); return { x: rect.left + (bounds.left + bounds.right) / 2, y: rect.top + (bounds.top + bounds.bottom) / 2 }; })()`,
+  );
+  await dragCanvasPoint(groupObjectPoint, { x: groupObjectPoint.x + 18, y: groupObjectPoint.y + 11 });
+  state = await appState();
+  const groupAfterMove = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.selectedObjectIds.map(id => { const object = app.project.objects.find(item => item.id === id); return { id, x: object.x, y: object.y }; }); })()`,
+  );
+  for (const before of groupBeforeMove) {
+    const after = groupAfterMove.find((item) => item.id === before.id);
+    assert.ok(
+      after && Math.abs(after.x - before.x - 18 / state.zoom) < 0.1,
+      `group dragging moves each selected object by the same scene-space X delta (${JSON.stringify({ before, after, zoom: state.zoom, interaction: state.interaction, selectedIds: state.selectedIds, message: state.message })})`,
+    );
+    assert.ok(
+      after && Math.abs(after.y - before.y - 11 / state.zoom) < 0.1,
+      `group dragging moves each selected object by the same scene-space Y delta (${JSON.stringify({ before, after, zoom: state.zoom })})`,
+    );
+  }
+  await click('.topbar button[title="Annuler"]');
+  state = await appState();
+  assert.equal(state.selectedIds.length, 2, 'undo restores the full selection after a collective move');
+  assert.deepEqual(
+    state.selectedIds.map((id) => {
+      const object = state.objects.find((item) => item.id === id);
+      return [id, object.x, object.y];
+    }),
+    state.selectedIds.map((id) => {
+      const object = groupBeforeMove.find((item) => item.id === id);
+      return [id, object.x, object.y];
+    }),
+  );
+
+  const groupHandleState = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const states = app.project.objects.filter(item => app.selectedObjectIds.includes(item.id)); const bounds = app.renderer.collectiveBounds(states); const canvas = document.querySelector('canvas').getBoundingClientRect(); const center = { x: canvas.left + (bounds.left + bounds.right) / 2, y: canvas.top + (bounds.top + bounds.bottom) / 2 }; return { bounds: { left: canvas.left + bounds.left, top: canvas.top + bounds.top, right: canvas.left + bounds.right, bottom: canvas.top + bounds.bottom }, center, canvas: canvas.toJSON(), zoom: app.zoom, objects: states.map(item => ({ id: item.id, x: item.x, y: item.y, rotation: item.rotation, scaleX: item.scaleX, scaleY: item.scaleY })) }; })()`,
+  );
+  const rotateHandle = {
+    x: (groupHandleState.bounds.left + groupHandleState.bounds.right) / 2,
+    y: groupHandleState.bounds.top - 24,
+  };
+  await dragArc(groupHandleState.center, rotateHandle, Math.PI / 3);
+  state = await appState();
+  for (const before of groupHandleState.objects) {
+    const after = state.objects.find((item) => item.id === before.id);
+    assert.ok(
+      after && Math.abs(after.rotation - 60) < 1e-4,
+      'canvas rotation changes each individual angle by the collective delta',
+    );
+  }
+  await click('.topbar button[title="Annuler"]');
+  state = await appState();
+  assert.ok(state.selectedIds.length === 2);
+
+  await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const [first, second] = app.selectedObjectIds; const makeRotation = (target, id) => ({ id, target, kind: 'rotate', start: 0, duration: 1, from: [0], to: [0], ease: 'linear', keyframes: [{ id: id + '-start', time: 0, value: [0] }, { id: id + '-end', time: 1, value: [0] }] }); const positionTrack = { id: 'group-transform-position-track', target: first, kind: 'move', start: 0, duration: 1, locked: false, keyframes: [{ id: 'group-transform-position-start', time: 0, value: [app.project.objects.find(object => object.id === first).x, app.project.objects.find(object => object.id === first).y] }, { id: 'group-transform-position-end', time: 1, value: [app.project.objects.find(object => object.id === first).x, app.project.objects.find(object => object.id === first).y] }] }; app.project.actions.push(positionTrack, makeRotation(first, 'group-transform-first-rotation'), makeRotation(second, 'group-transform-second-rotation')); app.selectedActionId = positionTrack.id; app.selectedKeyframeId = null; app.render(); })()`,
+  );
+  const animatedGroupRotationState = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const states = app.project.objects.filter(item => app.selectedObjectIds.includes(item.id)); const bounds = app.renderer.collectiveBounds(states); const canvas = document.querySelector('canvas').getBoundingClientRect(); return { center: { x: canvas.left + (bounds.left + bounds.right) / 2, y: canvas.top + (bounds.top + bounds.bottom) / 2 }, handle: { x: canvas.left + (bounds.left + bounds.right) / 2, y: canvas.top + bounds.top - 24 } }; })()`,
+  );
+  await dragArc(animatedGroupRotationState.center, animatedGroupRotationState.handle, Math.PI / 6);
+  state = await appState();
+  for (const id of state.selectedIds) {
+    const action = state.actions.find((item) => item.target === id && item.kind === 'rotate');
+    assert.ok(
+      Math.abs(action.keyframes[0].value[0] - 30) < 1e-4,
+      'collective rotation edits each object rotation track even when a different property track is selected',
+    );
+  }
+  await click('.topbar button[title="Annuler"]');
+
+  const scaleHandleState = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const states = app.project.objects.filter(item => app.selectedObjectIds.includes(item.id)); const bounds = app.renderer.collectiveBounds(states); const canvas = document.querySelector('canvas').getBoundingClientRect(); return { bounds: { left: canvas.left + bounds.left, top: canvas.top + bounds.top, right: canvas.left + bounds.right, bottom: canvas.top + bounds.bottom }, center: { x: canvas.left + (bounds.left + bounds.right) / 2, y: canvas.top + (bounds.top + bounds.bottom) / 2 } }; })()`,
+  );
+  const scaleHandle = { x: scaleHandleState.bounds.right, y: scaleHandleState.bounds.bottom };
+  const scaleStartRadius = Math.hypot(
+    scaleHandle.x - scaleHandleState.center.x,
+    scaleHandle.y - scaleHandleState.center.y,
+  );
+  const scaleEnd = {
+    x: scaleHandleState.center.x + (scaleHandle.x - scaleHandleState.center.x) * 1.5,
+    y: scaleHandleState.center.y + (scaleHandle.y - scaleHandleState.center.y) * 1.5,
+  };
+  await dragCanvasPoint(scaleHandle, scaleEnd);
+  state = await appState();
+  assert.ok(
+    state.selectedIds.every(
+      (id) => Math.abs(state.objects.find((item) => item.id === id).scaleX - 1.5) < 1e-4,
+    ),
+    'collective canvas scaling is uniform and changes every object scale',
+  );
+  assert.ok(scaleStartRadius > 10);
+  await click('.topbar button[title="Annuler"]');
+
+  const marqueeBounds = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const bounds = app.renderer.collectiveBounds(app.project.objects.filter(item => app.selectedObjectIds.includes(item.id))); const rect = document.querySelector('canvas').getBoundingClientRect(); return { from: { x: rect.left + bounds.right + 8, y: rect.top + bounds.bottom + 8 }, to: { x: rect.left + bounds.left - 8, y: rect.top + bounds.top - 8 } }; })()`,
+  );
+  await dragCanvasPoint(marqueeBounds.from, marqueeBounds.to);
+  state = await appState();
+  assert.equal(
+    state.selectedIds.length,
+    2,
+    'reverse-direction marquee selection includes both intersecting object bounds',
+  );
+
+  await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const input = document.querySelector('[aria-label="Rotation collective"]'); input.value = '45'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); input.blur(); })()`,
+  );
+  state = await appState();
+  assert.ok(
+    state.selectedIds.every(
+      (id) => Math.abs(state.objects.find((object) => object.id === id).rotation - 45) < 1e-4,
+    ),
+    'collective numeric rotation applies relative to each starting orientation',
+  );
+  await click('.topbar button[title="Annuler"]');
+  state = await appState();
+  assert.ok(
+    state.selectedIds.every(
+      (id) => Math.abs(state.objects.find((object) => object.id === id).rotation) < 1e-4,
+    ),
+  );
+
+  await click('.topbar button[title="Dupliquer le calque sélectionné"]');
+  state = await appState();
+  const duplicatedIds = [...state.selectedIds];
+  assert.equal(duplicatedIds.length, 2, 'multiple duplication selects both copies');
+  assert.equal(state.objects.length, 4);
+  await page.evaluate(
+    `(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'd', ctrlKey: true, bubbles: true })))()`,
+  );
+  state = await appState();
+  assert.equal(state.objects.length, 6, 'Ctrl+D duplicates all selected objects');
+  assert.equal(state.selectedIds.length, 2, 'Ctrl+D selects only its newly created copies');
+  await click('.topbar button[title="Annuler"]');
+  state = await appState();
+  assert.equal(state.objects.length, 4, 'undo restores the prior multi-object duplicate state');
+  assert.equal(state.selectedIds.length, 2, 'undo restores selection of the objects present before Ctrl+D');
+  await page.evaluate(
+    `(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true })))()`,
+  );
+  await page.evaluate(
+    `(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', ctrlKey: true, bubbles: true })))()`,
+  );
+  state = await appState();
+  assert.equal(state.objects.length, 2, 'cut removes the full selection atomically');
+  await page.evaluate(
+    `(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'v', ctrlKey: true, bubbles: true })))()`,
+  );
+  state = await appState();
+  assert.equal(state.objects.length, 4, 'paste creates independent copies for every clipboard object');
+  assert.equal(state.selectedIds.length, 2, 'paste selects all newly created copies');
+  assert.equal(new Set(state.objects.map((object) => object.id)).size, 4, 'all pasted object IDs are unique');
+  await click('.topbar button[title="Annuler"]');
+  state = await appState();
+  assert.equal(state.objects.length, 2, 'undo removes a multiple paste as one operation');
+  await click('.topbar button[title="Annuler"]');
+  state = await appState();
+  assert.equal(state.objects.length, 4, 'undo restores a cut selection atomically');
+  await page.evaluate(
+    `(() => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'a', ctrlKey: true, bubbles: true })))()`,
+  );
+  state = await appState();
+  assert.equal(state.selectedIds.length, 4, 'Ctrl+A selects every graphic object in the composition');
+  await pressDelete();
+  state = await appState();
+  assert.equal(state.objects.length, 0, 'Delete removes all selected objects as one operation');
+  await click('.topbar button[title="Annuler"]');
+  state = await appState();
+  assert.equal(state.objects.length, 4, 'undo restores every deleted object');
+  assert.equal(state.selectedIds.length, 4, 'undo restores the prior global selection');
+
+  await page.evaluate(
+    `(() => { window.confirm = () => true; const app = window.ng.getComponent(document.querySelector('lae-root')); app.newProject(); [...document.querySelectorAll('.topbar button')].find(item => item.textContent.trim() === 'T Texte').click(); })()`,
+  );
 
   const duration = 'input[aria-label="Durée totale du projet en secondes"]';
   await page.evaluate(
@@ -975,6 +1240,88 @@ try {
   await page.evaluate(
     `(() => { window.confirm = () => true; const app = window.ng.getComponent(document.querySelector('lae-root')); app.newProject(); const button = [...document.querySelectorAll('.topbar button')].find(item => item.textContent.trim() === 'T Texte'); button.click(); })()`,
   );
+  await page.evaluate(
+    `(() => { const input = document.querySelector('lae-inspector-panel textarea'); input.value = 'Hello world'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  await setSelect('[aria-label="Unité d’animation du texte"]', 'word');
+  await setSelect('[aria-label="Effet d’animation du texte"]', 'position');
+  await setSelect('[aria-label="Ordre d’animation du texte"]', 'random');
+  const initialTextSeed = await page.evaluate(
+    `(() => window.ng.getComponent(document.querySelector('lae-root')).selected.textAnimation.randomSeed)()`,
+  );
+  await click('[aria-label="Générer un nouvel ordre aléatoire du texte"]');
+  const regeneratedTextSeed = await page.evaluate(
+    `(() => window.ng.getComponent(document.querySelector('lae-root')).selected.textAnimation.randomSeed)()`,
+  );
+  assert.notEqual(
+    regeneratedTextSeed,
+    initialTextSeed,
+    'explicit random regeneration changes the stored seed',
+  );
+  await click('.topbar button[title="Annuler"]');
+  assert.equal(
+    await page.evaluate(
+      `(() => window.ng.getComponent(document.querySelector('lae-root')).selected.textAnimation.randomSeed)()`,
+    ),
+    initialTextSeed,
+    'undo restores the prior deterministic text order',
+  );
+  await click('.topbar button[title="Rétablir"]');
+  assert.equal(
+    await page.evaluate(
+      `(() => window.ng.getComponent(document.querySelector('lae-root')).selected.textAnimation.randomSeed)()`,
+    ),
+    regeneratedTextSeed,
+    'redo restores the regenerated text order',
+  );
+  await page.evaluate(
+    `(() => { const input = document.querySelector('[aria-label="Progression du texte en pourcentage"]'); input.value = '50'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  let textRenderState = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.selected; const record = app.renderer.displayObjects.get(object.id); return { text: object.text, progress: object.textProgress, settings: object.textAnimation, completeTextVisible: record.text.visible, units: record.textUnits.map(unit => ({ visible: unit.container.visible, x: unit.container.x, alpha: unit.container.alpha, rotation: unit.container.rotation, scaleX: unit.container.scale.x, scaleY: unit.container.scale.y })), canvas: document.querySelector('canvas').getBoundingClientRect().toJSON() }; })()`,
+  );
+  assert.equal(textRenderState.text, 'Hello world');
+  assert.equal(textRenderState.progress, 50);
+  assert.equal(textRenderState.units.length, 2, 'word mode creates one display unit per word');
+  assert.equal(
+    textRenderState.completeTextVisible,
+    false,
+    'partial progress replaces the normal full text rendering',
+  );
+  assert.ok(
+    textRenderState.units.some((unit) => unit.visible),
+    'partial progress draws visible text units in PixiJS',
+  );
+  const stableTextRenderState = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); app.renderer.render(app.project, app.time); const record = app.renderer.displayObjects.get(app.selected.id); return record.textUnits.map(unit => [unit.container.visible, unit.container.x, unit.container.alpha]); })()`,
+  );
+  assert.deepEqual(
+    stableTextRenderState,
+    textRenderState.units.map((unit) => [unit.visible, unit.x, unit.alpha]),
+    'random order and per-unit render remain deterministic at the same time',
+  );
+  await click('[aria-label="Ajouter une animation de progression du texte"]');
+  state = await appState();
+  const textProgressAction = state.actions.find((action) => action.kind === 'textProgress');
+  assert.ok(textProgressAction, 'the inspector adds a keyframed text progress action');
+  assert.deepEqual(
+    textProgressAction.keyframes.map((keyframe) => keyframe.value),
+    [[50], [50]],
+    'new progress keys initialize to the effective current value',
+  );
+  await page.evaluate(
+    `(() => { const input = document.querySelector('[aria-label="Progression du texte en pourcentage"]'); input.value = '0'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  textRenderState = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const record = app.renderer.displayObjects.get(app.selected.id); return { progress: app.evaluatedSelected.textProgress, visibleUnits: record.textUnits.filter(unit => unit.container.visible).length, fullTextVisible: record.text.visible }; })()`,
+  );
+  assert.equal(textRenderState.visibleUnits, 0, 'zero progress hides every unit in the actual Pixi renderer');
+  assert.equal(textRenderState.fullTextVisible, false);
+
+  await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); app.newProject(); [...document.querySelectorAll('.topbar button')].find(item => item.textContent.trim() === 'T Texte').click(); })()`,
+  );
+
   await setProperty('Rotation', 0);
   await addKind('rotate');
   state = await appState();
@@ -2814,7 +3161,7 @@ try {
   }
   assert.ok(vectorProjectFile, 'vector project data is saved as JSON');
   const vectorProject = JSON.parse(await readFile(join(downloads, vectorProjectFile), 'utf8'));
-  assert.equal(vectorProject.version, 3, 'point geometry uses the current project schema');
+  assert.equal(vectorProject.version, 4, 'groups use the current project schema');
   assert.ok(
     vectorProject.actions.some((action) => action.kind === 'point' && action.locked),
     'locked point animation is persisted independently',
@@ -4057,8 +4404,13 @@ try {
   assert.ok(keyframedTriangleAction, 'the lifetime shift scenario includes a keyframed object animation');
   await clickAt(`.track-lock[data-action-id="${keyframedTriangleAction.id}"]`);
   const lockedLifetimeBefore = await appState();
+  assert.ok(
+    lockedLifetimeBefore.actions.find((action) => action.id === keyframedTriangleAction.id)?.locked,
+    'the timeline lock control locks the selected action before the blocked shift',
+  );
   const blockedShift = await page.evaluate(`(() => {
     const bar = document.querySelector('.object-lifetime[data-object-id="${editableTriangle.id}"]');
+    bar.scrollIntoView({ block: 'center', inline: 'center' });
     const axis = bar.parentElement.getBoundingClientRect();
     const rect = bar.getBoundingClientRect();
     return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, targetX: axis.left + (3.5 / window.ng.getComponent(document.querySelector('lae-root')).project.duration) * axis.width };
@@ -4098,8 +4450,106 @@ try {
   );
 
   await verifyRealVideoEncoding(page, profile);
+
+  state = await appState();
+  const adjacentRoots = state.objects
+    .map((object, index) => ({ object, index }))
+    .filter(({ object }) => !object.parentId && object.kind !== 'empty');
+  let groupPair;
+  for (let index = adjacentRoots.length - 1; index > 0; index -= 1) {
+    const previous = adjacentRoots[index - 1];
+    const current = adjacentRoots[index];
+    if (previous && current && current.index === previous.index + 1) {
+      groupPair = [previous.object, current.object];
+      break;
+    }
+  }
+  assert.ok(groupPair, 'the UI group test has two adjacent top-level scene objects');
+  const appPngBeforeGrouping = await page.evaluate(
+    `(async () => { const app = window.ng.getComponent(document.querySelector('lae-root')); return (await app.renderer.exportFrames(app.project, 1))[0]; })()`,
+  );
+  const firstTimelinePoint = await page.evaluate(
+    `(() => { const element = document.querySelector('.track-object-label[data-object-id="${groupPair[0].id}"]'); element.scrollIntoView({ block: 'center', inline: 'nearest' }); const rect = element.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; })()`,
+  );
+  await clickAtPoint(firstTimelinePoint);
+  const secondLayerPoint = await page.evaluate(
+    `(() => { const element = document.querySelector('.track-object-label[data-object-id="${groupPair[1].id}"]'); element.scrollIntoView({ block: 'center', inline: 'nearest' }); const rect = element.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; })()`,
+  );
+  await clickAtPoint({ ...secondLayerPoint, control: true });
+  assert.equal((await appState()).selectedIds.length, 2, 'Ctrl-click selects two timeline object rows');
+  const contextRowPoint = await page.evaluate(
+    `(() => { const element = document.querySelector('.layer[data-object-id="${groupPair[1].id}"] .layer-name'); element.scrollIntoView({ block: 'center', inline: 'nearest' }); const rect = element.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; })()`,
+  );
+  await rightClickAtPoint(contextRowPoint);
+  await delay(50);
+  assert.equal(
+    await page.evaluate('Boolean(document.querySelector(".layer-context-menu"))'),
+    true,
+    'right-click opens the layer context menu',
+  );
+  await click('.layer-context-menu button:first-child');
+  state = await appState();
+  const createdGroup = state.objects.find((object) => object.id === state.selectedId);
+  assert.equal(createdGroup?.kind, 'group', 'the toolbar creates and selects a permanent group');
+  assert.ok(
+    groupPair.every(
+      (object) => state.objects.find((item) => item.id === object.id)?.parentId === createdGroup?.id,
+    ),
+    'the selected objects become direct group members',
+  );
+  const appPngAfterGrouping = await page.evaluate(
+    `(async () => { const app = window.ng.getComponent(document.querySelector('lae-root')); return (await app.renderer.exportFrames(app.project, 1))[0]; })()`,
+  );
+  assert.equal(appPngAfterGrouping, appPngBeforeGrouping, 'grouping preserves the rendered composition');
+  await click('.topbar button[title="Annuler"]');
+  state = await appState();
+  assert.ok(
+    groupPair.every((object) => !state.objects.find((item) => item.id === object.id)?.parentId),
+    'Undo restores the original ungrouped hierarchy',
+  );
+  await click('.topbar button[title="Rétablir"]');
+  state = await appState();
+  assert.equal(
+    state.objects.find((object) => object.id === state.selectedId)?.kind,
+    'group',
+    'Redo restores the same group',
+  );
+  const groupedLayerRow = `.layer[data-object-id="${groupPair[1].id}"] .layer-name`;
+  if (!(await page.evaluate(`Boolean(document.querySelector(${JSON.stringify(groupedLayerRow)}))`))) {
+    await clickAt(`.layer[data-object-id="${createdGroup.id}"] .group-expander`);
+  }
+  const groupedTimelinePoint = await page.evaluate(
+    `(() => { const element = document.querySelector('.track-object-label[data-object-id="${groupPair[1].id}"]'); if (!element) throw new Error('Expanded group member is missing from the timeline'); element.scrollIntoView({ block: 'center', inline: 'nearest' }); const rect = element.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; })()`,
+  );
+  await clickAtPoint(groupedTimelinePoint);
+  const groupedPngBeforeRemoval = await page.evaluate(
+    `(async () => { const app = window.ng.getComponent(document.querySelector('lae-root')); return (await app.renderer.exportFrames(app.project, 1))[0]; })()`,
+  );
+  await click('.topbar button[title="Retirer l’objet de son groupe"]');
+  state = await appState();
+  assert.equal(
+    state.objects.find((object) => object.id === groupPair[1].id)?.parentId ?? null,
+    null,
+    'the selected member can be removed from an identity group',
+  );
+  const groupedPngAfterRemoval = await page.evaluate(
+    `(async () => { const app = window.ng.getComponent(document.querySelector('lae-root')); return (await app.renderer.exportFrames(app.project, 1))[0]; })()`,
+  );
+  assert.equal(
+    groupedPngAfterRemoval,
+    groupedPngBeforeRemoval,
+    'removing a member preserves the rendered composition',
+  );
+  await click('.topbar button[title="Annuler"]');
+  state = await appState();
+  assert.equal(
+    state.objects.find((object) => object.id === groupPair[1].id)?.parentId,
+    createdGroup.id,
+    'Undo restores the removed member parent',
+  );
+
   console.log(
-    'E2E passed: lifetime inspector and timeline handles, grouped animation shifts and lock rejection; timeline, rotation, pivot, vector, polyline, Bezier, polygon and canvas navigation; transparent MOV and opaque MP4 exports.',
+    'E2E passed: permanent group creation, render-preserving grouping, Undo/Redo; lifetime inspector and timeline handles, grouped animation shifts and lock rejection; timeline, rotation, pivot, vector, polyline, Bezier, polygon and canvas navigation; transparent MOV and opaque MP4 exports.',
   );
 } finally {
   if (browser) {

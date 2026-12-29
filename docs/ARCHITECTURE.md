@@ -17,6 +17,14 @@
 
 The project model is the source of truth. The editor sends a project and time to the animation evaluator; the renderer draws the returned state. The layer, inspector, and timeline components emit user actions to the editor. The timeline uses `OnPush`; the editor explicitly refreshes it for mutable project updates and sends playback time to it once per animation frame, without global Angular change detection each frame.
 
+## Group hierarchy
+
+Project schema version 4 adds groups as scene objects. `SceneObject.parentId` is the only parent/child relation; member order comes from the existing `Project.objects` order, so the project does not store a second member list. Loading validates parent references and rejects missing or cyclic group links. Versions 1 through 3 remain accepted.
+
+Objects keep local transforms and animation data. `evaluateScene(project, time)` evaluates each object's own actions first, then composes parent group transforms recursively into a separate world-state result. Translation uses the parent pivot, rotation and scale compose along the hierarchy, opacity multiplies, and visibility/lifetime is intersected with ancestors. The evaluator does not mutate base objects, and the same evaluated scene feeds preview and export. Group records themselves are not drawn as content; the editor renderer uses descendant bounds for group selection and manipulation.
+
+Grouping recenters selected siblings into a neutral group and shifts each member's base position and position keyframes into the new local frame. Grouping is blocked across parent levels or non-contiguous siblings because the flat order cannot represent those selections without changing draw order. Dragging a sibling into a group is currently allowed only when the target's transform and inherited properties are neutral and no ancestor relationship changes; unsupported conversions are rejected instead of silently changing effective animation or appearance. Dissociation is blocked for animated groups and for group properties that cannot be transferred exactly.
+
 Position animation is represented by a generic `AnimationKeyframe<TValue>` data shape, currently instantiated with an `[x, y]` tuple. The evaluator sorts and linearly interpolates those frames at absolute project time. Keyframe edits are routed through the editor so scene dragging, inspector edits, timeline edits, lock checks, and undo/redo share the same project data. Rotation, scale, fade, and stroke progress use the same keyframed tween representation.
 
 Image files are decoded and their PixiJS textures loaded before the image object is inserted into the project. This keeps asynchronous resource errors visible and lets the layer list and renderer update together. Canvas objects are retained by project object ID and updated from evaluated state. Selection graphics are rendered in a separate overlay and excluded from export frames.

@@ -147,6 +147,7 @@ lae-timeline-panel {
   overflow: hidden;
 }
 .layers {
+  position: relative;
   height: 100%;
   min-width: 0;
   min-height: 0;
@@ -154,6 +155,32 @@ lae-timeline-panel {
   border-right: 1px solid var(--line);
   display: flex;
   flex-direction: column;
+}
+.layer-context-menu {
+  position: absolute;
+  z-index: 20;
+  width: 184px;
+  padding: 4px;
+  display: grid;
+  gap: 2px;
+  border: 1px solid #49445f;
+  border-radius: 6px;
+  background: #22232c;
+  box-shadow: 0 8px 22px #0009;
+}
+.layer-context-menu button {
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #e5e3ef;
+  text-align: left;
+}
+.layer-context-menu button:hover:not(:disabled) {
+  background: #353342;
+}
+.layer-context-menu button:disabled {
+  color: #777782;
 }
 .inspector {
   height: 100%;
@@ -275,6 +302,20 @@ lae-timeline-panel {
   min-width: 17px;
   padding-inline: 2px;
 }
+.layer .group-expander {
+  color: #b7fff2;
+  font-size: 15px;
+}
+.layer .group-expander:disabled {
+  opacity: 0.3;
+}
+.group-layer .kind,
+.group-track-icon {
+  color: #45d6bd;
+}
+.layer-name[draggable='true'] {
+  cursor: grab;
+}
 .kind {
   color: #b4a8ff;
   width: 14px;
@@ -317,6 +358,22 @@ lae-timeline-panel {
 }
 .stage-head {
   border-bottom: 1px solid #202127;
+}
+.group-breadcrumb {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.group-breadcrumb button {
+  margin-right: 0;
+  color: #c9c4e7;
+}
+.group-breadcrumb button.active {
+  color: #75e4c9;
 }
 .stage-head button {
   font-size: 10px;
@@ -378,6 +435,20 @@ lae-timeline-panel {
   border-bottom: 1px solid var(--line);
   display: grid;
   gap: 9px;
+}
+
+.collective-inspector .collective-color-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.collective-inspector .collective-color-row input[type='color'] {
+  width: 42px;
+  min-width: 0;
+  height: 30px;
+  padding: 2px;
 }
 .vector-style .style-toggle {
   display: flex;
@@ -794,6 +865,24 @@ lae-timeline-panel {
 }
 .track-object-label {
   cursor: pointer;
+}
+.track-object-label.group-track-label {
+  color: #8fe7d3;
+}
+.group-track-label .group-expander {
+  flex: 0 0 16px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+.group-track-label .group-expander:disabled {
+  opacity: 0.35;
+}
+.track-object-label.selected {
+  color: #b7fff2;
+  background: #25423e;
+  box-shadow: inset 2px 0 #45d6bd;
 }
 .track-action-label {
   padding-left: 14px;

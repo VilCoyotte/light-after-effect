@@ -12,9 +12,11 @@ import type {
   Project,
   SceneObject,
   SceneObjectKind,
+  TextAnimationSettings,
   TangentMode,
   TweenAnimationAction,
 } from '../../core/models/project.model';
+import { DEFAULT_TEXT_ANIMATION_SETTINGS } from '../../core/models/project.model';
 import { createDemoProject } from '../../core/models/demo-project';
 import { ProjectFileService } from '../../core/services/project-file.service';
 import {
@@ -41,6 +43,7 @@ import type { DrawingTool, DrawnShapeGeometry } from '../../engine/rendering/sha
 import {
   pivotCompensationDelta,
   pivotPercent,
+  pivotWorld,
   worldPointToLocal,
 } from '../../engine/rendering/pivot-transform';
 import { LayersPanelComponent } from '../layers/layers-panel.component';
@@ -56,6 +59,30 @@ type CanvasInteraction =
       viewY: number;
     }
   | { type: 'pivot'; id: string }
+  | {
+      type: 'selectionRect';
+      startX: number;
+      startY: number;
+      currentX: number;
+      currentY: number;
+      initialIds: string[];
+      additive: boolean;
+    }
+  | {
+      type: 'group';
+      mode: 'move' | 'rotate' | 'scale';
+      startX: number;
+      startY: number;
+      centerX: number;
+      centerY: number;
+      startAngle: number;
+      previousAngle: number;
+      accumulatedAngle: number;
+      startDistance: number;
+      startGroupRotation: number;
+      startGroupScale: number;
+      objects: GroupTransformSnapshot[];
+    }
   | { type: 'point'; id: string; pointId: string; actionId?: string; keyframeId?: string }
   | {
       type: 'tangent';
@@ -98,6 +125,17 @@ type CanvasInteraction =
       scaleKeyframeId?: string;
     };
 
+type GroupTransformSnapshot = {
+  id: string;
+  x: number;
+  y: number;
+  rotation: number;
+  scaleX: number;
+  scaleY: number;
+  pivotX: number;
+  pivotY: number;
+};
+
 @Component({
   selector: 'lae-root',
   standalone: true,
@@ -113,7 +151,33 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   @ViewChild('timelineResizer', { static: true }) timelineResizerRef!: ElementRef<HTMLDivElement>;
   @ViewChild(TimelinePanelComponent) timelinePanel?: TimelinePanelComponent;
   project: Project = createDemoProject();
-  selectedId: string | null = 'title';
+  selectedObjectIds: string[] = ['title'];
+  expandedGroupIds: string[] = [];
+  editingGroupId: string | null = null;
+  groupRotationValue = 0;
+  groupScaleValue = 100;
+  get selectedId(): string | null {
+    return this.selectedObjectIds.at(-1) ?? null;
+  }
+  get editingGroupPath(): SceneObject[] {
+    const byId = new Map(this.project.objects.map((object) => [object.id, object]));
+    const path: SceneObject[] = [];
+    let current = this.editingGroupId ? byId.get(this.editingGroupId) : undefined;
+    const visited = new Set<string>();
+    while (current?.kind === 'group' && !visited.has(current.id)) {
+      path.unshift(current);
+      visited.add(current.id);
+      current = current.parentId ? byId.get(current.parentId) : undefined;
+    }
+    return path;
+  }
+  set selectedId(id: string | null) {
+    this.selectedObjectIds = id ? [id] : [];
+    this.expandSelectedAncestors(this.selectedObjectIds);
+    this.groupRotationValue = 0;
+    this.groupScaleValue = 100;
+    if (!this.transactionSnapshot) this.historySelectionSnapshot = [...this.selectedObjectIds];
+  }
   selectedActionId: string | null = null;
   selectedKeyframeId: string | null = null;
   animationMessage: string | null = null;
@@ -196,11 +260,17 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private previewResizeObserver?: ResizeObserver;
   private resizeStart: { pointerY: number; height: number } | null = null;
   private readonly listenerController = new AbortController();
+  private objectClipboard: { objects: SceneObject[]; actions: AnimationAction[] } | null = null;
   private fittedProjectSize = { width: 0, height: 0 };
   private readonly undoHistory: string[] = [];
   private readonly redoHistory: string[] = [];
+  private readonly undoSelectionHistory: string[][] = [];
+  private readonly redoSelectionHistory: string[][] = [];
   private historySnapshot = '';
+  private historySelectionSnapshot: string[] = ['title'];
   private transactionSnapshot: string | null = null;
+  private transactionSelectionSnapshot: string[] = [];
+  private transactionDirtyBefore = false;
   private imageAssignmentTarget: string | null = null;
   private pivotEditSnapshot: string | null = null;
   private pivotEditDirtyBefore = false;
@@ -218,6 +288,67 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
   get selected() {
     return this.project.objects.find((o) => o.id === this.selectedId);
+  }
+  get selectedObjects(): SceneObject[] {
+    const ids = new Set(this.selectedObjectIds);
+    return this.project.objects.filter((object) => ids.has(object.id));
+  }
+  get groupPositionX(): number {
+    const bounds = this.currentCollectiveCompositionBounds();
+    return bounds ? (bounds.left + bounds.right) / 2 : 0;
+  }
+  get groupPositionY(): number {
+    const bounds = this.currentCollectiveCompositionBounds();
+    return bounds ? (bounds.top + bounds.bottom) / 2 : 0;
+  }
+  get groupRotation(): number {
+    return this.groupRotationValue;
+  }
+  get groupScale(): number {
+    return this.groupScaleValue;
+  }
+  get commonOpacity(): number | null {
+    return this.commonNumber(this.selectedObjects.map((object) => object.opacity));
+  }
+  get collectiveFillCompatible(): boolean {
+    return (
+      this.selectedObjects.length > 1 && this.selectedObjects.every((object) => this.isFillCapable(object))
+    );
+  }
+  get collectiveStrokeCompatible(): boolean {
+    return (
+      this.selectedObjects.length > 1 && this.selectedObjects.every((object) => this.isStrokeCapable(object))
+    );
+  }
+  get commonFillColor(): string | null {
+    return this.collectiveFillCompatible
+      ? this.commonString(this.selectedObjects.map((object) => object.fillColor ?? object.color))
+      : null;
+  }
+  get commonStrokeColor(): string | null {
+    return this.collectiveStrokeCompatible
+      ? this.commonString(this.selectedObjects.map((object) => object.strokeColor ?? object.color))
+      : null;
+  }
+  get commonStrokeWidth(): number | null {
+    return this.collectiveStrokeCompatible
+      ? this.commonNumber(this.selectedObjects.map((object) => object.strokeWidth ?? 2))
+      : null;
+  }
+  get canCollectiveMove(): boolean {
+    return this.hasCollectiveLock('move') === false;
+  }
+  get canCollectiveRotate(): boolean {
+    return this.hasCollectiveLock('rotate') === false;
+  }
+  get canCollectiveScale(): boolean {
+    return this.hasCollectiveLock('scale') === false;
+  }
+  get canCollectiveOpacity(): boolean {
+    return this.hasCollectiveLock('opacity') === false;
+  }
+  get canCollectiveStyle(): boolean {
+    return this.selectedObjects.every((object) => !object.locked);
   }
   get selectedActions() {
     return this.project.actions.filter((a) => a.target === this.selectedId);
@@ -256,7 +387,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     return this.pivotEditing ? false : (this.selected?.pivotLocked ?? true);
   }
   get hasRenderableObjects(): boolean {
-    return this.project.objects.some((object) => object.kind !== 'empty' && object.visible);
+    return this.project.objects.some(
+      (object) => object.kind !== 'empty' && object.kind !== 'group' && object.visible,
+    );
   }
   get drawingTool(): DrawingTool | null {
     return this.shapeDrawing.tool;
@@ -359,6 +492,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           this.cancelPivotEditing();
           return;
         }
+        if (event.key === 'Escape' && this.interaction) {
+          event.preventDefault();
+          this.cancelCanvasInteraction();
+          return;
+        }
         if (this.pivotEditing) return;
         if (event.key === 'Escape' && this.pointContextMenu) {
           event.preventDefault();
@@ -386,6 +524,18 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
             return;
           }
         }
+        if (event.key === 'Escape' && this.editingGroupId) {
+          event.preventDefault();
+          const current = this.project.objects.find((object) => object.id === this.editingGroupId);
+          this.editingGroupId = current?.parentId ?? null;
+          this.renderer.setEditingGroup(this.editingGroupId);
+          this.setObjectSelection(current ? [current.id] : []);
+          this.selectedActionId = null;
+          this.selectedKeyframeId = null;
+          this.render();
+          this.changeDetector.detectChanges();
+          return;
+        }
         const target = event.target;
         const editingText =
           target instanceof HTMLElement &&
@@ -410,6 +560,54 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           if (this.interaction?.type !== 'pan') this.canvasRef.nativeElement.style.cursor = 'grab';
         }
         if (editingText) return;
+        const objectShortcutContext = !this.pointEditing && !this.pivotEditing && !this.shapeDrawing.tool;
+        if (objectShortcutContext && event.key === 'F2' && this.selected?.kind === 'group') {
+          event.preventDefault();
+          this.renameSelectedGroup();
+          return;
+        }
+        if (objectShortcutContext && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
+          event.preventDefault();
+          const ids = this.project.objects
+            .filter(
+              (object) =>
+                object.kind !== 'empty' &&
+                (this.editingGroupId ? object.parentId === this.editingGroupId : !object.parentId),
+            )
+            .map((object) => object.id);
+          this.setObjectSelection(ids, ids.at(-1));
+          this.selectedActionId = null;
+          this.selectedKeyframeId = null;
+          this.render();
+          this.changeDetector.detectChanges();
+          return;
+        }
+        if (objectShortcutContext && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'd') {
+          event.preventDefault();
+          this.duplicateSelected();
+          return;
+        }
+        if (objectShortcutContext && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'g') {
+          event.preventDefault();
+          if (event.shiftKey) this.dissolveSelectedGroup();
+          else this.groupSelectedObjects();
+          return;
+        }
+        if (objectShortcutContext && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') {
+          event.preventDefault();
+          this.copySelectedObjects();
+          return;
+        }
+        if (objectShortcutContext && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'x') {
+          event.preventDefault();
+          this.cutSelectedObjects();
+          return;
+        }
+        if (objectShortcutContext && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v') {
+          event.preventDefault();
+          this.pasteObjects();
+          return;
+        }
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
           event.preventDefault();
           if (event.shiftKey) this.redo();
@@ -420,13 +618,29 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         } else if (event.key === 'Delete') {
           event.preventDefault();
           event.stopPropagation();
+          if (this.pointEditing) {
+            this.requestRemoveGeometryPoint();
+            return;
+          }
+          if (this.shapeDrawing.tool) return;
           if (this.findSelectedKeyframe()) {
             this.removeSelectedKeyframe();
           } else if (this.selectedActionId) {
             this.removeAction(this.selectedActionId);
+          } else if (this.selectedObjectIds.length > 1) {
+            this.removeSelectedObjects();
           } else if (this.selectedId) {
             this.remove(this.selectedId);
           }
+          return;
+        }
+        if (event.key === 'Escape' && this.selectedObjectIds.length > 0) {
+          event.preventDefault();
+          this.setObjectSelection([]);
+          this.selectedActionId = null;
+          this.selectedKeyframeId = null;
+          this.render();
+          this.changeDetector.detectChanges();
         }
       },
       { signal: this.listenerController.signal },
@@ -445,7 +659,33 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   beginHistoryTransaction(): void {
-    if (!this.transactionSnapshot) this.transactionSnapshot = this.historySnapshot;
+    if (!this.transactionSnapshot) {
+      this.transactionSnapshot = this.historySnapshot;
+      this.transactionSelectionSnapshot = [...this.historySelectionSnapshot];
+      this.transactionDirtyBefore = this.dirty;
+    }
+  }
+
+  private cancelCanvasInteraction(): void {
+    this.interaction = null;
+    this.renderer.setSelectionMarquee(undefined);
+    if (this.transactionSnapshot) {
+      const snapshot = this.transactionSnapshot;
+      this.project = JSON.parse(snapshot) as Project;
+      this.selectedObjectIds = this.transactionSelectionSnapshot.filter((id) =>
+        this.project.objects.some((object) => object.id === id),
+      );
+      this.selectedActionId = null;
+      this.selectedKeyframeId = null;
+      this.dirty = this.transactionDirtyBefore;
+      this.historySnapshot = snapshot;
+      this.historySelectionSnapshot = [...this.selectedObjectIds];
+      this.transactionSnapshot = null;
+      this.transactionSelectionSnapshot = [];
+    }
+    this.canvasRef.nativeElement.style.cursor = this.drawingTool ? 'crosshair' : '';
+    this.render();
+    this.changeDetector.detectChanges();
   }
 
   endHistoryTransaction(): void {
@@ -453,9 +693,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const current = this.serializeProject();
     if (current !== this.transactionSnapshot) {
       this.undoHistory.push(this.transactionSnapshot);
+      this.undoSelectionHistory.push([...this.transactionSelectionSnapshot]);
       this.redoHistory.length = 0;
+      this.redoSelectionHistory.length = 0;
     }
     this.historySnapshot = current;
+    this.historySelectionSnapshot = [...this.selectedObjectIds];
     this.transactionSnapshot = null;
   }
 
@@ -464,7 +707,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const previous = this.undoHistory.pop();
     if (!previous) return;
     this.redoHistory.push(this.serializeProject());
-    this.restoreHistory(previous);
+    this.redoSelectionHistory.push([...this.selectedObjectIds]);
+    this.restoreHistory(previous, this.undoSelectionHistory.pop() ?? []);
   }
 
   redo(): void {
@@ -472,14 +716,17 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const next = this.redoHistory.pop();
     if (!next) return;
     this.undoHistory.push(this.serializeProject());
-    this.restoreHistory(next);
+    this.undoSelectionHistory.push([...this.selectedObjectIds]);
+    this.restoreHistory(next, this.redoSelectionHistory.pop() ?? []);
   }
 
-  private restoreHistory(snapshot: string): void {
+  private restoreHistory(snapshot: string, selectionIds: readonly string[] = []): void {
     this.project = JSON.parse(snapshot) as Project;
-    this.selectedId = this.project.objects.some((object) => object.id === this.selectedId)
-      ? this.selectedId
-      : null;
+    this.selectedObjectIds = selectionIds.filter((id) =>
+      this.project.objects.some((object) => object.id === id),
+    );
+    this.groupRotationValue = 0;
+    this.groupScaleValue = 100;
     const selectedKeyframe = this.findSelectedKeyframe();
     if (selectedKeyframe) {
       this.time = selectedKeyframe.keyframe.time;
@@ -492,6 +739,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     }
     this.time = Math.min(this.time, this.project.duration);
     this.historySnapshot = snapshot;
+    this.historySelectionSnapshot = [...this.selectedObjectIds];
     this.playing = false;
     this.dirty = true;
     this.fit();
@@ -600,13 +848,15 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.zoomAround(center.x, center.y, percent / 100);
   }
   render() {
-    this.renderer.setSelection(this.selectedId);
+    this.renderer.setSelection(this.selectedObjectIds);
     this.renderer.render(this.project, this.time, this.selectedGeometryPointId);
   }
   private loopFrame() {
     this.raf = this.zone.runOutsideAngular(() =>
       requestAnimationFrame((now) => {
         if (this.playing) {
+          this.groupRotationValue = 0;
+          this.groupScaleValue = 100;
           const dt = this.last ? Math.min(0.1, (now - this.last) / 1000) : 0;
           this.time += dt;
           if (this.time >= this.project.duration) this.time = this.loop ? 0 : this.project.duration;
@@ -732,7 +982,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
             viewY: this.renderer.viewOffset.y,
           };
           el.style.cursor = 'grabbing';
-          el.setPointerCapture(e.pointerId);
+          workArea.setPointerCapture(e.pointerId);
           return;
         }
         if (e.button === 2 && this.shapeDrawing.tool) return;
@@ -784,7 +1034,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
               this.render();
               this.changeDetector.detectChanges();
             });
-            el.setPointerCapture(e.pointerId);
+            workArea.setPointerCapture(e.pointerId);
             return;
           }
           const pointId = selected
@@ -814,7 +1064,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
             this.render();
             this.changeDetector.detectChanges();
           });
-          el.setPointerCapture(e.pointerId);
+          workArea.setPointerCapture(e.pointerId);
           return;
         }
         const selectedPositionAction = selected ? this.positionAction(selected.id) : undefined;
@@ -824,15 +1074,59 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         const selectedScaleAction = selected
           ? this.keyframedActionForProperty(selected.id, 'scale')
           : undefined;
-        const handle = selected
-          ? this.renderer.selectionHandleAt(this.project, this.time, selected.id, x, y)
-          : undefined;
+        const transformIds = new Set(this.selectedTransformObjects.map((object) => object.id));
+        const selectedStates = evaluateScene(this.project, this.time).filter((object) =>
+          transformIds.has(object.id),
+        );
+        const groupSelection = this.selectedObjectIds.length > 1 || selected?.kind === 'group';
+        const handle = groupSelection
+          ? this.renderer.collectiveHandleAt(selectedStates, x, y)
+          : selected
+            ? this.renderer.selectionHandleAt(this.project, this.time, selected.id, x, y)
+            : undefined;
 
         if (this.pivotEditing) {
           if (selected && this.renderer.pivotHandleAt(this.project, this.time, selected.id, x, y)) {
             this.interaction = { type: 'pivot', id: selected.id };
-            el.setPointerCapture(e.pointerId);
+            workArea.setPointerCapture(e.pointerId);
           }
+          return;
+        }
+
+        if (handle && groupSelection) {
+          const mode = handle === 'rotate' ? 'rotate' : 'scale';
+          if (!this.canCollectiveTransform(mode)) return;
+          const bounds = this.renderer.collectiveBounds(selectedStates);
+          if (!bounds) return;
+          const centerScreenX = (bounds.left + bounds.right) / 2;
+          const centerScreenY = (bounds.top + bounds.bottom) / 2;
+          const selectedGroup =
+            this.selectedObjectIds.length === 1 && selectedStates[0]?.kind === 'group'
+              ? selectedStates[0]
+              : undefined;
+          const pivotScreen = selectedGroup
+            ? this.renderer.getObjectPivotScreenPoint(selectedGroup)
+            : { x: centerScreenX, y: centerScreenY };
+          const center = this.screenToComposition(pivotScreen.x, pivotScreen.y);
+          const world = this.screenToComposition(x, y);
+          const startAngle = Math.atan2(world.y - center.y, world.x - center.x);
+          this.beginHistoryTransaction();
+          this.interaction = {
+            type: 'group',
+            mode,
+            startX: world.x,
+            startY: world.y,
+            centerX: center.x,
+            centerY: center.y,
+            startAngle,
+            previousAngle: startAngle,
+            accumulatedAngle: 0,
+            startDistance: Math.max(1, Math.hypot(world.x - center.x, world.y - center.y)),
+            startGroupRotation: this.groupRotationValue,
+            startGroupScale: this.groupScaleValue,
+            objects: this.captureGroupTransform(),
+          };
+          workArea.setPointerCapture(e.pointerId);
           return;
         }
 
@@ -903,18 +1197,57 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
                 : {}),
             };
           }
-          el.setPointerCapture(e.pointerId);
+          workArea.setPointerCapture(e.pointerId);
           return;
         }
 
-        const hit = this.renderer.pickObject(this.project, this.time, x, y);
+        const picked = this.renderer.pickObject(this.project, this.time, x, y);
+        const hit = picked ? this.canvasSelectionTarget(picked) : undefined;
         this.zone.run(() => {
           if (hit) {
+            if (e.detail >= 2 && hit.kind === 'group') {
+              this.enterGroup(hit.id);
+              return;
+            }
+            if (e.ctrlKey || e.metaKey) {
+              const next = new Set(this.selectedObjectIds);
+              if (next.has(hit.id)) next.delete(hit.id);
+              else next.add(hit.id);
+              this.setObjectSelection([...next], hit.id);
+              this.selectedActionId = null;
+              this.selectedKeyframeId = null;
+              this.render();
+              this.changeDetector.detectChanges();
+              return;
+            }
+            const wasSelected = this.selectedObjectIds.includes(hit.id);
             const activeAction = this.project.actions.find(
               (action) => action.id === this.selectedActionId && action.target === hit.id,
             );
             const positionAction = this.positionAction(hit.id);
-            this.select(hit.id);
+            if (!wasSelected) this.select(hit.id);
+            else if (this.selectedObjectIds.length > 1) {
+              if (!this.canCollectiveTransform('move')) return;
+              this.beginHistoryTransaction();
+              const world = this.screenToComposition(x, y);
+              this.interaction = {
+                type: 'group',
+                mode: 'move',
+                startX: world.x,
+                startY: world.y,
+                centerX: 0,
+                centerY: 0,
+                startAngle: 0,
+                previousAngle: 0,
+                accumulatedAngle: 0,
+                startDistance: 1,
+                startGroupRotation: this.groupRotationValue,
+                startGroupScale: this.groupScaleValue,
+                objects: this.captureGroupTransform(),
+              };
+              workArea.setPointerCapture(e.pointerId);
+              return;
+            }
             this.selectedActionId = activeAction?.id ?? positionAction?.id ?? null;
             if (!hit.locked && !positionAction?.locked) {
               this.beginHistoryTransaction();
@@ -931,21 +1264,49 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
                     }
                   : {}),
               };
-              el.setPointerCapture(e.pointerId);
+              workArea.setPointerCapture(e.pointerId);
             }
           } else {
-            this.select('');
+            this.interaction = {
+              type: 'selectionRect',
+              startX: x,
+              startY: y,
+              currentX: x,
+              currentY: y,
+              initialIds: e.ctrlKey || e.metaKey ? [...this.selectedObjectIds] : [],
+              additive: e.ctrlKey || e.metaKey,
+            };
+            this.renderer.setSelectionMarquee({ left: x, top: y, right: x, bottom: y });
+            this.render();
+            workArea.setPointerCapture(e.pointerId);
           }
         });
       },
       { signal: this.listenerController.signal },
     );
-    el.addEventListener(
+    window.addEventListener(
       'pointermove',
       (e) => {
         const r = el.getBoundingClientRect();
         const x = e.clientX - r.left;
         const y = e.clientY - r.top;
+        if (this.interaction?.type === 'selectionRect') {
+          this.interaction.currentX = x;
+          this.interaction.currentY = y;
+          this.renderer.setSelectionMarquee({
+            left: Math.min(this.interaction.startX, x),
+            top: Math.min(this.interaction.startY, y),
+            right: Math.max(this.interaction.startX, x),
+            bottom: Math.max(this.interaction.startY, y),
+          });
+          this.render();
+          return;
+        }
+        if (this.interaction?.type === 'group') {
+          const world = this.screenToComposition(x, y);
+          this.applyGroupDrag(this.interaction, world.x, world.y);
+          return;
+        }
         if (this.interaction?.type === 'pan') {
           const interaction = this.interaction;
           this.renderer.setView(
@@ -1168,6 +1529,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     );
     const stopInteraction = () => {
       if (!this.interaction) return;
+      const completedInteraction = this.interaction;
       const wasPivotEdit = this.interaction.type === 'pivot';
       this.interaction = null;
       el.style.cursor = this.drawingTool
@@ -1179,16 +1541,375 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           : this.spacePressed
             ? 'grab'
             : '';
+      if (completedInteraction.type === 'selectionRect') {
+        const width = Math.abs(completedInteraction.currentX - completedInteraction.startX);
+        const height = Math.abs(completedInteraction.currentY - completedInteraction.startY);
+        if (width < 3 && height < 3) {
+          if (!completedInteraction.additive) this.setObjectSelection([]);
+        } else {
+          const rect = {
+            left: Math.min(completedInteraction.startX, completedInteraction.currentX),
+            top: Math.min(completedInteraction.startY, completedInteraction.currentY),
+            right: Math.max(completedInteraction.startX, completedInteraction.currentX),
+            bottom: Math.max(completedInteraction.startY, completedInteraction.currentY),
+          };
+          const visible = evaluateScene(this.project, this.time).filter((object) => object.visible);
+          const hits = visible
+            .filter((object) => {
+              const bounds = this.renderer.getObjectScreenBounds(object);
+              return (
+                bounds.right >= rect.left &&
+                bounds.left <= rect.right &&
+                bounds.bottom >= rect.top &&
+                bounds.top <= rect.bottom
+              );
+            })
+            .map((object) => object.id);
+          this.setObjectSelection(
+            completedInteraction.additive ? [...completedInteraction.initialIds, ...hits] : hits,
+            hits.at(-1),
+          );
+        }
+        this.renderer.setSelectionMarquee(undefined);
+        this.render();
+        this.changeDetector.detectChanges();
+      }
       if (!wasPivotEdit) this.endHistoryTransaction();
     };
-    el.addEventListener('pointerup', stopInteraction, { signal: this.listenerController.signal });
-    el.addEventListener('lostpointercapture', stopInteraction, { signal: this.listenerController.signal });
-    el.addEventListener('pointercancel', stopInteraction, { signal: this.listenerController.signal });
+    window.addEventListener('pointerup', stopInteraction, { signal: this.listenerController.signal });
+    window.addEventListener('pointercancel', stopInteraction, { signal: this.listenerController.signal });
   }
 
   private screenToComposition(x: number, y: number): { x: number; y: number } {
     const offset = this.renderer.viewOffset;
     return { x: (x - offset.x) / this.zoom, y: (y - offset.y) / this.zoom };
+  }
+
+  private captureGroupTransform(): GroupTransformSnapshot[] {
+    const evaluated = evaluateScene(this.project, this.time);
+    return this.selectedTransformObjects.flatMap(({ id }) => {
+      const object = evaluated.find((item) => item.id === id);
+      if (!object) return [];
+      const pivot = pivotWorld(object);
+      return [
+        {
+          id,
+          x: object.x,
+          y: object.y,
+          rotation: object.rotation,
+          scaleX: object.scaleX,
+          scaleY: object.scaleY,
+          pivotX: pivot.x,
+          pivotY: pivot.y,
+        },
+      ];
+    });
+  }
+
+  private canCollectiveTransform(mode: 'move' | 'rotate' | 'scale' | 'opacity'): boolean {
+    const blocked = this.selectedObjects.find((object) => this.objectBlocksCollectiveTransform(object, mode));
+    if (!blocked) {
+      if (this.animationMessage?.startsWith('Transformation collective bloquée'))
+        this.animationMessage = null;
+      return true;
+    }
+    const propertyName =
+      mode === 'move'
+        ? 'position'
+        : mode === 'scale'
+          ? 'position ou échelle'
+          : mode === 'rotate'
+            ? 'position ou rotation'
+            : 'opacité';
+    this.animationMessage = `Transformation collective bloquée : ${propertyName} est verrouillée sur « ${blocked.name} ».`;
+    return false;
+  }
+
+  private hasCollectiveLock(mode: 'move' | 'rotate' | 'scale' | 'opacity'): boolean {
+    return this.selectedTransformObjects.some((object) => this.objectBlocksCollectiveTransform(object, mode));
+  }
+
+  get selectedTransformObjects(): SceneObject[] {
+    return this.selectedHierarchyRoots(this.selectedObjectIds);
+  }
+
+  private objectBlocksCollectiveTransform(
+    object: SceneObject,
+    mode: 'move' | 'rotate' | 'scale' | 'opacity',
+  ): boolean {
+    const requiredKinds: Record<typeof mode, AnimationKind[]> = {
+      move: ['move', 'bounce', 'shake'],
+      rotate: ['move', 'bounce', 'shake', 'rotate'],
+      scale: ['move', 'bounce', 'shake', 'scale', 'pulse'],
+      opacity: ['fade'],
+    };
+    return (
+      object.locked ||
+      this.project.actions.some(
+        (action) =>
+          action.target === object.id &&
+          action.locked &&
+          action.kind !== 'point' &&
+          requiredKinds[mode].includes(action.kind),
+      )
+    );
+  }
+
+  private isFillCapable(object: SceneObject): boolean {
+    return ['rect', 'circle', 'triangle', 'polygon'].includes(object.kind);
+  }
+
+  private isStrokeCapable(object: SceneObject): boolean {
+    return ['line', 'arrow', 'polyline', 'bezier', 'rect', 'circle', 'triangle', 'polygon'].includes(
+      object.kind,
+    );
+  }
+
+  private commonNumber(values: readonly number[]): number | null {
+    if (values.length === 0 || values.some((value) => Math.abs(value - values[0]!) > 1e-8)) return null;
+    return values[0] ?? null;
+  }
+
+  private commonString(values: readonly string[]): string | null {
+    if (values.length === 0 || values.some((value) => value !== values[0])) return null;
+    return values[0] ?? null;
+  }
+
+  updateCollectiveProperty(
+    property: 'opacity' | 'fillColor' | 'strokeColor' | 'strokeWidth',
+    value: number | string,
+  ): void {
+    if (property === 'opacity') {
+      if (typeof value !== 'number' || !Number.isFinite(value) || !this.canCollectiveTransform('opacity'))
+        return;
+      const opacity = Math.max(0, Math.min(1, value));
+      this.beginHistoryTransaction();
+      for (const object of this.selectedObjects) {
+        const state = evaluateScene(this.project, this.time).find((item) => item.id === object.id);
+        const action = this.keyframedActionForProperty(object.id, 'fade');
+        if (action?.kind === 'fade' && action.keyframes && state) {
+          this.writeTweenKeyframe(action, this.time, [opacity]);
+        } else object.opacity = opacity;
+      }
+      this.changed();
+      this.endHistoryTransaction();
+      return;
+    }
+    if (this.selectedObjects.some((object) => object.locked)) return;
+    this.beginHistoryTransaction();
+    for (const object of this.selectedObjects) {
+      if (property === 'fillColor' && this.isFillCapable(object) && typeof value === 'string')
+        object.fillColor = value;
+      else if (property === 'strokeColor' && this.isStrokeCapable(object) && typeof value === 'string')
+        object.strokeColor = value;
+      else if (
+        property === 'strokeWidth' &&
+        this.isStrokeCapable(object) &&
+        typeof value === 'number' &&
+        Number.isFinite(value)
+      )
+        object.strokeWidth = Math.max(0, value);
+    }
+    this.changed();
+    this.endHistoryTransaction();
+  }
+
+  private applyGroupDrag(
+    interaction: Extract<CanvasInteraction, { type: 'group' }>,
+    pointerX: number,
+    pointerY: number,
+  ): void {
+    let deltaX = 0;
+    let deltaY = 0;
+    let angleDelta = 0;
+    let scaleFactor = 1;
+    if (interaction.mode === 'move') {
+      deltaX = pointerX - interaction.startX;
+      deltaY = pointerY - interaction.startY;
+    } else if (interaction.mode === 'rotate') {
+      const angle = Math.atan2(pointerY - interaction.centerY, pointerX - interaction.centerX);
+      let step = angle - interaction.previousAngle;
+      if (step > Math.PI) step -= Math.PI * 2;
+      else if (step < -Math.PI) step += Math.PI * 2;
+      interaction.previousAngle = angle;
+      interaction.accumulatedAngle += step;
+      angleDelta = (interaction.accumulatedAngle * 180) / Math.PI;
+      this.groupRotationValue = interaction.startGroupRotation + angleDelta;
+    } else {
+      scaleFactor = Math.max(
+        0.01,
+        Math.hypot(pointerX - interaction.centerX, pointerY - interaction.centerY) /
+          interaction.startDistance,
+      );
+      this.groupScaleValue = interaction.startGroupScale * scaleFactor;
+    }
+    this.applyGroupTransform(
+      interaction.objects,
+      interaction.centerX,
+      interaction.centerY,
+      deltaX,
+      deltaY,
+      angleDelta,
+      scaleFactor,
+    );
+    this.changed();
+  }
+
+  private applyGroupTransform(
+    snapshots: readonly GroupTransformSnapshot[],
+    centerX: number,
+    centerY: number,
+    translateX: number,
+    translateY: number,
+    angleDegrees: number,
+    scaleFactor: number,
+  ): void {
+    const angleRadians = (angleDegrees * Math.PI) / 180;
+    const cosine = Math.cos(angleRadians);
+    const sine = Math.sin(angleRadians);
+    for (const snapshot of snapshots) {
+      const dx = (snapshot.pivotX - centerX) * scaleFactor;
+      const dy = (snapshot.pivotY - centerY) * scaleFactor;
+      const positionX = centerX + dx * cosine - dy * sine + translateX;
+      const positionY = centerY + dx * sine + dy * cosine + translateY;
+      this.writeObjectPosition(snapshot.id, positionX, positionY);
+      if (angleDegrees !== 0) this.writeObjectRotation(snapshot.id, snapshot.rotation + angleDegrees, true);
+      if (scaleFactor !== 1)
+        this.writeObjectScale(
+          snapshot.id,
+          snapshot.scaleX * scaleFactor,
+          snapshot.scaleY * scaleFactor,
+          true,
+        );
+    }
+  }
+
+  private writeObjectPosition(id: string, pivotX: number, pivotY: number): void {
+    const object = this.project.objects.find((item) => item.id === id);
+    if (!object) return;
+    const parent = object.parentId
+      ? this.project.objects.find((item) => item.id === object.parentId)
+      : undefined;
+    const localPivot = this.parentLocalPoint({ x: pivotX, y: pivotY }, parent);
+    const x = localPivot.x - (object.pivotOffsetX ?? 0);
+    const y = localPivot.y - (object.pivotOffsetY ?? 0);
+    const action = this.positionAction(id);
+    if (action) {
+      const keyframe = this.writePositionKeyframe(action, this.time, x, y);
+      this.selectedActionId = action.id;
+      this.selectedKeyframeId = keyframe.id;
+    } else {
+      object.x = x;
+      object.y = y;
+    }
+  }
+
+  private writeObjectRotation(id: string, rotation: number, ignoreSelectedAction = false): void {
+    const object = this.project.objects.find((item) => item.id === id);
+    if (!object) return;
+    const parent = object.parentId
+      ? evaluateScene(this.project, this.time).find((item) => item.id === object.parentId)
+      : undefined;
+    const localRotation = rotation - (parent?.rotation ?? 0);
+    const action = this.keyframedActionForProperty(id, 'rotate', ignoreSelectedAction);
+    if (action?.kind === 'rotate' && action.keyframes) {
+      const keyframe = this.writeTweenKeyframe(action, this.time, [localRotation]);
+      this.selectedActionId = action.id;
+      this.selectedKeyframeId = keyframe.id;
+    } else object.rotation = localRotation;
+  }
+
+  private writeObjectScale(id: string, scaleX: number, scaleY: number, ignoreSelectedAction = false): void {
+    const object = this.project.objects.find((item) => item.id === id);
+    if (!object) return;
+    const parent = object.parentId
+      ? evaluateScene(this.project, this.time).find((item) => item.id === object.parentId)
+      : undefined;
+    const localScaleX = scaleX / (parent?.scaleX ?? 1);
+    const localScaleY = scaleY / (parent?.scaleY ?? 1);
+    const action = this.keyframedActionForProperty(id, 'scale', ignoreSelectedAction);
+    if (action?.kind === 'scale' && action.keyframes) {
+      const keyframe = this.writeTweenKeyframe(action, this.time, [localScaleX, localScaleY]);
+      this.selectedActionId = action.id;
+      this.selectedKeyframeId = keyframe.id;
+    } else {
+      object.scaleX = localScaleX;
+      object.scaleY = localScaleY;
+    }
+  }
+
+  private applyCollectiveTranslation(dx: number, dy: number): void {
+    const snapshots = this.captureGroupTransform();
+    for (const snapshot of snapshots)
+      this.writeObjectPosition(snapshot.id, snapshot.pivotX + dx, snapshot.pivotY + dy);
+    this.changed();
+  }
+
+  updateCollectiveTransform(property: 'x' | 'y' | 'rotation' | 'scale', value: number): void {
+    if (!Number.isFinite(value) || this.selectedObjectIds.length < 2) return;
+    if (property === 'x' || property === 'y') {
+      if (!this.canCollectiveTransform('move')) return;
+      const bounds = this.currentCollectiveCompositionBounds();
+      if (!bounds) return;
+      const dx = property === 'x' ? value - (bounds.left + bounds.right) / 2 : 0;
+      const dy = property === 'y' ? value - (bounds.top + bounds.bottom) / 2 : 0;
+      this.applyCollectiveTranslation(dx, dy);
+    } else if (property === 'rotation') {
+      if (!this.canCollectiveTransform('rotate')) return;
+      const delta = value - this.groupRotationValue;
+      if (delta === 0) return;
+      this.groupRotationValue = value;
+      const bounds = this.currentCollectiveCompositionBounds();
+      if (!bounds) return;
+      this.applyGroupTransform(
+        this.captureGroupTransform(),
+        (bounds.left + bounds.right) / 2,
+        (bounds.top + bounds.bottom) / 2,
+        0,
+        0,
+        delta,
+        1,
+      );
+      this.changed();
+    } else {
+      if (!this.canCollectiveTransform('scale') || value <= 0) return;
+      const nextFactor = value / 100;
+      const ratio = nextFactor / (this.groupScaleValue / 100);
+      if (!Number.isFinite(ratio) || ratio <= 0) return;
+      this.groupScaleValue = value;
+      const bounds = this.currentCollectiveCompositionBounds();
+      if (!bounds) return;
+      this.applyGroupTransform(
+        this.captureGroupTransform(),
+        (bounds.left + bounds.right) / 2,
+        (bounds.top + bounds.bottom) / 2,
+        0,
+        0,
+        0,
+        ratio,
+      );
+      this.changed();
+    }
+  }
+
+  private currentCollectiveCompositionBounds():
+    { left: number; top: number; right: number; bottom: number } | undefined {
+    const ids = new Set(this.selectedTransformObjects.map((object) => object.id));
+    const selected = evaluateScene(this.project, this.time).filter((object) => ids.has(object.id));
+    const states = selected.some((object) => object.visible)
+      ? selected.filter((object) => object.visible)
+      : selected;
+    if (states.length === 0) return undefined;
+    const objectBounds = states.map((object) => this.renderer.getObjectScreenBounds(object));
+    const screen = {
+      left: Math.min(...objectBounds.map((bounds) => bounds.left)),
+      top: Math.min(...objectBounds.map((bounds) => bounds.top)),
+      right: Math.max(...objectBounds.map((bounds) => bounds.right)),
+      bottom: Math.max(...objectBounds.map((bounds) => bounds.bottom)),
+    };
+    const first = this.screenToComposition(screen.left, screen.top);
+    const second = this.screenToComposition(screen.right, screen.bottom);
+    return { left: first.x, top: first.y, right: second.x, bottom: second.y };
   }
 
   private resizeObject(
@@ -1318,20 +2039,255 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
   select(id: string) {
     if (this.pivotEditing) return;
-    if (id !== this.selectedId) {
+    if (id !== this.selectedId || this.selectedObjectIds.length > 1) {
       this.setPointEditing(false);
       this.selectedGeometryPointId = null;
     }
-    this.selectedId = id || null;
+    this.selectedObjectIds = id ? [id] : [];
+    this.expandSelectedAncestors(this.selectedObjectIds);
     this.selectedActionId = null;
     this.selectedKeyframeId = null;
     this.render();
     this.changeDetector.detectChanges();
   }
+
+  private canvasSelectionTarget(hit: SceneObject): SceneObject | undefined {
+    const byId = new Map(this.project.objects.map((object) => [object.id, object]));
+    let target = byId.get(hit.id);
+    if (!target) return undefined;
+    if (this.editingGroupId) {
+      const visited = new Set<string>();
+      while (target?.parentId && target.parentId !== this.editingGroupId && !visited.has(target.id)) {
+        visited.add(target.id);
+        target = byId.get(target.parentId);
+      }
+      return target?.parentId === this.editingGroupId ? target : undefined;
+    }
+    const visited = new Set<string>();
+    while (target?.parentId && !visited.has(target.id)) {
+      visited.add(target.id);
+      target = byId.get(target.parentId);
+    }
+    return target;
+  }
+
+  selectObjectsFromLayer(request: { id: string; control: boolean; shift: boolean }): void {
+    if (this.pivotEditing) return;
+    const requestedObject = this.project.objects.find((object) => object.id === request.id);
+    const ids = this.project.objects.map((object) => object.id);
+    const current = new Set(this.selectedObjectIds);
+    if (request.shift) {
+      const anchor =
+        this.layerSelectionAnchorId && ids.includes(this.layerSelectionAnchorId)
+          ? this.layerSelectionAnchorId
+          : (this.selectedId ?? request.id);
+      const start = ids.indexOf(anchor);
+      const end = ids.indexOf(request.id);
+      if (start >= 0 && end >= 0) {
+        const range = ids.slice(Math.min(start, end), Math.max(start, end) + 1);
+        this.setObjectSelection(request.control ? [...current, ...range] : range, request.id);
+      }
+    } else if (request.control) {
+      if (current.has(request.id)) current.delete(request.id);
+      else current.add(request.id);
+      this.setObjectSelection([...current], request.id);
+    } else {
+      this.setObjectSelection([request.id], request.id);
+    }
+    this.layerSelectionAnchorId = request.id;
+    if (requestedObject?.parentId) {
+      this.editingGroupId = requestedObject.parentId;
+      this.renderer.setEditingGroup(this.editingGroupId);
+      let parent = this.project.objects.find((object) => object.id === requestedObject.parentId);
+      while (parent?.kind === 'group') {
+        if (!this.expandedGroupIds.includes(parent.id)) this.expandedGroupIds.push(parent.id);
+        parent = parent.parentId
+          ? this.project.objects.find((object) => object.id === parent?.parentId)
+          : undefined;
+      }
+    }
+    this.selectedActionId = null;
+    this.selectedKeyframeId = null;
+    this.render();
+    this.changeDetector.detectChanges();
+  }
+
+  private layerSelectionAnchorId: string | null = null;
+
+  toggleGroupExpansion(id: string): void {
+    this.expandedGroupIds = this.expandedGroupIds.includes(id)
+      ? this.expandedGroupIds.filter((expandedId) => expandedId !== id)
+      : [...this.expandedGroupIds, id];
+    this.changeDetector.detectChanges();
+  }
+
+  enterGroup(id: string): void {
+    const group = this.project.objects.find((object) => object.id === id && object.kind === 'group');
+    if (!group) return;
+    this.editingGroupId = group.id;
+    if (!this.expandedGroupIds.includes(group.id)) this.expandedGroupIds.push(group.id);
+    this.setObjectSelection([]);
+    this.selectedActionId = null;
+    this.selectedKeyframeId = null;
+    this.renderer.setEditingGroup(group.id);
+    this.render();
+    this.changeDetector.detectChanges();
+  }
+
+  setEditingGroup(id: string | null): void {
+    if (id && !this.project.objects.some((object) => object.id === id && object.kind === 'group')) return;
+    this.editingGroupId = id;
+    this.renderer.setEditingGroup(id);
+    this.render();
+    this.changeDetector.detectChanges();
+  }
+
+  renameSelectedGroup(): void {
+    const group = this.selected;
+    if (!group || group.kind !== 'group') return;
+    const value = window.prompt('Nom du groupe', group.name);
+    if (value === null || !value.trim()) return;
+    group.name = value.trim();
+    this.changed();
+  }
+
+  handleLayerContextAction(action: 'group' | 'dissolve' | 'remove-from-group'): void {
+    if (action === 'group') this.groupSelectedObjects();
+    else if (action === 'dissolve') this.dissolveSelectedGroup();
+    else this.removeSelectedFromGroup();
+  }
+
+  moveMemberIntoGroup(request: { id: string; parentId: string }): void {
+    const source = this.project.objects.find((object) => object.id === request.id);
+    const target = this.project.objects.find((object) => object.id === request.parentId);
+    if (!source || !target || target.kind !== 'group' || source.id === target.id) return;
+    if (source.kind === 'group' && this.descendantIds(source.id).includes(target.id)) {
+      this.animationMessage = 'Un groupe ne peut pas être déplacé dans l’un de ses descendants.';
+      this.changeDetector.detectChanges();
+      return;
+    }
+    const destinationNeutral =
+      target.rotation === 0 &&
+      target.scaleX === 1 &&
+      target.scaleY === 1 &&
+      target.opacity === 1 &&
+      target.visible &&
+      (target.lifetimeStart ?? 0) === 0 &&
+      target.lifetimeEndLinked !== false &&
+      (target.pivotX ?? 50) === 50 &&
+      (target.pivotY ?? 50) === 50 &&
+      !(target.pivotOffsetX || target.pivotOffsetY) &&
+      !this.project.actions.some((action) => action.target === target.id);
+    if (!destinationNeutral || (source.parentId ?? null) !== (target.parentId ?? null)) {
+      this.animationMessage =
+        'Ce déplacement de hiérarchie modifierait des coordonnées, animations ou propriétés héritées; il est bloqué.';
+      this.changeDetector.detectChanges();
+      return;
+    }
+    this.beginHistoryTransaction();
+    source.parentId = target.id;
+    source.x -= target.x;
+    source.y -= target.y;
+    for (const action of this.project.actions) {
+      if (action.target !== source.id || action.kind !== 'move') continue;
+      action.keyframes = action.keyframes.map((keyframe) => ({
+        ...keyframe,
+        value: [keyframe.value[0] - target.x, keyframe.value[1] - target.y],
+      }));
+    }
+    this.expandedGroupIds = [...new Set([...this.expandedGroupIds, target.id])];
+    this.animationMessage = null;
+    this.changed();
+    this.endHistoryTransaction();
+  }
+
+  removeSelectedFromGroup(): void {
+    const object = this.selected;
+    const group = object?.parentId
+      ? this.project.objects.find((item) => item.id === object.parentId)
+      : undefined;
+    if (!object || group?.kind !== 'group') return;
+    const groupIsNeutral =
+      group.rotation === 0 &&
+      group.scaleX === 1 &&
+      group.scaleY === 1 &&
+      group.opacity === 1 &&
+      group.visible &&
+      (group.lifetimeStart ?? 0) === 0 &&
+      group.lifetimeEndLinked !== false &&
+      (group.pivotX ?? 50) === 50 &&
+      (group.pivotY ?? 50) === 50 &&
+      !(group.pivotOffsetX || group.pivotOffsetY) &&
+      !this.project.actions.some((action) => action.target === group.id);
+    if (!groupIsNeutral) {
+      this.animationMessage =
+        'Le retrait est bloqué : le groupe possède des animations ou des propriétés héritées qui exigent une conversion non prise en charge.';
+      this.changeDetector.detectChanges();
+      return;
+    }
+    this.beginHistoryTransaction();
+    object.parentId = group.parentId ?? null;
+    object.x += group.x;
+    object.y += group.y;
+    for (const action of this.project.actions) {
+      if (action.target !== object.id || action.kind !== 'move') continue;
+      action.keyframes = action.keyframes.map((keyframe) => ({
+        ...keyframe,
+        value: [keyframe.value[0] + group.x, keyframe.value[1] + group.y],
+      }));
+    }
+    this.editingGroupId = group.parentId ?? null;
+    this.renderer.setEditingGroup(this.editingGroupId);
+    this.expandedGroupIds = group.parentId
+      ? [...new Set([...this.expandedGroupIds, group.parentId])]
+      : this.expandedGroupIds;
+    this.setObjectSelection([object.id], object.id);
+    this.animationMessage = null;
+    this.changed();
+    this.endHistoryTransaction();
+  }
+
+  private setObjectSelection(ids: readonly string[], leadId?: string): void {
+    const available = new Set(this.project.objects.map((object) => object.id));
+    const unique = [...new Set(ids)].filter((id) => available.has(id));
+    if (leadId && unique.includes(leadId)) {
+      const index = unique.indexOf(leadId);
+      unique.push(...unique.splice(index, 1));
+    }
+    this.selectedObjectIds = unique;
+    this.expandSelectedAncestors(unique);
+    this.groupRotationValue = 0;
+    this.groupScaleValue = 100;
+    if (!this.transactionSnapshot) this.historySelectionSnapshot = [...this.selectedObjectIds];
+    this.setPointEditing(false);
+    this.selectedGeometryPointId = null;
+  }
+
+  private expandSelectedAncestors(ids: readonly string[]): void {
+    const byId = new Map(this.project.objects.map((object) => [object.id, object]));
+    const expanded = new Set(this.expandedGroupIds);
+    for (const id of ids) {
+      const visited = new Set<string>();
+      let current = byId.get(id);
+      while (current?.parentId && !visited.has(current.id)) {
+        visited.add(current.id);
+        const parent = byId.get(current.parentId);
+        if (parent?.kind !== 'group') break;
+        expanded.add(parent.id);
+        current = parent;
+      }
+    }
+    this.expandedGroupIds = [...expanded];
+  }
   selectAnimation(actionId: string): void {
     if (this.pivotEditing) return;
     const action = this.project.actions.find((item) => item.id === actionId);
     if (!action) return;
+    const targetObject = this.project.objects.find((object) => object.id === action.target);
+    if (targetObject?.parentId) {
+      this.editingGroupId = targetObject.parentId;
+      this.renderer.setEditingGroup(this.editingGroupId);
+    }
     this.selectedId = action.target;
     if (action.kind === 'point') {
       this.shapeDrawing.deactivate();
@@ -1965,7 +2921,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     };
     if (!Number.isFinite(next.x) || !Number.isFinite(next.y)) return;
     if (next.x === previous.x && next.y === previous.y) return;
-    const compensation = pivotCompensationDelta(current, previous, next);
+    const worldCompensation = pivotCompensationDelta(current, previous, next);
+    const parent = object.parentId
+      ? evaluateScene(this.project, this.time).find((item) => item.id === object.parentId)
+      : undefined;
+    const compensation = this.parentLocalVector(worldCompensation, parent);
     object.pivotX = next.x;
     object.pivotY = next.y;
     object.pivotOffsetX = (object.pivotOffsetX ?? 0) + compensation.x;
@@ -1992,8 +2952,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       const current = this.serializeProject();
       if (current !== this.historySnapshot) {
         this.undoHistory.push(this.historySnapshot);
+        this.undoSelectionHistory.push([...this.historySelectionSnapshot]);
         this.redoHistory.length = 0;
+        this.redoSelectionHistory.length = 0;
         this.historySnapshot = current;
+        this.historySelectionSnapshot = [...this.selectedObjectIds];
       }
     }
     if (
@@ -2175,6 +3138,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
   seek(t: number) {
     if (this.pivotEditing) return;
+    this.groupRotationValue = 0;
+    this.groupScaleValue = 100;
     this.time = Math.max(0, Math.min(this.project.duration, t));
     this.clearSelectedKeyframeIfTimeChanged(this.time);
     this.render();
@@ -2254,16 +3219,28 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     if (this.lifetimeShiftObjectId !== objectId || !Number.isFinite(delta)) return;
     const object = this.project.objects.find((item) => item.id === objectId);
     if (!object) return;
-    const actions = this.project.actions.filter((action) => action.target === objectId);
-    if (actions.some((action) => action.locked && this.actionHasKeyframes(action))) {
+    const hierarchy = this.hierarchyClosure([object]);
+    const hierarchyIds = new Set(hierarchy.map((item) => item.id));
+    const actions = this.project.actions.filter((action) => hierarchyIds.has(action.target));
+    if (
+      actions.some(
+        (action) =>
+          action.locked &&
+          (object.kind === 'group' || hierarchy.length > 1 || this.actionHasKeyframes(action)),
+      )
+    ) {
       this.blockObjectLifetimeShift(objectId);
       return;
     }
-    const currentEnd =
-      object.lifetimeEndLinked === false
-        ? (object.lifetimeEnd ?? this.project.duration)
-        : this.project.duration;
-    const times = [object.lifetimeStart ?? 0, currentEnd];
+    const objectEnds = new Map(
+      hierarchy.map((item) => [
+        item.id,
+        item.lifetimeEndLinked === false
+          ? (item.lifetimeEnd ?? this.project.duration)
+          : this.project.duration,
+      ]),
+    );
+    const times = hierarchy.flatMap((item) => [item.lifetimeStart ?? 0, objectEnds.get(item.id)!]);
     for (const action of actions) {
       times.push(action.start, action.start + action.duration);
       times.push(...this.animationKeyframes(action).map((keyframe) => keyframe.time));
@@ -2275,9 +3252,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const appliedDelta =
       Math.round(Math.max(minDelta, Math.min(maxDelta, delta)) * this.project.fps) / this.project.fps;
     if (Math.abs(appliedDelta) < 1e-8) return;
-    object.lifetimeStart = (object.lifetimeStart ?? 0) + appliedDelta;
-    object.lifetimeEnd = currentEnd + appliedDelta;
-    object.lifetimeEndLinked = false;
+    for (const member of hierarchy) {
+      member.lifetimeStart = (member.lifetimeStart ?? 0) + appliedDelta;
+      member.lifetimeEnd = objectEnds.get(member.id)! + appliedDelta;
+      member.lifetimeEndLinked = false;
+    }
     for (const action of actions) {
       action.start += appliedDelta;
       if (action.kind === 'move' || action.kind === 'point')
@@ -2351,6 +3330,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       geometry.kind === 'triangle' ||
       geometry.kind === 'polygon';
     const id = crypto.randomUUID();
+    const parent = this.editingGroupId
+      ? evaluateScene(this.project, this.time).find((item) => item.id === this.editingGroupId)
+      : undefined;
+    const localPosition = this.parentLocalPoint({ x: geometry.x, y: geometry.y }, parent);
+    const inheritedScale = parent?.scaleX ?? 1;
     const label =
       geometry.kind === 'rect'
         ? 'Rectangle'
@@ -2371,19 +3355,28 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       id,
       name: label,
       kind: geometry.kind,
-      x: geometry.x,
-      y: geometry.y,
-      width: geometry.width,
-      height: geometry.height,
+      ...(this.editingGroupId ? { parentId: this.editingGroupId } : {}),
+      x: localPosition.x,
+      y: localPosition.y,
+      width: geometry.width / inheritedScale,
+      height: geometry.height / inheritedScale,
       scaleX: 1,
       scaleY: 1,
-      rotation: 0,
+      rotation: -(parent?.rotation ?? 0),
       pivotX: 50,
       pivotY: 50,
       pivotLocked: true,
       lifetimeStart: 0,
       lifetimeEndLinked: true,
-      ...(geometry.geometryPoints ? { geometryPoints: geometry.geometryPoints } : {}),
+      ...(geometry.geometryPoints
+        ? {
+            geometryPoints: geometry.geometryPoints.map((point) => ({
+              ...point,
+              x: point.x / inheritedScale,
+              y: point.y / inheritedScale,
+            })),
+          }
+        : {}),
       fillEnabled: closed,
       fillColor: '#8b75ff',
       strokeEnabled: !closed,
@@ -2428,6 +3421,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const isEmpty = kind === 'empty';
     const isText = kind === 'text';
     const isLine = kind === 'line';
+    const parent = this.editingGroupId
+      ? evaluateScene(this.project, this.time).find((object) => object.id === this.editingGroupId)
+      : undefined;
+    const position = this.parentLocalPoint({ x: this.project.width / 2, y: this.project.height / 2 }, parent);
+    const inheritedScale = parent?.scaleX ?? 1;
     this.project.objects.push({
       id,
       name: isEmpty
@@ -2440,13 +3438,14 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
               ? 'Ligne'
               : 'Nouveau texte',
       kind,
-      x: this.project.width / 2,
-      y: this.project.height / 2,
-      width: isText ? 650 : isLine ? 320 : isEmpty ? 200 : kind === 'circle' ? 180 : 260,
-      height: isText ? 120 : isLine ? 8 : isEmpty ? 140 : kind === 'circle' ? 180 : 160,
+      ...(this.editingGroupId ? { parentId: this.editingGroupId } : {}),
+      x: position.x,
+      y: position.y,
+      width: (isText ? 650 : isLine ? 320 : isEmpty ? 200 : kind === 'circle' ? 180 : 260) / inheritedScale,
+      height: (isText ? 120 : isLine ? 8 : isEmpty ? 140 : kind === 'circle' ? 180 : 160) / inheritedScale,
       scaleX: 1,
       scaleY: 1,
-      rotation: 0,
+      rotation: -(parent?.rotation ?? 0),
       lifetimeStart: 0,
       lifetimeEndLinked: true,
       opacity: 1,
@@ -2486,14 +3485,18 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.imageAssignmentTarget = null;
   }
   remove(id: string) {
-    this.project.objects = this.project.objects.filter((o) => o.id !== id);
-    this.project.actions = this.project.actions.filter((a) => a.target !== id);
-    if (this.selectedId === id) {
-      this.selectedId = null;
+    const removedIds = new Set([id, ...this.descendantIds(id)]);
+    if (!this.confirmGroupRemoval(removedIds)) return;
+    this.beginHistoryTransaction();
+    this.project.objects = this.project.objects.filter((object) => !removedIds.has(object.id));
+    this.project.actions = this.project.actions.filter((action) => !removedIds.has(action.target));
+    if (this.selectedObjectIds.some((selectedId) => removedIds.has(selectedId))) {
+      this.setObjectSelection(this.selectedObjectIds.filter((selectedId) => !removedIds.has(selectedId)));
       this.selectedActionId = null;
       this.selectedKeyframeId = null;
     }
     this.changed();
+    this.endHistoryTransaction();
   }
   toggleVisible(o: SceneObject) {
     o.visible = !o.visible;
@@ -2504,71 +3507,473 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.changed();
   }
   duplicateObject(id: string) {
-    const object = this.project.objects.find((item) => item.id === id);
-    if (!object) return;
-    const duplicate = structuredClone(object);
-    duplicate.id = crypto.randomUUID();
-    duplicate.name = `${object.name} copie`;
-    const geometryIds = new Map<string, string>();
-    for (const point of duplicate.geometryPoints ?? []) {
-      geometryIds.set(point.id, crypto.randomUUID());
-      if (point.incomingTangent) geometryIds.set(point.incomingTangent.id, crypto.randomUUID());
-      if (point.outgoingTangent) geometryIds.set(point.outgoingTangent.id, crypto.randomUUID());
-    }
-    for (const point of duplicate.geometryPoints ?? []) {
-      point.id = geometryIds.get(point.id)!;
-      if (point.incomingTangent) point.incomingTangent.id = geometryIds.get(point.incomingTangent.id)!;
-      if (point.outgoingTangent) point.outgoingTangent.id = geometryIds.get(point.outgoingTangent.id)!;
-    }
-    const offset = { x: 32, y: 32 };
-    duplicate.x += offset.x;
-    duplicate.y += offset.y;
-    const duplicatedActions = this.project.actions
-      .filter((action) => action.target === object.id)
-      .map((action) => {
-        const copy = structuredClone(action);
-        copy.id = crypto.randomUUID();
-        copy.target = duplicate.id;
-        if (copy.kind === 'point') {
-          copy.pointId = geometryIds.get(copy.pointId) ?? copy.pointId;
-          if (copy.handleId) copy.handleId = geometryIds.get(copy.handleId) ?? copy.handleId;
-        }
-        if (copy.kind === 'move') {
-          copy.keyframes = copy.keyframes.map((keyframe) => ({
-            id: crypto.randomUUID(),
-            time: keyframe.time,
-            value: [keyframe.value[0] + offset.x, keyframe.value[1] + offset.y],
-          }));
-        } else if (copy.keyframes) {
-          copy.keyframes = copy.keyframes.map((keyframe) => ({ ...keyframe, id: crypto.randomUUID() }));
-        }
-        return copy;
-      });
-    const index = this.project.objects.indexOf(object);
-    this.project.objects.splice(index + 1, 0, duplicate);
-    this.project.actions.push(...duplicatedActions);
-    this.select(duplicate.id);
-    this.changed();
+    this.duplicateObjects([id]);
   }
   duplicateSelected(): void {
-    if (this.selectedId) this.duplicateObject(this.selectedId);
+    this.duplicateObjects(this.selectedObjectIds);
+  }
+
+  private descendantIds(parentId: string): string[] {
+    const result = new Set<string>();
+    const pending = [parentId];
+    while (pending.length > 0) {
+      const current = pending.pop()!;
+      for (const child of this.project.objects) {
+        if (child.parentId !== current || result.has(child.id)) continue;
+        result.add(child.id);
+        if (child.kind === 'group') pending.push(child.id);
+      }
+    }
+    return [...result];
+  }
+
+  private selectedHierarchyRoots(ids: readonly string[]): SceneObject[] {
+    const selected = new Set(ids);
+    const byId = new Map(this.project.objects.map((object) => [object.id, object]));
+    return this.project.objects.filter((object) => {
+      if (!selected.has(object.id)) return false;
+      let parentId = object.parentId;
+      const visited = new Set<string>();
+      while (parentId && !visited.has(parentId)) {
+        if (selected.has(parentId)) return false;
+        visited.add(parentId);
+        parentId = byId.get(parentId)?.parentId ?? undefined;
+      }
+      return true;
+    });
+  }
+
+  private hierarchyClosure(roots: readonly SceneObject[]): SceneObject[] {
+    const included = new Set(roots.map((object) => object.id));
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const object of this.project.objects) {
+        if (object.parentId && included.has(object.parentId) && !included.has(object.id)) {
+          included.add(object.id);
+          changed = true;
+        }
+      }
+    }
+    return this.project.objects.filter((object) => included.has(object.id));
+  }
+
+  private parentLocalPoint(point: { x: number; y: number }, parent?: SceneObject): { x: number; y: number } {
+    if (!parent || parent.kind !== 'group') return point;
+    const state = evaluateScene(this.project, this.time).find((object) => object.id === parent.id) ?? parent;
+    const pivotLocalX = (state.width * (state.pivotX ?? 50)) / 100 - state.width / 2;
+    const pivotLocalY = (state.height * (state.pivotY ?? 50)) / 100 - state.height / 2;
+    const dx = point.x - state.x - (state.pivotOffsetX ?? 0);
+    const dy = point.y - state.y - (state.pivotOffsetY ?? 0);
+    const radians = (state.rotation * Math.PI) / 180;
+    return {
+      x: pivotLocalX + (dx * Math.cos(radians) + dy * Math.sin(radians)) / state.scaleX,
+      y: pivotLocalY + (-dx * Math.sin(radians) + dy * Math.cos(radians)) / state.scaleY,
+    };
+  }
+
+  private parentLocalVector(
+    vector: { x: number; y: number },
+    parent?: SceneObject,
+  ): { x: number; y: number } {
+    if (!parent || parent.kind !== 'group') return vector;
+    const radians = (parent.rotation * Math.PI) / 180;
+    const unrotatedX = vector.x * Math.cos(radians) + vector.y * Math.sin(radians);
+    const unrotatedY = -vector.x * Math.sin(radians) + vector.y * Math.cos(radians);
+    return {
+      x: Math.abs(parent.scaleX) > 1e-8 ? unrotatedX / parent.scaleX : 0,
+      y: Math.abs(parent.scaleY) > 1e-8 ? unrotatedY / parent.scaleY : 0,
+    };
+  }
+
+  groupSelectedObjects(): void {
+    const roots = this.selectedHierarchyRoots(this.selectedObjectIds);
+    if (roots.length < 2) return;
+    const parentId = roots[0]?.parentId ?? null;
+    if (roots.some((object) => (object.parentId ?? null) !== parentId)) {
+      this.animationMessage = 'Les objets doivent appartenir au même niveau de groupe pour être regroupés.';
+      this.changeDetector.detectChanges();
+      return;
+    }
+    const siblings = this.project.objects.filter((object) => (object.parentId ?? null) === parentId);
+    const indices = roots.map((object) => siblings.indexOf(object)).sort((first, second) => first - second);
+    if (indices.some((index, offset) => offset > 0 && index !== indices[offset - 1]! + 1)) {
+      this.animationMessage =
+        'Pour préserver l’ordre de rendu, seuls des objets contigus peuvent être regroupés.';
+      this.changeDetector.detectChanges();
+      return;
+    }
+
+    const evaluated = evaluateScene(this.project, this.time);
+    const parent = parentId ? this.project.objects.find((object) => object.id === parentId) : undefined;
+    const points = roots.flatMap((object) => {
+      const bounds = this.renderer.getObjectScreenBounds(
+        evaluated.find((item) => item.id === object.id) ?? object,
+      );
+      return [
+        { x: bounds.left, y: bounds.top },
+        { x: bounds.right, y: bounds.top },
+        { x: bounds.right, y: bounds.bottom },
+        { x: bounds.left, y: bounds.bottom },
+      ].map((screen) => this.parentLocalPoint(this.screenToComposition(screen.x, screen.y), parent));
+    });
+    const left = Math.min(...points.map((point) => point.x));
+    const top = Math.min(...points.map((point) => point.y));
+    const right = Math.max(...points.map((point) => point.x));
+    const bottom = Math.max(...points.map((point) => point.y));
+    const centerX = (left + right) / 2;
+    const centerY = (top + bottom) / 2;
+    const group: SceneObject = {
+      id: crypto.randomUUID(),
+      name: this.uniqueGroupName(),
+      kind: 'group',
+      ...(parentId ? { parentId } : {}),
+      x: centerX,
+      y: centerY,
+      width: Math.max(1, right - left),
+      height: Math.max(1, bottom - top),
+      scaleX: 1,
+      scaleY: 1,
+      rotation: 0,
+      pivotX: 50,
+      pivotY: 50,
+      pivotLocked: true,
+      lifetimeStart: 0,
+      lifetimeEndLinked: true,
+      opacity: 1,
+      color: '#ffffff',
+      text: '',
+      visible: true,
+      locked: false,
+    };
+
+    this.beginHistoryTransaction();
+    const rootIds = new Set(roots.map((object) => object.id));
+    const insertionIndex = Math.min(...roots.map((object) => this.project.objects.indexOf(object)));
+    for (const object of roots) {
+      object.parentId = group.id;
+      object.x -= centerX;
+      object.y -= centerY;
+    }
+    for (const action of this.project.actions) {
+      if (action.kind !== 'move' || !rootIds.has(action.target)) continue;
+      action.keyframes = action.keyframes.map((keyframe) => ({
+        ...keyframe,
+        value: [keyframe.value[0] - centerX, keyframe.value[1] - centerY],
+      }));
+    }
+    this.project.objects.splice(insertionIndex, 0, group);
+    this.setObjectSelection([group.id], group.id);
+    this.selectedActionId = null;
+    this.selectedKeyframeId = null;
+    this.animationMessage = null;
+    this.changed();
+    this.endHistoryTransaction();
+  }
+
+  private uniqueGroupName(): string {
+    const names = new Set(this.project.objects.map((object) => object.name));
+    let index = 1;
+    while (names.has(`Groupe ${index}`)) index += 1;
+    return `Groupe ${index}`;
+  }
+
+  dissolveSelectedGroup(): void {
+    const group = this.selected;
+    if (!group || group.kind !== 'group') return;
+    const children = this.project.objects.filter((object) => object.parentId === group.id);
+    if (this.project.actions.some((action) => action.target === group.id)) {
+      this.animationMessage = 'La dissociation d’un groupe animé est bloquée pour préserver ses animations.';
+      this.changeDetector.detectChanges();
+      return;
+    }
+    if (
+      !group.visible ||
+      (group.lifetimeStart ?? 0) !== 0 ||
+      group.lifetimeEndLinked === false ||
+      Math.abs(group.scaleX - group.scaleY) > 1e-8
+    ) {
+      this.animationMessage =
+        'La dissociation ne peut pas préserver exactement les propriétés héritées du groupe.';
+      this.changeDetector.detectChanges();
+      return;
+    }
+    if (
+      Math.abs(group.rotation) > 1e-8 &&
+      this.project.actions.some(
+        (action) =>
+          children.some((child) => child.id === action.target) &&
+          (action.kind === 'bounce' || action.kind === 'shake'),
+      )
+    ) {
+      this.animationMessage =
+        'La dissociation ferait pivoter une animation unidirectionnelle et ne peut pas préserver sa trajectoire.';
+      this.changeDetector.detectChanges();
+      return;
+    }
+
+    const angle = (group.rotation * Math.PI) / 180;
+    const pivotX = (group.width * (group.pivotX ?? 50)) / 100 - group.width / 2;
+    const pivotY = (group.height * (group.pivotY ?? 50)) / 100 - group.height / 2;
+    const translationX = group.x + (group.pivotOffsetX ?? 0);
+    const translationY = group.y + (group.pivotOffsetY ?? 0);
+    const transformPoint = (x: number, y: number) => {
+      const dx = (x - pivotX) * group.scaleX;
+      const dy = (y - pivotY) * group.scaleY;
+      return {
+        x: translationX + dx * Math.cos(angle) - dy * Math.sin(angle),
+        y: translationY + dx * Math.sin(angle) + dy * Math.cos(angle),
+      };
+    };
+    const transformVector = (x: number, y: number) => ({
+      x: group.scaleX * x * Math.cos(angle) - group.scaleY * y * Math.sin(angle),
+      y: group.scaleX * x * Math.sin(angle) + group.scaleY * y * Math.cos(angle),
+    });
+
+    this.beginHistoryTransaction();
+    for (const child of children) {
+      const position = transformPoint(child.x, child.y);
+      const pivotOffset = transformVector(child.pivotOffsetX ?? 0, child.pivotOffsetY ?? 0);
+      child.x = position.x;
+      child.y = position.y;
+      child.pivotOffsetX = pivotOffset.x;
+      child.pivotOffsetY = pivotOffset.y;
+      child.rotation += group.rotation;
+      child.scaleX *= group.scaleX;
+      child.scaleY *= group.scaleY;
+      child.opacity *= group.opacity;
+      child.parentId = group.parentId ?? null;
+      for (const action of this.project.actions.filter((item) => item.target === child.id)) {
+        if (action.kind === 'move') {
+          action.keyframes = action.keyframes.map((keyframe) => {
+            const point = transformPoint(keyframe.value[0], keyframe.value[1]);
+            return { ...keyframe, value: [point.x, point.y] };
+          });
+        } else if (action.kind === 'rotate') {
+          action.from = action.from.map((value) => value + group.rotation);
+          action.to = action.to.map((value) => value + group.rotation);
+          if (action.keyframes)
+            action.keyframes = action.keyframes.map((keyframe) => ({
+              ...keyframe,
+              value: keyframe.value.map((value) => value + group.rotation),
+            }));
+        } else if (action.kind === 'scale') {
+          action.from = action.from.map((value) => value * group.scaleX);
+          action.to = action.to.map((value) => value * group.scaleX);
+          if (action.keyframes)
+            action.keyframes = action.keyframes.map((keyframe) => ({
+              ...keyframe,
+              value: keyframe.value.map((value) => value * group.scaleX),
+            }));
+        } else if (action.kind === 'fade') {
+          action.from = action.from.map((value) => value * group.opacity);
+          action.to = action.to.map((value) => value * group.opacity);
+          if (action.keyframes)
+            action.keyframes = action.keyframes.map((keyframe) => ({
+              ...keyframe,
+              value: keyframe.value.map((value) => value * group.opacity),
+            }));
+        } else if (action.kind === 'pulse') {
+          action.from = action.from.map((value) => value * group.scaleX);
+          action.to = action.to.map((value) => value * group.scaleX);
+        }
+      }
+    }
+    this.project.objects = this.project.objects.filter((object) => object.id !== group.id);
+    this.project.actions = this.project.actions.filter((action) => action.target !== group.id);
+    this.setObjectSelection(
+      children.map((child) => child.id),
+      children.at(-1)?.id,
+    );
+    this.selectedActionId = null;
+    this.selectedKeyframeId = null;
+    this.animationMessage = null;
+    this.changed();
+    this.endHistoryTransaction();
+  }
+
+  private duplicateObjects(sourceIds: readonly string[]): void {
+    const roots = this.selectedHierarchyRoots(sourceIds);
+    if (roots.length === 0) return;
+    const sources = this.hierarchyClosure(roots);
+    const sourceIdsSet = new Set(sources.map((object) => object.id));
+    this.beginHistoryTransaction();
+    const copies = this.cloneObjects(
+      sources,
+      this.project.actions.filter((action) => sourceIdsSet.has(action.target)),
+    );
+    const lastSourceIndex = Math.max(...sources.map((object) => this.project.objects.indexOf(object)));
+    this.project.objects.splice(lastSourceIndex + 1, 0, ...copies.objects);
+    this.project.actions.push(...copies.actions);
+    this.setObjectSelection(copies.rootIds, copies.rootIds.at(-1));
+    this.selectedActionId = null;
+    this.selectedKeyframeId = null;
+    this.animationMessage = null;
+    this.changed();
+    this.endHistoryTransaction();
+  }
+
+  private cloneObjects(
+    sourceObjects: readonly SceneObject[],
+    sourceActions: readonly AnimationAction[],
+    offset = 20,
+  ): { objects: SceneObject[]; actions: AnimationAction[]; rootIds: string[] } {
+    const idMap = new Map(sourceObjects.map((object) => [object.id, crypto.randomUUID()]));
+    const includedIds = new Set(idMap.keys());
+    const roots = sourceObjects.filter((object) => !object.parentId || !includedIds.has(object.parentId));
+    const rootIds = roots.map((object) => idMap.get(object.id)!);
+    const rootSourceIds = new Set(roots.map((object) => object.id));
+    const internalIds = new Map<string, string>();
+    const reservedNames = new Set(this.project.objects.map((object) => object.name));
+    const objects = sourceObjects.map((source) => {
+      const copy = structuredClone(source);
+      copy.id = idMap.get(source.id)!;
+      if (source.parentId && idMap.has(source.parentId)) copy.parentId = idMap.get(source.parentId)!;
+      else if (source.parentId && !this.project.objects.some((object) => object.id === source.parentId))
+        delete copy.parentId;
+      copy.name = this.uniqueCopyName(source.name, reservedNames);
+      reservedNames.add(copy.name);
+      if (rootSourceIds.has(source.id)) {
+        copy.x += offset;
+        copy.y += offset;
+      }
+      for (const point of copy.geometryPoints ?? []) {
+        internalIds.set(point.id, crypto.randomUUID());
+        if (point.incomingTangent) internalIds.set(point.incomingTangent.id, crypto.randomUUID());
+        if (point.outgoingTangent) internalIds.set(point.outgoingTangent.id, crypto.randomUUID());
+      }
+      for (const point of copy.geometryPoints ?? []) {
+        point.id = internalIds.get(point.id)!;
+        if (point.incomingTangent) point.incomingTangent.id = internalIds.get(point.incomingTangent.id)!;
+        if (point.outgoingTangent) point.outgoingTangent.id = internalIds.get(point.outgoingTangent.id)!;
+      }
+      return copy;
+    });
+    const actions = sourceActions.flatMap((source): AnimationAction[] => {
+      const target = idMap.get(source.target);
+      if (!target) return [];
+      const copy = structuredClone(source);
+      copy.id = crypto.randomUUID();
+      copy.target = target;
+      if (copy.kind === 'point') {
+        copy.pointId = internalIds.get(copy.pointId) ?? copy.pointId;
+        if (copy.handleId) copy.handleId = internalIds.get(copy.handleId) ?? copy.handleId;
+      }
+      if (copy.kind === 'move' && rootSourceIds.has(source.target)) {
+        copy.keyframes = copy.keyframes.map((keyframe) => ({
+          id: crypto.randomUUID(),
+          time: keyframe.time,
+          value: [keyframe.value[0] + offset, keyframe.value[1] + offset],
+        }));
+      } else if (copy.keyframes) {
+        copy.keyframes = copy.keyframes.map((keyframe) => ({ ...keyframe, id: crypto.randomUUID() }));
+      }
+      return [copy];
+    });
+    return { objects, actions, rootIds };
+  }
+
+  private uniqueCopyName(
+    name: string,
+    used: ReadonlySet<string> = new Set(this.project.objects.map((object) => object.name)),
+  ): string {
+    const base = `${name} copie`;
+    if (!used.has(base)) return base;
+    let suffix = 2;
+    while (used.has(`${base} ${suffix}`)) suffix += 1;
+    return `${base} ${suffix}`;
+  }
+
+  copySelectedObjects(): void {
+    const objects = this.hierarchyClosure(this.selectedHierarchyRoots(this.selectedObjectIds));
+    const ids = new Set(objects.map((object) => object.id));
+    if (objects.length === 0) return;
+    this.objectClipboard = {
+      objects: structuredClone(objects),
+      actions: structuredClone(this.project.actions.filter((action) => ids.has(action.target))),
+    };
+  }
+
+  cutSelectedObjects(): void {
+    this.copySelectedObjects();
+    this.removeSelectedObjects();
+  }
+
+  pasteObjects(): void {
+    if (!this.objectClipboard || this.objectClipboard.objects.length === 0) return;
+    this.beginHistoryTransaction();
+    const copies = this.cloneObjects(this.objectClipboard.objects, this.objectClipboard.actions);
+    this.project.objects.push(...copies.objects);
+    this.project.actions.push(...copies.actions);
+    this.setObjectSelection(copies.rootIds, copies.rootIds.at(-1));
+    this.selectedActionId = null;
+    this.selectedKeyframeId = null;
+    this.changed();
+    this.endHistoryTransaction();
+  }
+
+  removeSelectedObjects(): void {
+    const roots = this.selectedHierarchyRoots(this.selectedObjectIds);
+    const ids = new Set(this.hierarchyClosure(roots).map((object) => object.id));
+    if (ids.size === 0) return;
+    if (!this.confirmGroupRemoval(ids)) return;
+    this.beginHistoryTransaction();
+    this.project.objects = this.project.objects.filter((object) => !ids.has(object.id));
+    this.project.actions = this.project.actions.filter((action) => !ids.has(action.target));
+    this.setObjectSelection([]);
+    this.selectedActionId = null;
+    this.selectedKeyframeId = null;
+    this.changed();
+    this.endHistoryTransaction();
+  }
+
+  private confirmGroupRemoval(removedIds: ReadonlySet<string>): boolean {
+    const groups = this.project.objects.filter(
+      (object) => object.kind === 'group' && removedIds.has(object.id),
+    );
+    const removedDescendantIds = new Set<string>();
+    for (const group of groups) {
+      for (const id of this.descendantIds(group.id)) {
+        if (removedIds.has(id)) removedDescendantIds.add(id);
+      }
+    }
+    if (removedDescendantIds.size === 0) return true;
+    const groupNames = groups.map((group) => `« ${group.name} »`).join(', ');
+    return window.confirm(`Supprimer ${groupNames} et leurs ${removedDescendantIds.size} objets ?`);
   }
   moveObject(id: string, direction: number) {
-    const index = this.project.objects.findIndex((object) => object.id === id);
-    const target = Math.max(0, Math.min(this.project.objects.length - 1, index + direction));
-    if (index < 0 || target === index) return;
-    const [object] = this.project.objects.splice(index, 1);
-    this.project.objects.splice(target, 0, object);
+    if (!Number.isFinite(direction) || direction === 0) return;
+    const object = this.project.objects.find((item) => item.id === id);
+    if (!object) return;
+    const siblings = this.project.objects.filter(
+      (item) => (item.parentId ?? null) === (object.parentId ?? null),
+    );
+    const siblingIndex = siblings.indexOf(object);
+    const neighbor = siblings[siblingIndex + Math.sign(direction)];
+    if (!neighbor) return;
+    const index = this.project.objects.indexOf(object);
+    const target = this.project.objects.indexOf(neighbor);
+    [this.project.objects[index], this.project.objects[target]] = [
+      this.project.objects[target]!,
+      this.project.objects[index]!,
+    ];
     this.changed();
   }
   addAction(kind: AnimationKind): void {
     const object = this.selected;
     if (!object) return;
+    if (object.kind === 'group' && !['move', 'rotate', 'scale', 'fade'].includes(kind)) {
+      this.animationMessage =
+        'Les groupes prennent en charge le déplacement, la rotation, l’échelle et l’opacité.';
+      this.changeDetector.detectChanges();
+      return;
+    }
     if (kind === 'stroke' && !isStrokeProgressObject(object)) return;
     if (kind === 'typewriter' && object.kind !== 'text') {
       this.animationMessage = 'L’animation Machine à écrire ne s’applique qu’aux objets texte.';
       return;
     }
+    if (kind === 'textProgress' && object.kind !== 'text') return;
     const duration = Math.min(1, this.project.duration);
     const start = Math.max(0, Math.min(this.time, this.project.duration - duration));
     const action = this.createAnimation(object.id, kind, start, duration);
@@ -2652,8 +4057,13 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const object = this.selected;
     if (!object) return;
     const current = this.evaluatedSelected ?? object;
-    const x = value.x ?? current.x;
-    const y = value.y ?? current.y;
+    const worldPoint = { x: value.x ?? current.x, y: value.y ?? current.y };
+    const parent = object.parentId
+      ? this.project.objects.find((item) => item.id === object.parentId)
+      : undefined;
+    const localPoint = this.parentLocalPoint(worldPoint, parent);
+    const x = localPoint.x;
+    const y = localPoint.y;
     const action = this.positionAction(object.id);
     if (action?.locked) return;
     if (action) {
@@ -2674,6 +4084,22 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const object = this.selected;
     if (!object || !Number.isFinite(value)) return;
     const state = this.evaluatedSelected ?? object;
+    const parent = object.parentId
+      ? evaluateScene(this.project, this.time).find((item) => item.id === object.parentId)
+      : undefined;
+    const parentScaleX = parent?.scaleX ?? 1;
+    const parentScaleY = parent?.scaleY ?? 1;
+    const parentOpacity = parent?.opacity ?? 1;
+    const localValue =
+      property === 'rotation'
+        ? value - (parent?.rotation ?? 0)
+        : property === 'scaleX'
+          ? value / parentScaleX
+          : property === 'scaleY'
+            ? value / parentScaleY
+            : parentOpacity === 0
+              ? object.opacity
+              : value / parentOpacity;
     const kind = property === 'rotation' ? 'rotate' : property === 'opacity' ? 'fade' : 'scale';
     const action = this.keyframedActionForProperty(object.id, kind);
     if (action?.locked) return;
@@ -2685,14 +4111,25 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       return;
     }
     if (!action) {
-      object[property] = value;
+      if (object.kind === 'group' && (property === 'scaleX' || property === 'scaleY')) {
+        object.scaleX = localValue;
+        object.scaleY = localValue;
+      } else object[property] = localValue;
       this.animationMessage = null;
       this.changed();
       return;
     }
     const values = this.tweenValuesAtState(action.kind, state);
+    if (parent) {
+      if (action.kind === 'rotate') values[0] = state.rotation - parent.rotation;
+      else if (action.kind === 'scale') {
+        values[0] = state.scaleX / parentScaleX;
+        values[1] = state.scaleY / parentScaleY;
+      } else if (action.kind === 'fade' && parentOpacity !== 0) values[0] = state.opacity / parentOpacity;
+    }
     const index = property === 'scaleY' ? 1 : 0;
-    values[index] = value;
+    values[index] = localValue;
+    if (object.kind === 'group' && action.kind === 'scale') values[1] = values[0]!;
     const start = Math.min(action.start, this.time);
     const end = Math.max(action.start + action.duration, this.time);
     if (this.reportAnimationConflict({ ...action, start, duration: end - start })) return;
@@ -2738,6 +4175,110 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.selectedKeyframeId = keyframe.id;
     this.animationMessage = null;
     this.changed();
+  }
+
+  updateTextProgress(value: number): void {
+    const object = this.selected;
+    if (!object || object.kind !== 'text' || !Number.isFinite(value)) return;
+    const progress = Math.max(0, Math.min(100, value));
+    const action = this.textProgressAction(object.id);
+    if (action?.locked || object.locked) return;
+    const hasAction = this.project.actions.some(
+      (item) => item.target === object.id && item.kind === 'textProgress',
+    );
+    const selectedAction = this.project.actions.find((item) => item.id === this.selectedActionId);
+    const selectedDifferentProperty =
+      selectedAction?.target === object.id && selectedAction.kind !== 'textProgress';
+    if (!action && hasAction && !selectedDifferentProperty) {
+      this.animationMessage =
+        'Sélectionnez l’animation de progression du texte dans la timeline ou l’inspecteur.';
+      return;
+    }
+    if (!action) {
+      object.textProgress = progress;
+      this.animationMessage = null;
+      this.changed();
+      return;
+    }
+    const start = Math.min(action.start, this.time);
+    const end = Math.max(action.start + action.duration, this.time);
+    if (this.reportAnimationConflict({ ...action, start, duration: end - start })) return;
+    const keyframe = this.writeTweenKeyframe(
+      action,
+      this.time,
+      [progress],
+      this.selectedKeyframeId ?? undefined,
+    );
+    this.selectedActionId = action.id;
+    this.selectedKeyframeId = keyframe.id;
+    this.animationMessage = null;
+    this.changed();
+  }
+
+  updateTextAnimationSettings(settings: Partial<TextAnimationSettings>): void {
+    const object = this.selected;
+    if (!object || object.kind !== 'text' || object.locked || this.textAnimationSettingsLocked(object.id))
+      return;
+    object.textAnimation = { ...DEFAULT_TEXT_ANIMATION_SETTINGS, ...object.textAnimation, ...settings };
+    this.changed();
+  }
+
+  regenerateTextAnimationOrder(): void {
+    const object = this.selected;
+    if (!object || object.kind !== 'text' || object.locked || this.textAnimationSettingsLocked(object.id))
+      return;
+    const randomValue = new Uint32Array(1);
+    crypto.getRandomValues(randomValue);
+    const settings = { ...DEFAULT_TEXT_ANIMATION_SETTINGS, ...object.textAnimation };
+    const nextSeed = randomValue[0] ?? 1;
+    settings.randomSeed = nextSeed === settings.randomSeed ? (nextSeed + 1) >>> 0 : nextSeed;
+    object.textAnimation = settings;
+    this.changed();
+  }
+
+  private textAnimationSettingsLocked(targetId: string): boolean {
+    return this.project.actions.some(
+      (action) => action.target === targetId && action.kind === 'textProgress' && action.locked,
+    );
+  }
+
+  private textProgressAction(
+    targetId: string,
+  ): (TweenAnimationAction & { kind: 'textProgress'; keyframes: AnimationKeyframe<number[]>[] }) | undefined {
+    const explicitlySelected = this.project.actions.find((action) => action.id === this.selectedActionId);
+    if (explicitlySelected?.target === targetId) {
+      return explicitlySelected.kind === 'textProgress' && explicitlySelected.keyframes
+        ? (explicitlySelected as TweenAnimationAction & {
+            kind: 'textProgress';
+            keyframes: AnimationKeyframe<number[]>[];
+          })
+        : undefined;
+    }
+    const selectedKeyframe = this.findSelectedKeyframe();
+    if (selectedKeyframe?.action.target === targetId && selectedKeyframe.action.kind === 'textProgress') {
+      return selectedKeyframe.action as TweenAnimationAction & {
+        kind: 'textProgress';
+        keyframes: AnimationKeyframe<number[]>[];
+      };
+    }
+    const candidates = this.project.actions.filter(
+      (
+        action,
+      ): action is TweenAnimationAction & {
+        kind: 'textProgress';
+        keyframes: AnimationKeyframe<number[]>[];
+      } => action.target === targetId && action.kind === 'textProgress' && !!action.keyframes,
+    );
+    const active = candidates.filter(
+      (action) => this.time >= action.start && this.time <= action.start + action.duration,
+    );
+    return (
+      active.sort((first, second) => second.start - first.start)[0] ??
+      candidates
+        .filter((action) => action.start <= this.time)
+        .sort((first, second) => second.start - first.start)[0] ??
+      (candidates.length === 1 ? candidates[0] : undefined)
+    );
   }
 
   private strokeProgressAction(
@@ -2905,6 +4446,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       return;
     }
     if (
+      kind === 'textProgress' &&
+      this.project.objects.find((object) => object.id === existing.target)?.kind !== 'text'
+    )
+      return;
+    if (
       kind === 'stroke' &&
       !isStrokeProgressObject(this.project.objects.find((object) => object.id === existing.target))
     )
@@ -3042,7 +4588,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
 
   private writeTweenKeyframe(
     action: TweenAnimationAction & {
-      kind: 'rotate' | 'scale' | 'fade' | 'stroke';
+      kind: 'rotate' | 'scale' | 'fade' | 'stroke' | 'textProgress';
       keyframes: AnimationKeyframe<number[]>[];
     },
     time: number,
@@ -3087,7 +4633,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       ((action.kind === 'rotate' ||
         action.kind === 'scale' ||
         action.kind === 'fade' ||
-        action.kind === 'stroke') &&
+        action.kind === 'stroke' ||
+        action.kind === 'textProgress') &&
         Array.isArray(action.keyframes))
     );
   }
@@ -3095,10 +4642,13 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private keyframedActionForProperty(
     targetId: string,
     kind: 'rotate' | 'scale' | 'fade',
+    ignoreSelectedAction = false,
   ):
     | (TweenAnimationAction & { kind: 'rotate' | 'scale' | 'fade'; keyframes: AnimationKeyframe<number[]>[] })
     | undefined {
-    const explicitlySelected = this.project.actions.find((action) => action.id === this.selectedActionId);
+    const explicitlySelected = ignoreSelectedAction
+      ? undefined
+      : this.project.actions.find((action) => action.id === this.selectedActionId);
     if (explicitlySelected?.target === targetId) {
       if (explicitlySelected.kind === kind && explicitlySelected.keyframes) {
         return explicitlySelected as typeof explicitlySelected & {
@@ -3134,7 +4684,10 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     };
   }
 
-  private tweenValuesAtState(kind: 'rotate' | 'scale' | 'fade' | 'stroke', state: SceneObject): number[] {
+  private tweenValuesAtState(
+    kind: 'rotate' | 'scale' | 'fade' | 'stroke' | 'textProgress',
+    state: SceneObject,
+  ): number[] {
     switch (kind) {
       case 'rotate':
         return [state.rotation];
@@ -3144,6 +4697,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         return [state.opacity];
       case 'stroke':
         return [state.strokeProgress ?? 100];
+      case 'textProgress':
+        return [state.textProgress ?? 100];
     }
   }
 
@@ -3168,6 +4723,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       typewriter: 'L’écriture',
       point: 'La position du point',
       stroke: 'La progression du tracé',
+      textProgress: 'La progression du texte',
     }[kind];
   }
 
@@ -3242,6 +4798,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       shake: { from: [3, 2], to: [10, 5] },
       typewriter: { from: [0], to: [1] },
       stroke: { from: [object?.strokeProgress ?? 100], to: [object?.strokeProgress ?? 100] },
+      textProgress: { from: [object?.textProgress ?? 100], to: [object?.textProgress ?? 100] },
     };
     const action: TweenAnimationAction = {
       id: existing.id,
@@ -3253,7 +4810,13 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       ease: 'easeInOut',
       locked: existing.locked ?? false,
     };
-    if (kind === 'rotate' || kind === 'scale' || kind === 'fade' || kind === 'stroke') {
+    if (
+      kind === 'rotate' ||
+      kind === 'scale' ||
+      kind === 'fade' ||
+      kind === 'stroke' ||
+      kind === 'textProgress'
+    ) {
       action.keyframes = createAnimationKeyframePair(start, start + duration, action.from, action.to);
     }
     return action;
@@ -3262,6 +4825,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   newProject() {
     if (this.dirty && !confirm('Les modifications ne sont pas enregistrées. Continuer ?')) return;
     this.setPointEditing(false);
+    this.objectClipboard = null;
     this.selectedGeometryPointId = null;
     this.project = { ...createDemoProject(), name: 'Nouveau projet', objects: [], actions: [] };
     this.selectedId = null;
@@ -3275,6 +4839,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
   loadDemo() {
     this.setPointEditing(false);
+    this.objectClipboard = null;
     this.selectedGeometryPointId = null;
     this.project = createDemoProject();
     this.selectedId = this.project.objects[0]?.id ?? null;
@@ -3293,6 +4858,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       this.selectedGeometryPointId = null;
       await this.renderer.prepareImages(project);
       this.project = project;
+      this.objectClipboard = null;
       this.time = Math.min(this.time, project.duration);
       this.selectedId = this.project.objects[0]?.id || null;
       this.selectedKeyframeId = null;
@@ -3301,7 +4867,10 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       this.dirty = false;
       this.undoHistory.length = 0;
       this.redoHistory.length = 0;
+      this.undoSelectionHistory.length = 0;
+      this.redoSelectionHistory.length = 0;
       this.historySnapshot = this.serializeProject();
+      this.historySelectionSnapshot = [...this.selectedObjectIds];
       this.fit();
     } catch (error) {
       console.error('Unable to open the project.', error);
@@ -3349,17 +4918,25 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         } else if (!targetId) {
           const id = crypto.randomUUID();
           const scale = Math.min(1, 600 / image.width, 600 / image.height);
+          const parent = this.editingGroupId
+            ? evaluateScene(this.project, this.time).find((object) => object.id === this.editingGroupId)
+            : undefined;
+          const position = this.parentLocalPoint(
+            { x: this.project.width / 2, y: this.project.height / 2 },
+            parent,
+          );
           this.project.objects.push({
             id,
             name: file.name,
             kind: 'image',
-            x: this.project.width / 2,
-            y: this.project.height / 2,
+            ...(this.editingGroupId ? { parentId: this.editingGroupId } : {}),
+            x: position.x,
+            y: position.y,
             width: image.width,
             height: image.height,
-            scaleX: scale,
-            scaleY: scale,
-            rotation: 0,
+            scaleX: scale / (parent?.scaleX ?? 1),
+            scaleY: scale / (parent?.scaleY ?? 1),
+            rotation: -(parent?.rotation ?? 0),
             lifetimeStart: 0,
             lifetimeEndLinked: true,
             opacity: 1,

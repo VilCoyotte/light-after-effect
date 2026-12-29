@@ -10,8 +10,10 @@ import type {
   SceneObject,
   SceneObjectKind,
   StrokeStyle,
+  TextAnimationSettings,
   TangentMode,
 } from '../../core/models/project.model';
+import { DEFAULT_TEXT_ANIMATION_SETTINGS } from '../../core/models/project.model';
 
 @Component({
   selector: 'lae-inspector-panel',
@@ -22,6 +24,22 @@ import type {
 export class InspectorPanelComponent {
   @Input({ required: true }) project!: Project;
   @Input() selected: SceneObject | undefined;
+  @Input() selectedObjects: SceneObject[] = [];
+  @Input() groupPositionX = 0;
+  @Input() groupPositionY = 0;
+  @Input() groupRotation = 0;
+  @Input() groupScale = 100;
+  @Input() commonOpacity: number | null = null;
+  @Input() commonFillColor: string | null = null;
+  @Input() commonStrokeColor: string | null = null;
+  @Input() commonStrokeWidth: number | null = null;
+  @Input() canCollectiveMove = true;
+  @Input() canCollectiveRotate = true;
+  @Input() canCollectiveScale = true;
+  @Input() canCollectiveOpacity = true;
+  @Input() canCollectiveStyle = true;
+  @Input() collectiveFillCompatible = false;
+  @Input() collectiveStrokeCompatible = false;
   @Input() selectedActions: AnimationAction[] = [];
   @Input() positionX = 0;
   @Input() positionY = 0;
@@ -34,6 +52,7 @@ export class InspectorPanelComponent {
   @Input() scaleYValue = 1;
   @Input() opacityValue = 1;
   @Input() currentStrokeProgress = 100;
+  @Input() currentTextProgress = 100;
   @Input() pivotXValue = 50;
   @Input() pivotYValue = 50;
   @Input() pivotEditing = false;
@@ -43,6 +62,21 @@ export class InspectorPanelComponent {
   @Input() selectedGeometryPoint?: GeometryPoint;
   @Input() pointEditMessage = '';
   @Output() changed = new EventEmitter<void>();
+  @Output() collectiveTransformChanged = new EventEmitter<{
+    property: 'x' | 'y' | 'rotation' | 'scale';
+    value: number;
+  }>();
+  @Output() beginCollectiveEdit = new EventEmitter<void>();
+  @Output() endCollectiveEdit = new EventEmitter<void>();
+  @Output() collectivePropertyChanged = new EventEmitter<{
+    property: 'opacity' | 'fillColor' | 'strokeColor' | 'strokeWidth';
+    value: number | string;
+  }>();
+  @Output() textProgressChanged = new EventEmitter<number>();
+  @Output() textSettingsChanged = new EventEmitter<Partial<TextAnimationSettings>>();
+  @Output() regenerateTextOrder = new EventEmitter<void>();
+  @Output() beginTextProgressEdit = new EventEmitter<void>();
+  @Output() endTextProgressEdit = new EventEmitter<void>();
   @Output() lifetimeStartChange = new EventEmitter<number>();
   @Output() lifetimeEndChange = new EventEmitter<number>();
   @Output() lifetimeEndLinkChange = new EventEmitter<boolean>();
@@ -96,6 +130,26 @@ export class InspectorPanelComponent {
         ? (object.lifetimeEnd ?? this.project.duration)
         : this.project.duration;
     return Math.max(0, end - (object.lifetimeStart ?? 0));
+  }
+
+  textSettings(object: SceneObject): TextAnimationSettings {
+    return { ...DEFAULT_TEXT_ANIMATION_SETTINGS, ...object.textAnimation };
+  }
+
+  directMemberCount(object: SceneObject): number {
+    return object.kind === 'group'
+      ? this.project.objects.filter((member) => member.parentId === object.id).length
+      : 0;
+  }
+
+  textAnimationLocked(object: SceneObject): boolean {
+    return (
+      object.locked || this.selectedActions.some((action) => action.kind === 'textProgress' && action.locked)
+    );
+  }
+
+  setTextSetting<K extends keyof TextAnimationSettings>(property: K, value: TextAnimationSettings[K]): void {
+    this.textSettingsChanged.emit({ [property]: value });
   }
 
   isVectorShape(object: SceneObject): boolean {
@@ -326,7 +380,8 @@ export class InspectorPanelComponent {
       ((action.kind === 'rotate' ||
         action.kind === 'scale' ||
         action.kind === 'fade' ||
-        action.kind === 'stroke') &&
+        action.kind === 'stroke' ||
+        action.kind === 'textProgress') &&
         Array.isArray(action.keyframes))
     );
   }

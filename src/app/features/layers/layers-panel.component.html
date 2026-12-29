@@ -1,4 +1,4 @@
-<aside class="layers panel">
+<aside #panel class="layers panel">
   <div class="panel-title">
     CALQUES
     <details #addMenu class="layer-add-menu">
@@ -15,60 +15,106 @@
   </div>
   <div class="layer-list">
     <div
-      *ngFor="let object of orderedObjects"
+      *ngFor="let row of visibleRows"
       class="layer"
-      [class.selected]="selectedId === object.id"
-      (click)="selectObject.emit(object.id)"
+      [class.group-layer]="row.object.kind === 'group'"
+      [attr.data-object-id]="row.object.id"
+      [class.selected]="selectedIds.includes(row.object.id) || selectedId === row.object.id"
+      [style.padding-left.px]="6 + row.depth * 14"
+      [attr.data-depth]="row.depth"
+      (click)="selectLayer($event, row.object.id)"
+      (dblclick)="enterGroup($event, row.object)"
+      (contextmenu)="openContextMenu($event, row.object)"
+      (dragover)="allowGroupDrop($event, row.object)"
+      (drop)="dropIntoGroup($event, row.object)"
     >
-      <button class="icon-btn" (click)="$event.stopPropagation(); toggleVisibility.emit(object)">
-        {{ object.visible ? '◉' : '○' }}
+      <button
+        *ngIf="row.object.kind === 'group'"
+        class="icon-btn group-expander"
+        [attr.aria-label]="
+          expandedGroupIds.includes(row.object.id) ? 'Replier le groupe' : 'Déplier le groupe'
+        "
+        [disabled]="!row.hasChildren"
+        (pointerdown)="toggleGroup($event, row.object.id)"
+        (click)="$event.stopPropagation()"
+      >
+        {{ row.hasChildren ? (expandedGroupIds.includes(row.object.id) ? '▾' : '▸') : '·' }}
+      </button>
+      <button class="icon-btn" (click)="$event.stopPropagation(); toggleVisibility.emit(row.object)">
+        {{ row.object.visible ? '◉' : '○' }}
       </button>
       <span class="kind">{{
-        object.kind === 'text'
-          ? 'T'
-          : object.kind === 'circle'
-            ? '◯'
-            : object.kind === 'line'
-              ? '╱'
-              : object.kind === 'polyline'
-                ? '⌁'
-                : object.kind === 'bezier'
-                  ? '⌒'
-                  : object.kind === 'polygon'
-                    ? '⬠'
-                    : object.kind === 'image'
-                      ? '▧'
-                      : object.kind === 'empty'
-                        ? '▱'
-                        : '▰'
+        row.object.kind === 'group'
+          ? '▰'
+          : row.object.kind === 'text'
+            ? 'T'
+            : row.object.kind === 'circle'
+              ? '◯'
+              : row.object.kind === 'line'
+                ? '╱'
+                : row.object.kind === 'polyline'
+                  ? '⌁'
+                  : row.object.kind === 'bezier'
+                    ? '⌒'
+                    : row.object.kind === 'polygon'
+                      ? '⬠'
+                      : row.object.kind === 'image'
+                        ? '▧'
+                        : row.object.kind === 'empty'
+                          ? '▱'
+                          : '▰'
       }}</span>
-      <span class="layer-name">{{ object.name }}</span>
+      <span class="layer-name" draggable="true" (dragstart)="startObjectDrag($event, row.object.id)">{{
+        row.object.name
+      }}</span>
       <button
         class="icon-btn"
         title="Monter le calque"
-        (click)="$event.stopPropagation(); moveObject.emit({ id: object.id, direction: 1 })"
+        (click)="$event.stopPropagation(); moveObject.emit({ id: row.object.id, direction: 1 })"
       >
         ↑
       </button>
       <button
         class="icon-btn"
         title="Descendre le calque"
-        (click)="$event.stopPropagation(); moveObject.emit({ id: object.id, direction: -1 })"
+        (click)="$event.stopPropagation(); moveObject.emit({ id: row.object.id, direction: -1 })"
       >
         ↓
       </button>
       <button
         class="icon-btn"
         title="Dupliquer le calque"
-        (click)="$event.stopPropagation(); duplicateObject.emit(object.id)"
+        (click)="$event.stopPropagation(); duplicateObject.emit(row.object.id)"
       >
         ⧉
       </button>
-      <button class="icon-btn" (click)="$event.stopPropagation(); toggleLock.emit(object)">
-        {{ object.locked ? '▣' : '◇' }}
+      <button
+        class="icon-btn"
+        [attr.aria-label]="row.object.locked ? 'Déverrouiller le calque' : 'Verrouiller le calque'"
+        [title]="row.object.locked ? 'Déverrouiller le calque' : 'Verrouiller le calque'"
+        (click)="$event.stopPropagation(); toggleLock.emit(row.object)"
+      >
+        {{ row.object.locked ? '▣' : '◇' }}
       </button>
-      <button class="icon-btn" (click)="$event.stopPropagation(); removeObject.emit(object.id)">×</button>
+      <button class="icon-btn" (click)="$event.stopPropagation(); removeObject.emit(row.object.id)">×</button>
     </div>
+  </div>
+  <div
+    *ngIf="contextMenu as menu"
+    class="layer-context-menu"
+    role="menu"
+    [style.left.px]="menu.x"
+    [style.top.px]="menu.y"
+  >
+    <button role="menuitem" [disabled]="selectedIds.length < 2" (click)="chooseContextAction('group')">
+      Grouper la sélection
+    </button>
+    <button *ngIf="menu.object.kind === 'group'" role="menuitem" (click)="chooseContextAction('dissolve')">
+      Dissocier le groupe
+    </button>
+    <button *ngIf="menu.object.parentId" role="menuitem" (click)="chooseContextAction('remove-from-group')">
+      Retirer du groupe
+    </button>
   </div>
   <div class="layers-foot">{{ objects.length }} objets</div>
 </aside>

@@ -57,23 +57,63 @@
       <button title="Dupliquer le calque sélectionné" [disabled]="!selected" (click)="duplicateSelected()">
         Dupliquer
       </button>
+      <button
+        title="Grouper la sélection (Ctrl+G)"
+        [disabled]="selectedObjectIds.length < 2"
+        (click)="groupSelectedObjects()"
+      >
+        Grouper
+      </button>
+      <button
+        title="Dissocier le groupe sélectionné (Ctrl+Maj+G)"
+        [disabled]="selected?.kind !== 'group'"
+        (click)="dissolveSelectedGroup()"
+      >
+        Dissocier
+      </button>
+      <button
+        title="Retirer l’objet de son groupe"
+        [disabled]="!selected?.parentId"
+        (click)="removeSelectedFromGroup()"
+      >
+        Retirer du groupe
+      </button>
     </div>
   </header>
   <main class="workspace">
     <lae-layers-panel
       [objects]="project.objects"
       [selectedId]="selectedId"
-      (selectObject)="select($event)"
+      [selectedIds]="selectedObjectIds"
+      [expandedGroupIds]="expandedGroupIds"
+      (selectionRequested)="selectObjectsFromLayer($event)"
       (toggleVisibility)="toggleVisible($event)"
       (toggleLock)="toggleLock($event)"
       (removeObject)="remove($event)"
       (addObject)="addObject($event)"
       (moveObject)="moveObject($event.id, $event.direction)"
       (duplicateObject)="duplicateObject($event)"
+      (groupExpansionRequested)="toggleGroupExpansion($event)"
+      (moveMemberRequested)="moveMemberIntoGroup($event)"
+      (contextActionRequested)="handleLayerContextAction($event)"
+      (enterGroupRequested)="enterGroup($event)"
     />
     <section class="stage-area">
       <div class="stage-head">
         <span>SCÈNE · {{ project.width }} × {{ project.height }}</span>
+        <nav *ngIf="editingGroupPath.length" class="group-breadcrumb" aria-label="Contexte du groupe">
+          <button type="button" (click)="setEditingGroup(null)">Composition</button>
+          <ng-container *ngFor="let group of editingGroupPath; let index = index">
+            <span aria-hidden="true">›</span>
+            <button
+              type="button"
+              [class.active]="index === editingGroupPath.length - 1"
+              (click)="setEditingGroup(group.id)"
+            >
+              {{ group.name }}
+            </button>
+          </ng-container>
+        </nav>
         <label class="composition-background-control">
           Fond de composition
           <select
@@ -142,6 +182,22 @@
     <lae-inspector-panel
       [project]="project"
       [selected]="selected"
+      [selectedObjects]="selectedObjects"
+      [groupPositionX]="groupPositionX"
+      [groupPositionY]="groupPositionY"
+      [groupRotation]="groupRotation"
+      [groupScale]="groupScale"
+      [commonOpacity]="commonOpacity"
+      [commonFillColor]="commonFillColor"
+      [commonStrokeColor]="commonStrokeColor"
+      [commonStrokeWidth]="commonStrokeWidth"
+      [canCollectiveMove]="canCollectiveMove"
+      [canCollectiveRotate]="canCollectiveRotate"
+      [canCollectiveScale]="canCollectiveScale"
+      [canCollectiveOpacity]="canCollectiveOpacity"
+      [canCollectiveStyle]="canCollectiveStyle"
+      [collectiveFillCompatible]="collectiveFillCompatible"
+      [collectiveStrokeCompatible]="collectiveStrokeCompatible"
       [selectedActions]="selectedActions"
       [positionX]="positionX"
       [positionY]="positionY"
@@ -158,11 +214,21 @@
       [scaleYValue]="scaleYValue"
       [opacityValue]="opacityValue"
       [currentStrokeProgress]="evaluatedSelected?.strokeProgress ?? selected?.strokeProgress ?? 100"
+      [currentTextProgress]="evaluatedSelected?.textProgress ?? selected?.textProgress ?? 100"
       [currentTime]="time"
       [selectedKeyframeId]="selectedKeyframeId"
       [selectedActionId]="selectedActionId"
       [animationMessage]="animationMessage"
       (changed)="changed()"
+      (collectiveTransformChanged)="updateCollectiveTransform($event.property, $event.value)"
+      (collectivePropertyChanged)="updateCollectiveProperty($event.property, $event.value)"
+      (beginCollectiveEdit)="beginHistoryTransaction()"
+      (endCollectiveEdit)="endHistoryTransaction()"
+      (textProgressChanged)="updateTextProgress($event)"
+      (textSettingsChanged)="updateTextAnimationSettings($event)"
+      (regenerateTextOrder)="regenerateTextAnimationOrder()"
+      (beginTextProgressEdit)="beginHistoryTransaction()"
+      (endTextProgressEdit)="endHistoryTransaction()"
       (lifetimeStartChange)="changeSelectedLifetimeStart($event)"
       (lifetimeEndChange)="changeSelectedLifetimeEnd($event)"
       (lifetimeEndLinkChange)="setSelectedLifetimeEndLinked($event)"
@@ -216,6 +282,8 @@
     [loop]="loop"
     [selectedKeyframeId]="selectedKeyframeId"
     [selectedActionId]="selectedActionId"
+    [selectedObjectIds]="selectedObjectIds"
+    [expandedGroupIds]="expandedGroupIds"
     [animationMessage]="animationMessage"
     (durationChange)="changeProjectDuration($event)"
     (lifetimeChange)="changeObjectLifetime($event.objectId, $event.start, $event.end, $event.linked)"
@@ -226,7 +294,9 @@
     (seekTime)="seek($event)"
     (togglePlayback)="togglePlayback()"
     (loopChange)="loop = $event"
-    (selectObject)="select($event)"
+    (selectionRequested)="selectObjectsFromLayer($event)"
+    (groupExpansionRequested)="toggleGroupExpansion($event)"
+    (enterGroupRequested)="enterGroup($event)"
     (actionChanged)="changed()"
     (actionTimingChange)="changeActionTiming($event.actionId, $event.start, $event.duration)"
     (beginActionEdit)="beginHistoryTransaction()"

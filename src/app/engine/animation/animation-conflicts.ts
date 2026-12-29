@@ -21,6 +21,7 @@ const animatedProperties: Record<AnimationKind, readonly string[]> = {
   shake: ['positionX'],
   typewriter: ['text'],
   stroke: ['strokeProgress'],
+  textProgress: ['textProgress'],
 };
 
 function propertiesFor(action: AnimationAction | AnimationInterval): readonly string[] {

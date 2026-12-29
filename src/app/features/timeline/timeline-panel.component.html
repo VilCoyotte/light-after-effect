@@ -75,112 +75,141 @@
         </div>
       </div>
       <div class="tracks">
-        <div class="track" *ngFor="let object of project.objects">
-          <div class="track-object-row">
-            <div
-              class="track-label track-object-label"
-              [attr.data-object-id]="object.id"
-              (click)="selectObject.emit(object.id)"
-            >
-              <span class="track-name">{{ object.name }}</span>
-            </div>
-            <div class="blocks track-object-spacer">
-              <span
-                *ngFor="let tick of ticks"
-                class="gridline"
-                [style.left.%]="(tick / durationScale) * 100"
-                aria-hidden="true"
-              ></span>
+        <div class="track" *ngFor="let row of visibleObjects">
+          <ng-container *ngIf="row.object as object">
+            <div class="track-object-row">
               <div
-                *ngIf="lifetimeVisible(object)"
-                class="object-lifetime"
-                [style.left.%]="(lifetimeStart(object) / durationScale) * 100"
-                [style.width.%]="(lifetimeWidth(object) / durationScale) * 100"
-                [title]="
-                  'Durée de vie · ' +
-                  formatTick(lifetimeStart(object)) +
-                  ' à ' +
-                  formatTick(lifetimeEnd(object)) +
-                  ' s'
-                "
+                class="track-label track-object-label"
                 [attr.data-object-id]="object.id"
-                (pointerdown)="startLifetimeEdit($event, object)"
-              >
-                <span class="lifetime-grip lifetime-start-grip" title="Modifier l’apparition"></span>
-                <span class="lifetime-label" *ngIf="lifetimeWidth(object) > durationScale * 0.1">
-                  {{ formatTick(lifetimeStart(object)) }}–{{ formatTick(lifetimeEnd(object)) }} s
-                </span>
-                <span class="lifetime-grip lifetime-end-grip" title="Modifier la disparition"></span>
-              </div>
-            </div>
-          </div>
-          <div class="track-action-row" *ngFor="let action of actionsFor(object.id)">
-            <div
-              class="track-label track-action-label"
-              (click)="selectAction.emit({ objectId: object.id, actionId: action.id })"
-            >
-              <span class="track-name">{{ actionLabel(action) }}</span>
-              <button
-                class="track-lock"
-                type="button"
-                [attr.data-action-id]="action.id"
-                [class.is-locked]="action.locked"
-                [attr.aria-label]="action.locked ? 'Déverrouiller l\'animation' : 'Verrouiller l\'animation'"
-                [title]="action.locked ? 'Déverrouiller l\'animation' : 'Verrouiller l\'animation'"
-                (click)="toggleTrackLock($event, action)"
-              >
-                {{ action.locked ? '🔒' : '🔓' }}
-              </button>
-            </div>
-            <div class="blocks">
-              <span
-                *ngFor="let tick of ticks"
-                class="gridline"
-                [style.left.%]="(tick / durationScale) * 100"
-                aria-hidden="true"
-              ></span>
-              <div
-                class="block"
-                [class.selected-action]="selectedActionId === action.id"
-                [class.position-block]="action.kind === 'move'"
-                [class.point-block]="action.kind === 'point'"
-                [class.position-locked]="action.locked"
-                [style.left.%]="(action.start / durationScale) * 100"
-                [style.width.%]="(action.duration / durationScale) * 100"
-                [style.background]="animationBarBackground(object, action)"
-                [attr.data-action-id]="action.id"
-                [title]="'Animation ' + actionLabel(action)"
-                (pointerdown)="startActionEdit($event, action)"
+                (dblclick)="enterGroup($event, object)"
+                [style.padding-left.px]="6 + row.depth * 14"
+                [class.group-track-label]="object.kind === 'group'"
+                [class.selected]="selectedObjectIds.includes(object.id)"
                 (click)="
-                  $event.stopPropagation(); selectAction.emit({ objectId: object.id, actionId: action.id })
+                  selectionRequested.emit({
+                    id: object.id,
+                    control: $event.ctrlKey || $event.metaKey,
+                    shift: $event.shiftKey,
+                  })
                 "
               >
-                {{ actionLabel(action) }}
-                <span
-                  *ngIf="action.kind !== 'move'"
-                  class="block-resize-grip"
-                  title="Redimensionner l’animation"
-                ></span>
-              </div>
-              <ng-container *ngIf="isKeyframedAction(action)">
                 <button
-                  *ngFor="let keyframe of action.keyframes"
-                  class="timeline-keyframe"
-                  [class.selected]="selectedKeyframeId === keyframe.id"
-                  [class.selected-action]="selectedActionId === action.id"
-                  [class.locked]="action.locked"
-                  [class.outside-lifetime]="!isTimeInLifetime(object, keyframe.time)"
-                  [attr.data-action-id]="action.id"
-                  [attr.data-keyframe-id]="keyframe.id"
-                  [style.left.%]="(keyframe.time / durationScale) * 100"
-                  [attr.aria-label]="'Image clé à ' + keyframe.time.toFixed(2) + ' secondes'"
-                  [title]="keyframe.time.toFixed(2) + ' s'"
-                  (pointerdown)="startKeyframeEdit($event, action, keyframe)"
-                  (click)="activateKeyframeFromKeyboard($event, action, keyframe)"
-                ></button>
-              </ng-container>
+                  *ngIf="object.kind === 'group'"
+                  type="button"
+                  class="group-expander"
+                  [disabled]="!row.hasChildren"
+                  [attr.aria-label]="
+                    expandedGroupIds.includes(object.id)
+                      ? 'Replier le groupe dans la timeline'
+                      : 'Déplier le groupe dans la timeline'
+                  "
+                  (click)="toggleGroupExpansion($event, object.id)"
+                >
+                  {{ row.hasChildren ? (expandedGroupIds.includes(object.id) ? '▾' : '▸') : '·' }}
+                </button>
+                <span *ngIf="object.kind === 'group'" class="group-track-icon" aria-hidden="true">▰</span>
+                <span class="track-name">{{ object.name }}</span>
+              </div>
+              <div class="blocks track-object-spacer">
+                <span
+                  *ngFor="let tick of ticks"
+                  class="gridline"
+                  [style.left.%]="(tick / durationScale) * 100"
+                  aria-hidden="true"
+                ></span>
+                <div
+                  *ngIf="lifetimeVisible(object)"
+                  class="object-lifetime"
+                  [style.left.%]="(lifetimeStart(object) / durationScale) * 100"
+                  [style.width.%]="(lifetimeWidth(object) / durationScale) * 100"
+                  [title]="
+                    'Durée de vie · ' +
+                    formatTick(lifetimeStart(object)) +
+                    ' à ' +
+                    formatTick(lifetimeEnd(object)) +
+                    ' s'
+                  "
+                  [attr.data-object-id]="object.id"
+                  (pointerdown)="startLifetimeEdit($event, object)"
+                >
+                  <span class="lifetime-grip lifetime-start-grip" title="Modifier l’apparition"></span>
+                  <span class="lifetime-label" *ngIf="lifetimeWidth(object) > durationScale * 0.1">
+                    {{ formatTick(lifetimeStart(object)) }}–{{ formatTick(lifetimeEnd(object)) }} s
+                  </span>
+                  <span class="lifetime-grip lifetime-end-grip" title="Modifier la disparition"></span>
+                </div>
+              </div>
             </div>
-          </div>
+            <div class="track-action-row" *ngFor="let action of actionsFor(object.id)">
+              <div
+                class="track-label track-action-label"
+                (click)="selectAction.emit({ objectId: object.id, actionId: action.id })"
+              >
+                <span class="track-name">{{ actionLabel(action) }}</span>
+                <button
+                  class="track-lock"
+                  type="button"
+                  [attr.data-action-id]="action.id"
+                  [class.is-locked]="action.locked"
+                  [attr.aria-label]="
+                    action.locked ? 'Déverrouiller l\'animation' : 'Verrouiller l\'animation'
+                  "
+                  [title]="action.locked ? 'Déverrouiller l\'animation' : 'Verrouiller l\'animation'"
+                  (click)="toggleTrackLock($event, action)"
+                >
+                  {{ action.locked ? '🔒' : '🔓' }}
+                </button>
+              </div>
+              <div class="blocks">
+                <span
+                  *ngFor="let tick of ticks"
+                  class="gridline"
+                  [style.left.%]="(tick / durationScale) * 100"
+                  aria-hidden="true"
+                ></span>
+                <div
+                  class="block"
+                  [class.selected-action]="selectedActionId === action.id"
+                  [class.position-block]="action.kind === 'move'"
+                  [class.point-block]="action.kind === 'point'"
+                  [class.position-locked]="action.locked"
+                  [style.left.%]="(action.start / durationScale) * 100"
+                  [style.width.%]="(action.duration / durationScale) * 100"
+                  [style.background]="animationBarBackground(object, action)"
+                  [attr.data-action-id]="action.id"
+                  [title]="'Animation ' + actionLabel(action)"
+                  (pointerdown)="startActionEdit($event, action)"
+                  (click)="
+                    $event.stopPropagation(); selectAction.emit({ objectId: object.id, actionId: action.id })
+                  "
+                >
+                  {{ actionLabel(action) }}
+                  <span
+                    *ngIf="action.kind !== 'move'"
+                    class="block-resize-grip"
+                    title="Redimensionner l’animation"
+                  ></span>
+                </div>
+                <ng-container *ngIf="isKeyframedAction(action)">
+                  <button
+                    *ngFor="let keyframe of action.keyframes"
+                    class="timeline-keyframe"
+                    [class.selected]="selectedKeyframeId === keyframe.id"
+                    [class.selected-action]="selectedActionId === action.id"
+                    [class.locked]="action.locked"
+                    [class.outside-lifetime]="!isTimeInLifetime(object, keyframe.time)"
+                    [attr.data-action-id]="action.id"
+                    [attr.data-keyframe-id]="keyframe.id"
+                    [style.left.%]="(keyframe.time / durationScale) * 100"
+                    [attr.aria-label]="'Image clé à ' + keyframe.time.toFixed(2) + ' secondes'"
+                    [title]="keyframe.time.toFixed(2) + ' s'"
+                    (pointerdown)="startKeyframeEdit($event, action, keyframe)"
+                    (click)="activateKeyframeFromKeyboard($event, action, keyframe)"
+                  ></button>
+                </ng-container>
+              </div>
+            </div>
+          </ng-container>
         </div>
       </div>
     </div>

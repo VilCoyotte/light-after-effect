@@ -37,11 +37,16 @@ export class TimelinePanelComponent implements OnDestroy {
   @Input() loop = true;
   @Input() selectedKeyframeId: string | null = null;
   @Input() selectedActionId: string | null = null;
+  @Input() selectedObjectIds: string[] = [];
+  @Input() expandedGroupIds: string[] = [];
   @Input() animationMessage: string | null = null;
   @Output() seekTime = new EventEmitter<number>();
   @Output() togglePlayback = new EventEmitter<void>();
   @Output() loopChange = new EventEmitter<boolean>();
   @Output() selectObject = new EventEmitter<string>();
+  @Output() selectionRequested = new EventEmitter<{ id: string; control: boolean; shift: boolean }>();
+  @Output() groupExpansionRequested = new EventEmitter<string>();
+  @Output() enterGroupRequested = new EventEmitter<string>();
   @Output() selectAction = new EventEmitter<{ objectId: string; actionId: string }>();
   @Output() actionChanged = new EventEmitter<void>();
   @Output() beginActionEdit = new EventEmitter<void>();
@@ -99,6 +104,38 @@ export class TimelinePanelComponent implements OnDestroy {
     lastDelta: number;
   } | null = null;
   private lifetimeEditController?: AbortController;
+
+  get visibleObjects(): { object: SceneObject; depth: number; hasChildren: boolean }[] {
+    const children = new Map<string, SceneObject[]>();
+    for (const object of this.project.objects) {
+      if (!object.parentId) continue;
+      const current = children.get(object.parentId) ?? [];
+      current.push(object);
+      children.set(object.parentId, current);
+    }
+    const result: { object: SceneObject; depth: number; hasChildren: boolean }[] = [];
+    const append = (object: SceneObject, depth: number, ancestors: Set<string>) => {
+      const members = children.get(object.id) ?? [];
+      result.push({ object, depth, hasChildren: members.length > 0 });
+      if (object.kind !== 'group' || !this.expandedGroupIds.includes(object.id) || ancestors.has(object.id))
+        return;
+      const next = new Set(ancestors).add(object.id);
+      for (const member of members) append(member, depth + 1, next);
+    };
+    for (const object of this.project.objects) if (!object.parentId) append(object, 0, new Set());
+    return result;
+  }
+
+  toggleGroupExpansion(event: MouseEvent, id: string): void {
+    event.stopPropagation();
+    this.groupExpansionRequested.emit(id);
+  }
+
+  enterGroup(event: MouseEvent, object: SceneObject): void {
+    if (event.detail < 2 || object.kind !== 'group') return;
+    event.stopPropagation();
+    this.enterGroupRequested.emit(object.id);
+  }
 
   get timelineContentWidth(): number {
     const viewportWidth = this.timelineViewportWidth;
@@ -538,7 +575,8 @@ export class TimelinePanelComponent implements OnDestroy {
       ((action.kind === 'rotate' ||
         action.kind === 'scale' ||
         action.kind === 'fade' ||
-        action.kind === 'stroke') &&
+        action.kind === 'stroke' ||
+        action.kind === 'textProgress') &&
         Array.isArray(action.keyframes))
     );
   }
@@ -577,6 +615,7 @@ export class TimelinePanelComponent implements OnDestroy {
       typewriter: 'Écriture',
       point: 'Position du point',
       stroke: 'Progression du tracé',
+      textProgress: 'Progression du texte',
     }[kind];
   }
 
