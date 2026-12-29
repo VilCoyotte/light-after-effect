@@ -51,3 +51,9 @@ Engine tests are compiled to the system temporary directory and run with `node -
 - Angular video export requires FFmpeg with the QTRLE encoder for MOV and libx264 for MP4.
 - Export has not yet been manually verified in Kdenlive 23.08.5 or in a real Linux Electron session.
 - When the duration is not an exact multiple of the frame interval, export produces a partial final frame. The frame count is `ceil(duration × FPS)`, and rendered times remain strictly less than the duration.
+
+## Interface languages
+
+The interface is available in English, French, and Spanish. On first launch it follows the operating system language when supported and otherwise uses English. Use the language selector in the top toolbar, or the Electron **Language** menu, to choose Automatic, Français, English, or Español. The choice is stored as a local application preference and is not written into project files. All translation resources are bundled locally, so language switching works offline.
+
+Check locale keys and interpolation parameters with `npm run test:translations`.

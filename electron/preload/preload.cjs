@@ -1,6 +1,18 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('lae', {
+  getSystemLanguages: () => ipcRenderer.invoke('app:system-languages'),
+  setLanguagePreference: (preference) => ipcRenderer.invoke('app:set-language-preference', preference),
+  onMenuAction: (listener) => {
+    const handler = (_event, action) => listener(action);
+    ipcRenderer.on('menu:action', handler);
+    return () => ipcRenderer.removeListener('menu:action', handler);
+  },
+  onMenuLanguage: (listener) => {
+    const handler = (_event, preference) => listener(preference);
+    ipcRenderer.on('menu:language', handler);
+    return () => ipcRenderer.removeListener('menu:language', handler);
+  },
   openProject: () => ipcRenderer.invoke('project:open'),
   saveProject: (json, name) => ipcRenderer.invoke('project:save', json, name),
   exportPng: (frames, fps) => ipcRenderer.invoke('export:png', frames, fps),

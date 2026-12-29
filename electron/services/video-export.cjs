@@ -33,7 +33,7 @@ class VideoExportService {
     };
   }
 
-  async start(window, options) {
+  async start(window, options, translate = (key) => key) {
     if (this.active) throw new Error('Un export vidéo est déjà en cours.');
     const normalized = validateOptions(options);
     const tools = await this.checkTools();
@@ -49,11 +49,11 @@ class VideoExportService {
 
     const extension = `.${normalized.format}`;
     const picked = await this.dialogs.showSaveDialog(window, {
-      title: 'Exporter la vidéo',
+      title: translate('export.title'),
       defaultPath: `${safeFileName(normalized.projectName)}${extension}`,
       filters: [
         {
-          name: normalized.format === 'mov' ? 'QuickTime MOV' : 'Vidéo MP4',
+          name: translate(normalized.format === 'mov' ? 'export.quicktime' : 'export.videoMp4'),
           extensions: [normalized.format],
         },
       ],
@@ -65,11 +65,11 @@ class VideoExportService {
       await this.fs.access(outputPath);
       const answer = await this.dialogs.showMessageBox(window, {
         type: 'warning',
-        buttons: ['Annuler', 'Remplacer'],
+        buttons: [translate('common.cancel'), translate('export.replace')],
         defaultId: 0,
         cancelId: 0,
-        title: 'Confirmer le remplacement',
-        message: `Le fichier « ${path.basename(outputPath)} » existe déjà. Le remplacer ?`,
+        title: translate('export.replaceTitle'),
+        message: translate('export.replacePrompt', { file: path.basename(outputPath) }),
       });
       if (answer.response !== 1) return null;
     } catch (error) {

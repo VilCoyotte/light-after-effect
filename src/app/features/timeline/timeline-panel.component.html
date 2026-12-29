@@ -1,15 +1,22 @@
 <footer class="timeline" [class.pivot-editing]="pivotEditing">
   <div class="transport">
-    <button title="Retour au début" (click)="seekTime.emit(0)">|◀</button>
-    <button title="Image précédente" (click)="seekTime.emit(time - 1 / project.fps)">◂</button>
+    <button title="{{ 'animation.beginning' | translate }}" (click)="seekTime.emit(0)">|◀</button>
+    <button title="{{ 'animation.previous' | translate }}" (click)="seekTime.emit(time - 1 / project.fps)">
+      ◂
+    </button>
     <button class="play" (click)="togglePlayback.emit()">{{ playing ? 'Ⅱ' : '▶' }}</button>
-    <button title="Image suivante" (click)="seekTime.emit(time + 1 / project.fps)">▸</button>
-    <button title="Fin" (click)="seekTime.emit(project.duration)">▶|</button>
-    <label><input type="checkbox" [ngModel]="loop" (ngModelChange)="loopChange.emit($event)" /> Boucle</label>
+    <button title="{{ 'animation.next' | translate }}" (click)="seekTime.emit(time + 1 / project.fps)">
+      ▸
+    </button>
+    <button title="{{ 'common.end' | translate }}" (click)="seekTime.emit(project.duration)">▶|</button>
+    <label
+      ><input type="checkbox" [ngModel]="loop" (ngModelChange)="loopChange.emit($event)" />
+      {{ 'animation.loop' | translate }}</label
+    >
     <span class="timecode">{{ time.toFixed(2) }} s</span
     ><span class="muted">/ {{ formatTick(project.duration) }} s</span>
     <label class="duration-control"
-      >Durée
+      >{{ 'common.duration' | translate }}
       <input
         #durationInput
         type="number"
@@ -17,7 +24,7 @@
         step="any"
         [value]="durationDraft === undefined ? project.duration : durationDraft"
         [attr.aria-invalid]="durationError ? 'true' : null"
-        aria-label="Durée totale du projet en secondes"
+        aria-label="{{ 'animation.timelineDuration' | translate }}"
         (input)="updateDurationDraft($event)"
         (change)="commitDuration()"
         (keydown.enter)="commitDuration($event)"
@@ -27,20 +34,22 @@
       s
     </label>
     <span *ngIf="durationError" class="duration-error" role="alert">{{ durationError }}</span>
-    <div class="time-zoom" aria-label="Zoom temporel">
-      <button title="Réduire le zoom temporel" (click)="changeZoom(-100)">−</button>
+    <div class="time-zoom" aria-label="{{ 'animation.timelineZoom' | translate }}">
+      <button title="{{ 'animation.reduceZoom' | translate }}" (click)="changeZoom(-100)">−</button>
       <input
         type="range"
         min="100"
         max="1600"
         step="25"
         [ngModel]="zoomPercent"
-        aria-label="Zoom temporel"
+        aria-label="{{ 'animation.timelineZoom' | translate }}"
         (ngModelChange)="setZoom($event)"
       />
-      <button title="Augmenter le zoom temporel" (click)="changeZoom(100)">＋</button>
+      <button title="{{ 'animation.increaseZoom' | translate }}" (click)="changeZoom(100)">＋</button>
       <span class="zoom-value">{{ zoomPercent }}%</span>
-      <button title="Ajuster toute la durée à la largeur disponible" (click)="fitTimeline()">Ajuster</button>
+      <button title="{{ 'animation.timelineFit' | translate }}" (click)="fitTimeline()">
+        {{ 'common.adjust' | translate }}
+      </button>
     </div>
   </div>
   <div #timelineScroll class="timeline-scroll">
@@ -99,9 +108,10 @@
                   class="group-expander"
                   [disabled]="!row.hasChildren"
                   [attr.aria-label]="
-                    expandedGroupIds.includes(object.id)
-                      ? 'Replier le groupe dans la timeline'
-                      : 'Déplier le groupe dans la timeline'
+                    (expandedGroupIds.includes(object.id)
+                      ? 'animation.collapseGroup'
+                      : 'animation.expandGroup'
+                    ) | translate
                   "
                   (click)="toggleGroupExpansion($event, object.id)"
                 >
@@ -123,20 +133,24 @@
                   [style.left.%]="(lifetimeStart(object) / durationScale) * 100"
                   [style.width.%]="(lifetimeWidth(object) / durationScale) * 100"
                   [title]="
-                    'Durée de vie · ' +
-                    formatTick(lifetimeStart(object)) +
-                    ' à ' +
-                    formatTick(lifetimeEnd(object)) +
-                    ' s'
+                    'animation.lifetimeDescription'
+                      | translate
+                        : { start: formatTick(lifetimeStart(object)), end: formatTick(lifetimeEnd(object)) }
                   "
                   [attr.data-object-id]="object.id"
                   (pointerdown)="startLifetimeEdit($event, object)"
                 >
-                  <span class="lifetime-grip lifetime-start-grip" title="Modifier l’apparition"></span>
+                  <span
+                    class="lifetime-grip lifetime-start-grip"
+                    title="{{ 'animation.lifetimeStart' | translate }}"
+                  ></span>
                   <span class="lifetime-label" *ngIf="lifetimeWidth(object) > durationScale * 0.1">
                     {{ formatTick(lifetimeStart(object)) }}–{{ formatTick(lifetimeEnd(object)) }} s
                   </span>
-                  <span class="lifetime-grip lifetime-end-grip" title="Modifier la disparition"></span>
+                  <span
+                    class="lifetime-grip lifetime-end-grip"
+                    title="{{ 'animation.lifetimeEnd' | translate }}"
+                  ></span>
                 </div>
               </div>
             </div>
@@ -151,10 +165,8 @@
                   type="button"
                   [attr.data-action-id]="action.id"
                   [class.is-locked]="action.locked"
-                  [attr.aria-label]="
-                    action.locked ? 'Déverrouiller l\'animation' : 'Verrouiller l\'animation'
-                  "
-                  [title]="action.locked ? 'Déverrouiller l\'animation' : 'Verrouiller l\'animation'"
+                  [attr.aria-label]="(action.locked ? 'animation.unlock' : 'animation.lock') | translate"
+                  [title]="(action.locked ? 'animation.unlock' : 'animation.lock') | translate"
                   (click)="toggleTrackLock($event, action)"
                 >
                   {{ action.locked ? '🔒' : '🔓' }}
@@ -177,7 +189,7 @@
                   [style.width.%]="(action.duration / durationScale) * 100"
                   [style.background]="animationBarBackground(object, action)"
                   [attr.data-action-id]="action.id"
-                  [title]="'Animation ' + actionLabel(action)"
+                  [title]="'animation.actionTooltip' | translate: { animation: actionLabel(action) }"
                   (pointerdown)="startActionEdit($event, action)"
                   (click)="
                     $event.stopPropagation(); selectAction.emit({ objectId: object.id, actionId: action.id })
@@ -187,7 +199,7 @@
                   <span
                     *ngIf="action.kind !== 'move'"
                     class="block-resize-grip"
-                    title="Redimensionner l’animation"
+                    title="{{ 'animation.resize' | translate }}"
                   ></span>
                 </div>
                 <ng-container *ngIf="isKeyframedAction(action)">
@@ -201,8 +213,10 @@
                     [attr.data-action-id]="action.id"
                     [attr.data-keyframe-id]="keyframe.id"
                     [style.left.%]="(keyframe.time / durationScale) * 100"
-                    [attr.aria-label]="'Image clé à ' + keyframe.time.toFixed(2) + ' secondes'"
-                    [title]="keyframe.time.toFixed(2) + ' s'"
+                    [attr.aria-label]="
+                      'animation.keyframeAt' | translate: { time: formatTick(keyframe.time) }
+                    "
+                    [title]="'animation.keyframeTitle' | translate: { time: formatTick(keyframe.time) }"
                     (pointerdown)="startKeyframeEdit($event, action, keyframe)"
                     (click)="activateKeyframeFromKeyboard($event, action, keyframe)"
                   ></button>

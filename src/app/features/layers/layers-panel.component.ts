@@ -1,12 +1,13 @@
 import { Component, EventEmitter, HostListener, Input, Output, ViewChild } from '@angular/core';
 import type { ElementRef } from '@angular/core';
 import { NgFor, NgIf } from '@angular/common';
+import { TranslatePipe } from '../../core/services/translate.pipe';
 import type { SceneObject, SceneObjectKind } from '../../core/models/project.model';
 
 @Component({
   selector: 'lae-layers-panel',
   standalone: true,
-  imports: [NgFor, NgIf],
+  imports: [NgFor, NgIf, TranslatePipe],
   templateUrl: './layers-panel.component.html',
 })
 export class LayersPanelComponent {

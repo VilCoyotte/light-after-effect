@@ -4,11 +4,17 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { VideoExportService } = require('./video-export.cjs');
 
-function registerDesktopIpc(window) {
+function registerDesktopIpc(window, languageApi) {
+  ipcMain.handle('app:system-languages', () => languageApi.getSystemLanguages());
+  ipcMain.handle('app:set-language-preference', (_event, preference) => {
+    if (!['auto', 'en', 'fr', 'es'].includes(preference)) return false;
+    languageApi.setLanguagePreference(preference);
+    return true;
+  });
   const videoExport = new VideoExportService();
   ipcMain.handle('project:open', async () => {
     const result = await dialog.showOpenDialog(window, {
-      filters: [{ name: 'Projet Light After Effect', extensions: ['json'] }],
+      filters: [{ name: languageApi.translate('project.fileType'), extensions: ['json'] }],
       properties: ['openFile'],
     });
     if (result.canceled || !result.filePaths[0]) return null;
@@ -17,10 +23,10 @@ function registerDesktopIpc(window) {
 
   ipcMain.handle('project:save', async (_event, json, name) => {
     if (typeof json !== 'string' || json.length > 100_000_000)
-      throw new Error('Données de projet invalides.');
+      throw new Error(languageApi.translate('errors.invalidProjectData'));
     const result = await dialog.showSaveDialog(window, {
       defaultPath: `${String(name || 'projet').replace(/[\\/:*?"<>|]/g, '_')}.lae.json`,
-      filters: [{ name: 'Projet Light After Effect', extensions: ['json'] }],
+      filters: [{ name: languageApi.translate('project.fileType'), extensions: ['json'] }],
     });
     if (result.canceled || !result.filePath) return false;
     await fs.writeFile(result.filePath, json, 'utf8');
@@ -32,10 +38,10 @@ function registerDesktopIpc(window) {
       !Array.isArray(frames) ||
       !frames.every((frame) => typeof frame === 'string' && frame.startsWith('data:image/png;base64,'))
     ) {
-      throw new Error('Séquence PNG invalide.');
+      throw new Error(languageApi.translate('export.sequenceInvalid'));
     }
     const result = await dialog.showOpenDialog(window, {
-      title: 'Choisir le dossier parent pour la séquence PNG',
+      title: languageApi.translate('export.choosePngFolder'),
       properties: ['openDirectory', 'createDirectory'],
     });
     if (result.canceled || !result.filePaths[0]) return false;
@@ -53,11 +59,39 @@ function registerDesktopIpc(window) {
 
   ipcMain.handle('ffmpeg:check', () => videoExport.checkTools());
 
-  ipcMain.handle('video-export:start', (_event, options) => videoExport.start(window, options));
-  ipcMain.handle('video-export:frame', (_event, frame) => videoExport.writeFrame(frame));
-  ipcMain.handle('video-export:finish', () => videoExport.finish());
+  const videoExportError = (error) => {
+    console.error('Desktop video export failed.', error);
+    throw new Error(languageApi.translate('errors.exportFailed'));
+  };
+  ipcMain.handle('video-export:start', async (_event, options) => {
+    try {
+      return await videoExport.start(window, options, languageApi.translate);
+    } catch (error) {
+      videoExportError(error);
+    }
+  });
+  ipcMain.handle('video-export:frame', async (_event, frame) => {
+    try {
+      return await videoExport.writeFrame(frame);
+    } catch (error) {
+      videoExportError(error);
+    }
+  });
+  ipcMain.handle('video-export:finish', async () => {
+    try {
+      return await videoExport.finish();
+    } catch (error) {
+      videoExportError(error);
+    }
+  });
   ipcMain.handle('video-export:cancel', () => videoExport.cancel());
-  ipcMain.handle('video-export:open-folder', (_event, filePath) => videoExport.openFolder(filePath));
+  ipcMain.handle('video-export:open-folder', (_event, filePath) => {
+    try {
+      return videoExport.openFolder(filePath);
+    } catch (error) {
+      videoExportError(error);
+    }
+  });
   window.on('closed', () => void videoExport.cancel());
 }
 

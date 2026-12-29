@@ -136,3 +136,14 @@ Fournir en français un compte rendu concis :
 - Limitations, défauts connus, blocages et validations manuelles restantes.
 
 Ne pas poursuivre automatiquement sur une autre fonctionnalité après la livraison.
+
+## Internationalisation (i18n)
+
+- Light After Effect supports French, English, and Spanish. English is the reference language and the global fallback.
+- Translate every new user-facing string in Angular, Electron, dialogs, tooltips, and accessibility text. Do not hard-code new user-facing text in components, services, or templates.
+- Keep the same stable, explicit technical keys in `src/assets/i18n/en.json`, `fr.json`, and `es.json`. Use English as the reference and run `npm run test:translations` after changing any locale file.
+- Use interpolation parameters for dynamic messages; provide grammatically correct singular and plural variants.
+- Never use translated labels as functional identifiers. Never automatically translate user-entered content, existing names, filenames, font names, project JSON keys, enum values, or technical identifiers.
+- Translation resources must be local and work offline. Keep the automatic system-language preference distinct from the resolved display language.
+- Check new and changed UI in all three languages. Longer French and Spanish labels must not introduce clipping, overlap, inaccessible controls, or unnecessary horizontal scrolling.
+- A language change must not mutate project data or reset editing, playback, navigation, or history state.

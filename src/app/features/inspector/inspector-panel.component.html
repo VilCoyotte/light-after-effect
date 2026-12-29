@@ -2,21 +2,22 @@
   <div class="panel-title">
     {{
       selectedObjects.length > 1
-        ? selectedObjects.length + ' OBJETS SÉLECTIONNÉS'
+        ? ('common.selectedObjectsUpper' | translate: { count: selectedObjects.length })
         : selected
-          ? 'PROPRIÉTÉS'
-          : 'INSPECTEUR'
+          ? ('object.properties' | translate)
+          : ('object.inspector' | translate)
     }}
   </div>
   <section class="property-section collective-inspector" *ngIf="selectedObjects.length > 1">
-    <label>Transformation collective</label>
+    <label>{{ 'object.collective' | translate }}</label>
     <p *ngIf="animationMessage" class="animation-message" role="alert">{{ animationMessage }}</p>
     <div class="grid2 compact">
       <label
-        >Pivot X<input
+        >{{ 'object.pivotX' | translate
+        }}<input
           type="number"
           step="any"
-          aria-label="Position X du pivot collectif"
+          aria-label="{{ 'object.pivotX' | translate }}"
           [disabled]="!canCollectiveMove"
           [ngModel]="groupPositionX"
           (focus)="beginCollectiveEdit.emit()"
@@ -24,10 +25,11 @@
           (ngModelChange)="collectiveTransformChanged.emit({ property: 'x', value: $event })"
       /></label>
       <label
-        >Pivot Y<input
+        >{{ 'object.pivotY' | translate
+        }}<input
           type="number"
           step="any"
-          aria-label="Position Y du pivot collectif"
+          aria-label="{{ 'object.pivotY' | translate }}"
           [disabled]="!canCollectiveMove"
           [ngModel]="groupPositionY"
           (focus)="beginCollectiveEdit.emit()"
@@ -35,10 +37,11 @@
           (ngModelChange)="collectiveTransformChanged.emit({ property: 'y', value: $event })"
       /></label>
       <label
-        >Rotation relative (°)<input
+        >{{ 'object.collectiveRotation' | translate
+        }}<input
           type="number"
           step="any"
-          aria-label="Rotation collective"
+          aria-label="{{ 'object.collectiveRotation' | translate }}"
           [disabled]="!canCollectiveRotate"
           [ngModel]="groupRotation"
           (focus)="beginCollectiveEdit.emit()"
@@ -46,11 +49,12 @@
           (ngModelChange)="collectiveTransformChanged.emit({ property: 'rotation', value: $event })"
       /></label>
       <label
-        >Échelle relative (%)<input
+        >{{ 'object.scaleRelative' | translate
+        }}<input
           type="number"
           min="1"
           step="any"
-          aria-label="Échelle collective"
+          aria-label="{{ 'object.scaleRelative' | translate }}"
           [disabled]="!canCollectiveScale"
           [ngModel]="groupScale"
           (focus)="beginCollectiveEdit.emit()"
@@ -59,23 +63,24 @@
       /></label>
     </div>
     <label
-      >Opacité commune<input
+      >{{ 'object.commonOpacity' | translate
+      }}<input
         type="number"
         min="0"
         max="1"
         step="0.05"
-        aria-label="Opacité commune"
-        placeholder="Mixte"
+        aria-label="{{ 'object.commonOpacity' | translate }}"
+        placeholder="{{ 'common.mixed' | translate }}"
         [disabled]="!canCollectiveOpacity"
         [ngModel]="commonOpacity"
         (ngModelChange)="collectivePropertyChanged.emit({ property: 'opacity', value: $event })"
     /></label>
     <div *ngIf="collectiveFillCompatible" class="collective-color-row">
-      <label>Remplissage commun</label>
-      <span *ngIf="commonFillColor === null" class="muted">Mixte</span>
+      <label>{{ 'object.commonFill' | translate }}</label>
+      <span *ngIf="commonFillColor === null" class="muted">{{ 'common.mixed' | translate }}</span>
       <input
         type="color"
-        aria-label="Couleur de remplissage commune"
+        aria-label="{{ 'object.commonFill' | translate }}"
         [disabled]="!canCollectiveStyle"
         [ngModel]="commonFillColor ?? '#ffffff'"
         (ngModelChange)="collectivePropertyChanged.emit({ property: 'fillColor', value: $event })"
@@ -83,23 +88,24 @@
     </div>
     <ng-container *ngIf="collectiveStrokeCompatible">
       <div class="collective-color-row">
-        <label>Contour commun</label>
-        <span *ngIf="commonStrokeColor === null" class="muted">Mixte</span>
+        <label>{{ 'object.commonStroke' | translate }}</label>
+        <span *ngIf="commonStrokeColor === null" class="muted">{{ 'common.mixed' | translate }}</span>
         <input
           type="color"
-          aria-label="Couleur de contour commune"
+          aria-label="{{ 'object.commonStroke' | translate }}"
           [disabled]="!canCollectiveStyle"
           [ngModel]="commonStrokeColor ?? '#ffffff'"
           (ngModelChange)="collectivePropertyChanged.emit({ property: 'strokeColor', value: $event })"
         />
       </div>
       <label
-        >Épaisseur commune<input
+        >{{ 'object.commonStrokeWidth' | translate
+        }}<input
           type="number"
           min="0"
           step="any"
-          placeholder="Mixte"
-          aria-label="Épaisseur commune du contour"
+          placeholder="{{ 'common.mixed' | translate }}"
+          aria-label="{{ 'object.commonStrokeWidth' | translate }}"
           [disabled]="!canCollectiveStyle"
           [ngModel]="commonStrokeWidth"
           (ngModelChange)="collectivePropertyChanged.emit({ property: 'strokeWidth', value: $event })"
@@ -109,19 +115,23 @@
   <ng-container *ngIf="selectedObjects.length <= 1">
     <ng-container *ngIf="selected as object; else projectProperties">
       <div class="property-section">
-        <label>Nom</label><input [(ngModel)]="object.name" (ngModelChange)="changed.emit()" />
+        <label>{{ 'object.name' | translate }}</label><input
+          [(ngModel)]="object.name"
+          (ngModelChange)="changed.emit()"
+        />
       </div>
       <div class="property-section muted" *ngIf="object.kind === 'group'">
-        Groupe · {{ directMemberCount(object) }} membre{{
-          directMemberCount(object) === 1 ? '' : 's'
+        {{
+          (directMemberCount(object) === 1 ? 'object.groupMember' : 'object.groupMembers')
+            | translate: { count: directMemberCount(object) }
         }}
-        direct{{ directMemberCount(object) === 1 ? '' : 's' }}
       </div>
       <div class="property-section object-lifetime-properties">
-        <label>Durée de vie</label>
+        <label>{{ 'object.lifetime' | translate }}</label>
         <div class="grid2 compact">
           <label
-            >Début (s)<input
+            >{{ 'object.start' | translate
+            }}<input
               type="number"
               min="0"
               [attr.step]="1 / project.fps"
@@ -129,7 +139,8 @@
               (ngModelChange)="lifetimeStartChange.emit($event)"
           /></label>
           <label
-            >Fin (s)<input
+            >{{ 'object.end' | translate
+            }}<input
               type="number"
               min="0"
               [attr.step]="1 / project.fps"
@@ -147,7 +158,7 @@
             [ngModel]="object.lifetimeEndLinked !== false"
             (ngModelChange)="lifetimeEndLinkChange.emit($event)"
           />
-          Lier la fin à la composition
+          {{ 'object.linkEnd' | translate }}
         </label>
         <div class="lifetime-summary">
           Durée : {{ lifetimeDuration(object) | number: '1.0-3' }} s
@@ -157,51 +168,56 @@
             class="tiny"
             (click)="lifetimeEndLinkChange.emit(true)"
           >
-            Rétablir le lien
+            {{ 'object.restoreLink' | translate }}
           </button>
         </div>
       </div>
       <div class="property-section" *ngIf="object.kind === 'empty'">
-        <label>Contenu du calque</label>
+        <label>{{ 'object.layerContent' | translate }}</label>
         <div class="content-choices">
-          <button (click)="assignContent.emit('image')">▧ Image…</button>
-          <button (click)="assignContent.emit('text')">T Texte</button>
-          <button (click)="assignContent.emit('rect')">▰ Rectangle</button>
-          <button (click)="assignContent.emit('circle')">◯ Cercle</button>
-          <button (click)="assignContent.emit('line')">╱ Ligne</button>
+          <button (click)="assignContent.emit('image')">▧ {{ 'common.image' | translate }}</button>
+          <button (click)="assignContent.emit('text')">T {{ 'common.text' | translate }}</button>
+          <button (click)="assignContent.emit('rect')">▰ {{ 'common.rectangle' | translate }}</button>
+          <button (click)="assignContent.emit('circle')">◯ {{ 'common.circle' | translate }}</button>
+          <button (click)="assignContent.emit('line')">╱ {{ 'common.line' | translate }}</button>
         </div>
       </div>
       <div class="property-section grid2">
         <label
-          >Position X<input
+          >{{ 'object.x' | translate
+          }}<input
             type="number"
             [ngModel]="positionX"
             [disabled]="pivotEditing || positionLocked || propertyLocked('position')"
             (ngModelChange)="positionChanged.emit({ x: $event })"
         /></label>
         <label
-          >Position Y<input
+          >{{ 'object.y' | translate
+          }}<input
             type="number"
             [ngModel]="positionY"
             [disabled]="pivotEditing || positionLocked || propertyLocked('position')"
             (ngModelChange)="positionChanged.emit({ y: $event })"
         /></label>
         <label *ngIf="object.kind !== 'group'"
-          >Largeur<input
+          >{{ 'object.width' | translate
+          }}<input
             type="number"
             [disabled]="pivotEditing"
             [(ngModel)]="object.width"
             (ngModelChange)="changed.emit()"
         /></label>
         <label *ngIf="object.kind !== 'group'"
-          >Hauteur<input
+          >{{ 'object.height' | translate
+          }}<input
             type="number"
             [disabled]="pivotEditing"
             [(ngModel)]="object.height"
             (ngModelChange)="changed.emit()"
         /></label>
         <label
-          >Échelle X<input
+          >{{ 'object.scaleX' | translate
+          }}<input
             type="number"
             step="0.1"
             [disabled]="pivotEditing || propertyLocked('scale')"
@@ -209,7 +225,8 @@
             (ngModelChange)="updateProperty.emit({ property: 'scaleX', value: $event })"
         /></label>
         <label *ngIf="object.kind !== 'group'"
-          >Échelle Y<input
+          >{{ 'object.scaleY' | translate
+          }}<input
             type="number"
             step="0.1"
             [disabled]="pivotEditing || propertyLocked('scale')"
@@ -217,14 +234,16 @@
             (ngModelChange)="updateProperty.emit({ property: 'scaleY', value: $event })"
         /></label>
         <label
-          >Rotation<input
+          >{{ 'object.rotation' | translate
+          }}<input
             type="number"
             [disabled]="pivotEditing || propertyLocked('rotation')"
             [ngModel]="rotationValue"
             (ngModelChange)="updateProperty.emit({ property: 'rotation', value: $event })"
         /></label>
         <label
-          >Opacité<input
+          >{{ 'object.opacity' | translate
+          }}<input
             type="number"
             min="0"
             max="1"
@@ -235,10 +254,11 @@
         /></label>
       </div>
       <div class="property-section pivot-properties">
-        <label>Point de pivot</label>
+        <label>{{ 'object.pivot' | translate }}</label>
         <div class="grid2 compact">
           <label
-            >X (%)<input
+            >{{ 'object.pivotX' | translate
+            }}<input
               type="number"
               step="any"
               [ngModel]="pivotXValue"
@@ -247,7 +267,8 @@
               (ngModelChange)="pivotChanged.emit({ x: $event })"
           /></label>
           <label
-            >Y (%)<input
+            >{{ 'object.pivotY' | translate
+            }}<input
               type="number"
               step="any"
               [ngModel]="pivotYValue"
@@ -260,29 +281,30 @@
           <span
             class="pivot-lock"
             [class.unlocked]="pivotEditing"
-            [attr.aria-label]="pivotLocked ? 'Pivot verrouillé' : 'Pivot déverrouillé'"
+            [attr.aria-label]="(pivotLocked ? 'object.pivotLocked' : 'object.pivotUnlocked') | translate"
           >
-            {{ pivotEditing ? '🔓 Édition' : '🔒 Verrouillé' }}
+            {{ pivotEditing ? '🔓' : '🔒' }}
+            {{ (pivotEditing ? 'object.pivotEditing' : 'object.pivotLocked') | translate }}
           </span>
           <button type="button" class="tiny" (click)="togglePivotEditing.emit()">
-            {{ pivotEditing ? 'Terminer' : 'Modifier le pivot' }}
+            {{ (pivotEditing ? 'object.pivotEditFinished' : 'object.pivotEditButton') | translate }}
           </button>
         </div>
         <button *ngIf="pivotEditing" type="button" class="wide" (click)="pivotChanged.emit({ x: 50, y: 50 })">
-          Recentrer le pivot
+          {{ 'object.recenterPivot' | translate }}
         </button>
       </div>
       <div class="property-section" *ngIf="isEditableGeometry(object)">
-        <label>Géométrie</label>
+        <label>{{ 'object.geometry' | translate }}</label>
         <button
           *ngIf="!pointEditing"
           type="button"
           class="wide"
-          aria-label="Modifier les points"
+          aria-label="{{ 'object.editPoints' | translate }}"
           [disabled]="pivotEditing || object.locked"
           (click)="togglePointEditing.emit()"
         >
-          Modifier les points
+          {{ 'object.editPoints' | translate }}
         </button>
         <ng-container *ngIf="pointEditing">
           <div class="point-choice-list">
@@ -290,7 +312,7 @@
               *ngFor="let point of object.geometryPoints; let index = index"
               type="button"
               [attr.aria-label]="
-                'Sélectionner le ' + geometryPointLabel(object, index).replace('Point', 'point')
+                'object.selectGeometryPoint' | translate: { point: geometryPointLabel(object, index) }
               "
               [class.selected]="selectedGeometryPointId === point.id"
               (click)="selectGeometryPoint.emit(point.id)"
@@ -322,19 +344,19 @@
           </div>
           <ng-container *ngIf="object.kind === 'bezier' && selectedGeometryPoint as point">
             <label *ngIf="point.incomingTangent && point.outgoingTangent">
-              Liaison des tangentes
+              {{ 'object.tangentLink' | translate }}
               <select
                 [ngModel]="point.tangentMode || 'aligned'"
                 (ngModelChange)="tangentModeChange.emit($event)"
               >
-                <option value="symmetric">Symétriques</option>
-                <option value="aligned">Alignées</option>
-                <option value="independent">Indépendantes</option>
+                <option value="symmetric">{{ 'object.symmetric' | translate }}</option>
+                <option value="aligned">{{ 'object.aligned' | translate }}</option>
+                <option value="independent">{{ 'object.independent' | translate }}</option>
               </select>
             </label>
             <div class="grid2 compact geometry-point-coordinates" *ngIf="point.incomingTangent as tangent">
               <label
-                >Tangente entrante · X
+                >{{ 'object.incoming' | translate }}
                 <input
                   type="number"
                   step="any"
@@ -360,16 +382,16 @@
               <button
                 class="wide"
                 type="button"
-                aria-label="Ajouter une animation à la tangente entrante"
+                aria-label="{{ 'object.addIncomingTangentAnimation' | translate }}"
                 [disabled]="object.locked || !canAddTangentAnimation(point.id, 'incomingTangent', tangent.id)"
                 (click)="addPointAnimation.emit({ property: 'incomingTangent', handleId: tangent.id })"
               >
-                ＋ Animation de la tangente entrante
+                {{ 'object.addOutgoingTangentAnimation' | translate }}
               </button>
             </div>
             <div class="grid2 compact geometry-point-coordinates" *ngIf="point.outgoingTangent as tangent">
               <label
-                >Tangente sortante · X
+                >{{ 'object.outgoing' | translate }}
                 <input
                   type="number"
                   step="any"
@@ -395,34 +417,34 @@
               <button
                 class="wide"
                 type="button"
-                aria-label="Ajouter une animation à la tangente sortante"
+                aria-label="{{ 'object.addTangentAnimation' | translate }}"
                 [disabled]="object.locked || !canAddTangentAnimation(point.id, 'outgoingTangent', tangent.id)"
                 (click)="addPointAnimation.emit({ property: 'outgoingTangent', handleId: tangent.id })"
               >
-                ＋ Animation de la tangente sortante
+                {{ 'object.addTangentAnimation' | translate }}
               </button>
             </div>
           </ng-container>
           <button
             class="wide"
             type="button"
-            aria-label="Ajouter une animation au point"
+            aria-label="{{ 'object.addPointAnimation' | translate }}"
             [disabled]="
               !selectedGeometryPoint || object.locked || !canAddPointAnimation(selectedGeometryPoint.id)
             "
             (click)="addPointAnimation.emit({ property: 'position' })"
           >
-            ＋ Animation du point
+            {{ 'object.addPointAnimation' | translate }}
           </button>
           <button
             *ngIf="object.kind === 'polyline' || object.kind === 'bezier' || object.kind === 'polygon'"
             class="wide danger"
             type="button"
-            aria-label="Supprimer le sommet sélectionné"
+            aria-label="{{ 'object.deleteSelectedVertex' | translate }}"
             [disabled]="!selectedGeometryPoint || !canDeleteGeometryPoint(object)"
             (click)="removePoint.emit(selectedGeometryPointId!)"
           >
-            Supprimer le sommet
+            {{ 'object.deleteSelectedVertex' | translate }}
           </button>
           <p *ngIf="pointEditing && pointEditMessage" class="point-edit-message" role="status">
             {{ pointEditMessage }}
@@ -430,39 +452,48 @@
           <button
             class="wide"
             type="button"
-            aria-label="Terminer l’édition des points"
+            aria-label="{{ 'object.finishPointEditing' | translate }}"
             (click)="finishPointEditing.emit()"
           >
-            Terminer l’édition des points
+            {{ 'object.finishPointEditing' | translate }}
           </button>
         </ng-container>
       </div>
       <div class="property-section" *ngIf="object.kind === 'text'">
-        <label>Contenu</label><textarea [(ngModel)]="object.text" (ngModelChange)="changed.emit()"></textarea>
-        <label>Taille de la police</label
-        ><input type="number" [(ngModel)]="object.height" (ngModelChange)="changed.emit()" />
-        <label>Police</label
-        ><input [(ngModel)]="object.fontFamily" (ngModelChange)="changed.emit()" placeholder="Arial" />
+        <label>{{ 'object.contents' | translate }}</label><textarea
+          [(ngModel)]="object.text"
+          (ngModelChange)="changed.emit()"
+        ></textarea>
+        <label>{{ 'object.fontSize' | translate }}</label><input
+          type="number"
+          [(ngModel)]="object.height"
+          (ngModelChange)="changed.emit()"
+        />
+        <label>{{ 'object.fontFamily' | translate }}</label><input
+          [(ngModel)]="object.fontFamily"
+          (ngModelChange)="changed.emit()"
+          placeholder="Arial"
+        />
       </div>
       <div class="property-section vector-style" *ngIf="isVectorShape(object)">
-        <label>Propriétés graphiques</label>
+        <label>{{ 'object.geometry' | translate }}</label>
         <label class="style-toggle" *ngIf="isClosedShape(object)">
           <input
             type="checkbox"
             [ngModel]="fillIsEnabled(object)"
             (ngModelChange)="object.fillEnabled = $event; changed.emit()"
           />
-          Remplissage
+          {{ 'common.fill' | translate }}
         </label>
         <div class="style-color" *ngIf="isClosedShape(object) && fillIsEnabled(object)">
-          <span>Couleur du remplissage</span>
+          <span>{{ 'object.fill' | translate }}</span>
           <input
             type="color"
             [ngModel]="vectorColor(object, 'fillColor')"
             (ngModelChange)="setVectorColor(object, 'fillColor', $event)"
           />
           <input
-            aria-label="Code hexadécimal du remplissage"
+            aria-label="{{ 'object.hexFill' | translate }}"
             [ngModel]="vectorColor(object, 'fillColor')"
             (ngModelChange)="setManualVectorColor(object, 'fillColor', $event)"
           />
@@ -473,24 +504,25 @@
             [ngModel]="strokeIsEnabled(object)"
             (ngModelChange)="object.strokeEnabled = $event; changed.emit()"
           />
-          Contour
+          {{ 'common.stroke' | translate }}
         </label>
         <ng-container *ngIf="!isClosedShape(object) || strokeIsEnabled(object)">
           <div class="style-color">
-            <span>Couleur du contour</span>
+            <span>{{ 'object.stroke' | translate }}</span>
             <input
               type="color"
               [ngModel]="vectorColor(object, 'strokeColor')"
               (ngModelChange)="setVectorColor(object, 'strokeColor', $event)"
             />
             <input
-              aria-label="Code hexadécimal du contour"
+              aria-label="{{ 'object.hexStroke' | translate }}"
               [ngModel]="vectorColor(object, 'strokeColor')"
               (ngModelChange)="setManualVectorColor(object, 'strokeColor', $event)"
             />
           </div>
           <label
-            >Épaisseur<input
+            >{{ 'object.strokeWidth' | translate
+            }}<input
               type="number"
               min="0"
               step="0.5"
@@ -498,56 +530,62 @@
               (ngModelChange)="setStrokeWidth(object, $event)"
           /></label>
           <label
-            >Style du contour
+            >{{ 'object.strokeStyle' | translate }}
             <select
               [ngModel]="object.strokeStyle || 'solid'"
               (ngModelChange)="setStrokeStyle(object, $event)"
             >
-              <option value="solid">Continu</option>
-              <option value="dashed">Tirets</option>
-              <option value="dotted">Pointillé</option>
+              <option value="solid">{{ 'object.solid' | translate }}</option>
+              <option value="dashed">{{ 'object.dashed' | translate }}</option>
+              <option value="dotted">{{ 'object.dotted' | translate }}</option>
             </select>
           </label>
         </ng-container>
       </div>
       <div class="property-section color-row" *ngIf="!isVectorShape(object)">
-        <label>Couleur</label
-        ><input type="color" [(ngModel)]="object.color" (ngModelChange)="changed.emit()" />
+        <label>{{ 'common.color' | translate }}</label><input
+          type="color"
+          [(ngModel)]="object.color"
+          (ngModelChange)="changed.emit()"
+        />
       </div>
       <div class="property-section">
         <button
           class="wide danger"
           type="button"
-          aria-label="Supprimer l’objet"
+          aria-label="{{ 'object.delete' | translate }}"
           (click)="removeObject.emit(object.id)"
         >
-          Supprimer l’objet
+          {{ 'object.delete' | translate }}
         </button>
       </div>
     </ng-container>
     <ng-template #projectProperties>
       <div class="property-section grid2">
         <label
-          >Largeur<input type="number" [(ngModel)]="project.width" (ngModelChange)="changed.emit()"
+          >{{ 'object.width' | translate
+          }}<input type="number" [(ngModel)]="project.width" (ngModelChange)="changed.emit()"
         /></label>
         <label
-          >Hauteur<input type="number" [(ngModel)]="project.height" (ngModelChange)="changed.emit()"
+          >{{ 'object.height' | translate
+          }}<input type="number" [(ngModel)]="project.height" (ngModelChange)="changed.emit()"
         /></label>
         <label
-          >Images / s<input type="number" [(ngModel)]="project.fps" (ngModelChange)="changed.emit()"
+          >{{ 'common.fps' | translate
+          }}<input type="number" [(ngModel)]="project.fps" (ngModelChange)="changed.emit()"
         /></label>
       </div>
       <div class="property-section">
-        <button class="wide" (click)="loadDemo.emit()">Charger la scène de démonstration</button>
+        <button class="wide" (click)="loadDemo.emit()">{{ 'project.sceneDemo' | translate }}</button>
         <p class="muted">
-          Projet versionné, enregistré en JSON. Les images importées sont intégrées au fichier.
+          {{ 'project.demoInfo' | translate }}
         </p>
       </div>
     </ng-template>
   </ng-container>
   <ng-container *ngIf="selectedObjects.length <= 1">
     <div class="property-section stroke-progress" *ngIf="selected && canAnimateStroke(selected)">
-      <label for="stroke-progress-value">Progression du tracé</label>
+      <label for="stroke-progress-value">{{ 'animation.strokeProgress' | translate }}</label>
       <div class="grid2 compact">
         <input
           id="stroke-progress-value"
@@ -555,7 +593,7 @@
           min="0"
           max="100"
           step="0.1"
-          aria-label="Progression du tracé en pourcentage"
+          aria-label="{{ 'animation.strokeProgressPercent' | translate }}"
           [disabled]="strokeProgressLocked(selected)"
           [ngModel]="currentStrokeProgress"
           (ngModelChange)="setStrokeProgress($event)"
@@ -567,7 +605,7 @@
         min="0"
         max="100"
         step="0.1"
-        aria-label="Curseur de progression du tracé"
+        aria-label="{{ 'animation.strokeProgressSlider' | translate }}"
         [disabled]="strokeProgressLocked(selected)"
         [ngModel]="currentStrokeProgress"
         (ngModelChange)="setStrokeProgress($event)"
@@ -576,40 +614,40 @@
         (pointercancel)="endStrokeProgressEdit.emit()"
       />
       <label
-        >Sens du tracé
+        >{{ 'animation.drawDirection' | translate }}
         <select
-          aria-label="Sens de progression du tracé"
+          aria-label="{{ 'animation.strokeDirection' | translate }}"
           [ngModel]="selected.strokeDirection || 'normal'"
           (ngModelChange)="setStrokeDirection(selected, $event)"
         >
-          <option value="normal">Normal</option>
-          <option value="reverse">Inversé</option>
+          <option value="normal">{{ 'common.normal' | translate }}</option>
+          <option value="reverse">{{ 'common.reverse' | translate }}</option>
         </select>
       </label>
       <button
         class="wide"
         type="button"
-        aria-label="Ajouter une animation de progression du tracé"
+        aria-label="{{ 'animation.addStroke' | translate }}"
         [disabled]="selected.locked"
         (click)="addAction.emit('stroke')"
       >
-        ＋ Animer la progression
+        {{ 'animation.addStroke' | translate }}
       </button>
     </div>
     <div
       class="property-section text-animation-settings"
       *ngIf="selected?.kind === 'text' && selected as textObject"
     >
-      <label>Animation de texte</label>
+      <label>{{ 'animation.text' | translate }}</label>
       <label class="text-progress-label">
-        Progression
+        {{ 'animation.progress' | translate }}
         <div class="grid2 compact">
           <input
             type="number"
             min="0"
             max="100"
             step="0.1"
-            aria-label="Progression du texte en pourcentage"
+            aria-label="{{ 'animation.textProgressPercent' | translate }}"
             [disabled]="textAnimationLocked(textObject)"
             [ngModel]="currentTextProgress"
             (ngModelChange)="textProgressChanged.emit($event)"
@@ -621,7 +659,7 @@
           min="0"
           max="100"
           step="0.1"
-          aria-label="Curseur de progression du texte"
+          aria-label="{{ 'animation.textProgressSlider' | translate }}"
           [disabled]="textAnimationLocked(textObject)"
           [ngModel]="currentTextProgress"
           (ngModelChange)="textProgressChanged.emit($event)"
@@ -631,66 +669,66 @@
         />
       </label>
       <label>
-        Unité
+        {{ 'animation.unit' | translate }}
         <select
-          aria-label="Unité d’animation du texte"
+          aria-label="{{ 'animation.textUnit' | translate }}"
           [disabled]="textAnimationLocked(textObject)"
           [ngModel]="textSettings(textObject).unit"
           (ngModelChange)="setTextSetting('unit', $event)"
         >
-          <option value="character">Caractère</option>
-          <option value="word">Mot</option>
-          <option value="line">Ligne</option>
+          <option value="character">{{ 'animation.character' | translate }}</option>
+          <option value="word">{{ 'animation.word' | translate }}</option>
+          <option value="line">{{ 'common.line' | translate }}</option>
         </select>
       </label>
       <label>
-        Effet
+        {{ 'animation.effect' | translate }}
         <select
-          aria-label="Effet d’animation du texte"
+          aria-label="{{ 'animation.textEffect' | translate }}"
           [disabled]="textAnimationLocked(textObject)"
           [ngModel]="textSettings(textObject).effect"
           (ngModelChange)="setTextSetting('effect', $event)"
         >
-          <option value="reveal">Apparition</option>
-          <option value="opacity">Opacité</option>
-          <option value="position">Position</option>
-          <option value="scale">Échelle</option>
-          <option value="rotation">Rotation</option>
+          <option value="reveal">{{ 'animation.reveal' | translate }}</option>
+          <option value="opacity">{{ 'object.opacity' | translate }}</option>
+          <option value="position">{{ 'common.position' | translate }}</option>
+          <option value="scale">{{ 'common.scale' | translate }}</option>
+          <option value="rotation">{{ 'object.rotation' | translate }}</option>
         </select>
       </label>
       <label>
-        Ordre
+        {{ 'animation.order' | translate }}
         <select
-          aria-label="Ordre d’animation du texte"
+          aria-label="{{ 'animation.textOrder' | translate }}"
           [disabled]="textAnimationLocked(textObject)"
           [ngModel]="textSettings(textObject).order"
           (ngModelChange)="setTextSetting('order', $event)"
         >
-          <option value="normal">Normal</option>
-          <option value="reverse">Inversé</option>
-          <option value="random">Aléatoire</option>
+          <option value="normal">{{ 'common.normal' | translate }}</option>
+          <option value="reverse">{{ 'common.reverse' | translate }}</option>
+          <option value="random">{{ 'common.random' | translate }}</option>
         </select>
       </label>
       <button
         *ngIf="textSettings(textObject).order === 'random'"
         type="button"
         class="wide"
-        aria-label="Générer un nouvel ordre aléatoire du texte"
+        aria-label="{{ 'animation.randomize' | translate }}"
         [disabled]="textAnimationLocked(textObject)"
         (click)="regenerateTextOrder.emit()"
       >
-        ↻ Nouvel ordre aléatoire
+        {{ 'animation.randomize' | translate }}
       </button>
       <div class="text-overlap-control" *ngIf="textSettings(textObject).effect !== 'reveal'">
         <label>
-          Chevauchement
+          {{ 'animation.overlap' | translate }}
           <div class="grid2 compact">
             <input
               type="number"
               min="0"
               max="100"
               step="1"
-              aria-label="Chevauchement en pourcentage"
+              aria-label="{{ 'animation.overlap' | translate }}"
               [disabled]="textAnimationLocked(textObject)"
               [ngModel]="textSettings(textObject).overlap"
               (ngModelChange)="setTextSetting('overlap', $event)"
@@ -703,7 +741,7 @@
           min="0"
           max="100"
           step="1"
-          aria-label="Curseur de chevauchement de l’animation du texte"
+          aria-label="{{ 'animation.overlap' | translate }}"
           [disabled]="textAnimationLocked(textObject)"
           [ngModel]="textSettings(textObject).overlap"
           (ngModelChange)="setTextSetting('overlap', $event)"
@@ -711,7 +749,7 @@
       </div>
       <div class="grid2 compact" *ngIf="textSettings(textObject).effect === 'position'">
         <label>
-          Décalage X
+          {{ 'animation.offsetX' | translate }}
           <input
             type="number"
             step="any"
@@ -721,7 +759,7 @@
           />
         </label>
         <label>
-          Décalage Y
+          {{ 'animation.offsetY' | translate }}
           <input
             type="number"
             step="any"
@@ -732,7 +770,7 @@
         </label>
       </div>
       <label *ngIf="textSettings(textObject).effect === 'scale'">
-        Échelle initiale (%)
+        {{ 'animation.initialScale' | translate }}
         <input
           type="number"
           step="any"
@@ -742,7 +780,7 @@
         />
       </label>
       <label *ngIf="textSettings(textObject).effect === 'rotation'">
-        Angle initial (°)
+        {{ 'animation.initialAngle' | translate }}
         <input
           type="number"
           step="any"
@@ -754,30 +792,38 @@
       <button
         type="button"
         class="wide"
-        aria-label="Ajouter une animation de progression du texte"
+        aria-label="{{ 'animation.addText' | translate }}"
         [disabled]="textAnimationLocked(textObject)"
         (click)="addAction.emit('textProgress')"
       >
-        ＋ Animer la progression
+        {{ 'animation.addText' | translate }}
       </button>
     </div>
     <div class="anim-title">
-      ANIMATIONS
-      <select aria-label="Type de la nouvelle animation" [(ngModel)]="newActionKind">
-        <option value="move">Déplacement</option>
-        <option value="rotate">Rotation</option>
-        <option value="scale">Échelle</option>
-        <option value="fade">Apparition / disparition</option>
-        <option *ngIf="selected?.kind !== 'group'" value="bounce">Rebond</option>
-        <option *ngIf="selected?.kind !== 'group'" value="pulse">Pulsation</option>
-        <option *ngIf="selected?.kind !== 'group'" value="shake">Tremblement</option>
-        <option *ngIf="selected?.kind !== 'group'" value="typewriter">Machine à écrire</option>
-        <option *ngIf="selected?.kind === 'text'" value="textProgress">Progression du texte</option>
-        <option *ngIf="selected && canAnimateStroke(selected)" value="stroke">Progression du tracé</option>
+      {{ 'animation.section' | translate }}
+      <select aria-label="{{ 'animation.newType' | translate }}" [(ngModel)]="newActionKind">
+        <option value="move">{{ 'animation.move' | translate }}</option>
+        <option value="rotate">{{ 'object.rotation' | translate }}</option>
+        <option value="scale">{{ 'common.scale' | translate }}</option>
+        <option value="fade">{{ 'animation.fade' | translate }}</option>
+        <option *ngIf="selected?.kind !== 'group'" value="bounce">
+          {{ 'animation.bounce' | translate }}
+        </option>
+        <option *ngIf="selected?.kind !== 'group'" value="pulse">{{ 'animation.pulse' | translate }}</option>
+        <option *ngIf="selected?.kind !== 'group'" value="shake">{{ 'animation.shake' | translate }}</option>
+        <option *ngIf="selected?.kind !== 'group'" value="typewriter">
+          {{ 'animation.typewriter' | translate }}
+        </option>
+        <option *ngIf="selected?.kind === 'text'" value="textProgress">
+          {{ 'animation.textProgress' | translate }}
+        </option>
+        <option *ngIf="selected && canAnimateStroke(selected)" value="stroke">
+          {{ 'animation.strokeProgress' | translate }}
+        </option>
       </select>
       <button
         class="tiny"
-        title="Ajouter une nouvelle animation"
+        title="{{ 'animation.add' | translate }}"
         (click)="addAction.emit(newActionKind)"
         [disabled]="!selected"
       >
@@ -790,7 +836,10 @@
       class="anim-card"
       [class.selected]="selectedActionId === action.id"
       tabindex="0"
-      [attr.aria-label]="'Animation ' + action.kind + ' sur ' + selected?.name"
+      [attr.aria-label]="
+        'animation.objectActionAria'
+          | translate: { animation: actionLabel(action), object: selected?.name ?? '' }
+      "
       (click)="selectAction.emit(action.id)"
       (keydown.enter)="selectAction.emit(action.id)"
     >
@@ -801,29 +850,33 @@
           [disabled]="!!action.locked"
           (ngModelChange)="configureAction(action, $event)"
         >
-          <option value="move">Déplacement</option>
-          <option value="rotate">Rotation</option>
-          <option value="scale">Échelle</option>
-          <option value="fade">Apparition / disparition</option>
-          <option value="bounce">Rebond</option>
-          <option value="pulse">Pulsation</option>
-          <option value="shake">Tremblement</option>
-          <option value="typewriter">Machine à écrire</option>
-          <option *ngIf="selected?.kind === 'text'" value="textProgress">Progression du texte</option>
-          <option *ngIf="selected && canAnimateStroke(selected)" value="stroke">Progression du tracé</option>
+          <option value="move">{{ 'animation.move' | translate }}</option>
+          <option value="rotate">{{ 'object.rotation' | translate }}</option>
+          <option value="scale">{{ 'common.scale' | translate }}</option>
+          <option value="fade">{{ 'animation.fade' | translate }}</option>
+          <option value="bounce">{{ 'animation.bounce' | translate }}</option>
+          <option value="pulse">{{ 'animation.pulse' | translate }}</option>
+          <option value="shake">{{ 'animation.shake' | translate }}</option>
+          <option value="typewriter">{{ 'animation.typewriter' | translate }}</option>
+          <option *ngIf="selected?.kind === 'text'" value="textProgress">
+            {{ 'animation.textProgress' | translate }}
+          </option>
+          <option *ngIf="selected && canAnimateStroke(selected)" value="stroke">
+            {{ 'animation.strokeProgress' | translate }}
+          </option>
         </select>
         <span *ngIf="action.kind === 'point'" class="point-animation-name">{{ actionLabel(action) }}</span>
         <button
           class="icon-btn"
-          title="Dupliquer l’animation"
+          title="{{ 'animation.duplicate' | translate }}"
           (click)="$event.stopPropagation(); duplicateAction.emit(action.id)"
         >
           ⧉
         </button>
         <button
           class="icon-btn"
-          [title]="action.locked ? 'Déverrouiller l’animation' : 'Verrouiller l’animation'"
-          [attr.aria-label]="action.locked ? 'Déverrouiller l’animation' : 'Verrouiller l’animation'"
+          [title]="(action.locked ? 'animation.unlock' : 'animation.lock') | translate"
+          [attr.aria-label]="(action.locked ? 'animation.unlock' : 'animation.lock') | translate"
           (click)="$event.stopPropagation(); toggleActionLock.emit(action.id)"
         >
           {{ action.locked ? '🔒' : '🔓' }}
@@ -838,7 +891,8 @@
       </div>
       <div class="grid2 compact" *ngIf="action.kind !== 'move'">
         <label
-          >Début<input
+          >{{ 'common.start' | translate
+          }}<input
             type="number"
             step="0.1"
             min="0"
@@ -847,7 +901,8 @@
             (ngModelChange)="updateTiming(action, 'start', $event)"
         /></label>
         <label
-          >Durée<input
+          >{{ 'export.duration' | translate
+          }}<input
             type="number"
             step="0.1"
             min="0.1"
@@ -858,8 +913,12 @@
       </div>
       <div class="property-section" *ngIf="isKeyframedAction(action)">
         <div class="grid2 compact" *ngIf="action.kind === 'move'">
-          <label>Début<input type="number" [ngModel]="action.start" readonly /></label>
-          <label>Durée<input type="number" [ngModel]="action.duration" readonly /></label>
+          <label
+            >{{ 'common.start' | translate }}<input type="number" [ngModel]="action.start" readonly
+          /></label>
+          <label
+            >{{ 'export.duration' | translate }}<input type="number" [ngModel]="action.duration" readonly
+          /></label>
         </div>
         <p *ngIf="selectedActionId === action.id && selectedKeyframeId" class="muted">
           Image clé sélectionnée à {{ currentTime.toFixed(2) }} s
@@ -888,7 +947,8 @@
       </div>
       <div class="grid2 compact" *ngIf="action.kind === 'stroke'">
         <label
-          >Valeur initiale (%)<input
+          >{{ 'animation.initialPercent' | translate
+          }}<input
             type="number"
             min="0"
             max="100"
@@ -898,7 +958,8 @@
             (ngModelChange)="updateParameter(action, 'from', 0, $event)"
         /></label>
         <label
-          >Valeur finale (%)<input
+          >{{ 'animation.finalPercent' | translate
+          }}<input
             type="number"
             min="0"
             max="100"
@@ -920,7 +981,8 @@
         "
       >
         <label
-          >Valeur initiale<input
+          >{{ 'animation.initial' | translate
+          }}<input
             type="number"
             step="0.1"
             [disabled]="!!action.locked"
@@ -928,7 +990,8 @@
             (ngModelChange)="changed.emit()"
         /></label>
         <label
-          >Valeur finale<input
+          >{{ 'animation.final' | translate
+          }}<input
             type="number"
             step="0.1"
             [disabled]="!!action.locked"
@@ -937,17 +1000,17 @@
         /></label>
       </div>
       <div class="anim-row" *ngIf="action.kind !== 'move' && action.kind !== 'point'">
-        <span class="muted">Interpolation</span>
+        <span class="muted">{{ 'animation.interpolation' | translate }}</span>
         <select [disabled]="!!action.locked" [(ngModel)]="action.ease" (ngModelChange)="changed.emit()">
-          <option value="linear">Linéaire</option>
-          <option value="easeIn">Accélération</option>
-          <option value="easeOut">Décélération</option>
-          <option value="easeInOut">Douce</option>
+          <option value="linear">{{ 'animation.linear' | translate }}</option>
+          <option value="easeIn">{{ 'animation.easeIn' | translate }}</option>
+          <option value="easeOut">{{ 'animation.easeOut' | translate }}</option>
+          <option value="easeInOut">{{ 'animation.easeInOut' | translate }}</option>
         </select>
       </div>
     </div>
     <div *ngIf="selected && !selectedActions.length" class="muted anim-empty">
-      Aucune animation. Utilisez + pour ajouter une action.
+      {{ 'animation.empty' | translate }}
     </div>
   </ng-container>
 </aside>

@@ -1,6 +1,8 @@
 import type { AfterViewInit, OnDestroy } from '@angular/core';
 import { ChangeDetectorRef, Component, ElementRef, inject, NgZone, ViewChild } from '@angular/core';
 import { CommonModule } from '@angular/common';
+import { TranslatePipe } from '../../core/services/translate.pipe';
+import { I18nService, type LanguagePreference } from '../../core/services/i18n.service';
 import type {
   AnimationAction,
   AnimationKeyframe,
@@ -141,7 +143,13 @@ type GroupTransformSnapshot = {
   standalone: true,
   templateUrl: './editor.component.html',
   styleUrl: './editor.component.scss',
-  imports: [CommonModule, LayersPanelComponent, InspectorPanelComponent, TimelinePanelComponent],
+  imports: [
+    CommonModule,
+    TranslatePipe,
+    LayersPanelComponent,
+    InspectorPanelComponent,
+    TimelinePanelComponent,
+  ],
 })
 export class EditorComponent implements AfterViewInit, OnDestroy {
   @ViewChild('canvas', { static: true }) canvasRef!: ElementRef<HTMLCanvasElement>;
@@ -235,16 +243,16 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   shapeMenuTop = 58;
   private readonly shapeDrawing = new ShapeDrawingController();
   readonly drawingTools: { tool: DrawingTool; label: string; icon: string }[] = [
-    { tool: 'rectangle', label: 'Rectangle', icon: '▭' },
-    { tool: 'ellipse', label: 'Ellipse', icon: '◯' },
-    { tool: 'triangle', label: 'Triangle', icon: '△' },
-    { tool: 'free-line', label: 'Ligne libre', icon: '╱' },
-    { tool: 'horizontal-line', label: 'Ligne horizontale', icon: '─' },
-    { tool: 'vertical-line', label: 'Ligne verticale', icon: '│' },
-    { tool: 'polyline', label: 'Polyligne', icon: '⌁' },
-    { tool: 'polygon', label: 'Polygone', icon: '⬠' },
-    { tool: 'bezier', label: 'Courbe de Bézier', icon: '⌒' },
-    { tool: 'arrow', label: 'Flèche', icon: '➜' },
+    { tool: 'rectangle', label: 'drawing.rectangle', icon: '▭' },
+    { tool: 'ellipse', label: 'drawing.ellipse', icon: '◯' },
+    { tool: 'triangle', label: 'drawing.triangle', icon: '△' },
+    { tool: 'free-line', label: 'drawing.freeLine', icon: '╱' },
+    { tool: 'horizontal-line', label: 'drawing.horizontalLine', icon: '─' },
+    { tool: 'vertical-line', label: 'drawing.verticalLine', icon: '│' },
+    { tool: 'polyline', label: 'drawing.polyline', icon: '⌁' },
+    { tool: 'polygon', label: 'drawing.polygon', icon: '⬠' },
+    { tool: 'bezier', label: 'drawing.bezier', icon: '⌒' },
+    { tool: 'arrow', label: 'drawing.arrow', icon: '➜' },
   ];
   readonly minimumTimelineHeight = 150;
   private readonly minimumPreviewHeight = 240;
@@ -253,6 +261,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private interaction: CanvasInteraction | null = null;
   private readonly renderer = new PixiSceneRenderer();
   private readonly projectFiles = inject(ProjectFileService);
+  readonly i18n = inject(I18nService);
   private readonly videoExports = inject(VideoExportService);
   private readonly host = inject(ElementRef<HTMLElement>);
   private readonly zone = inject(NgZone);
@@ -260,6 +269,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private previewResizeObserver?: ResizeObserver;
   private resizeStart: { pointerY: number; height: number } | null = null;
   private readonly listenerController = new AbortController();
+  private nativeMenuActionCleanup?: () => void;
   private objectClipboard: { objects: SceneObject[]; actions: AnimationAction[] } | null = null;
   private fittedProjectSize = { width: 0, height: 0 };
   private readonly undoHistory: string[] = [];
@@ -282,6 +292,13 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private spacePressed = false;
   private pointerOverWorkArea = false;
   private lifetimeShiftObjectId: string | null = null;
+
+  async setLanguagePreference(event: Event): Promise<void> {
+    const value = (event.currentTarget as HTMLSelectElement).value;
+    if (value === 'auto' || value === 'en' || value === 'fr' || value === 'es') {
+      await this.i18n.setPreference(value as LanguagePreference);
+    }
+  }
 
   constructor() {
     this.historySnapshot = this.serializeProject();
@@ -395,7 +412,38 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     return this.shapeDrawing.tool;
   }
   get drawingInstruction(): string | null {
-    return this.shapeDrawing.instruction;
+    const instruction = this.shapeDrawing.instruction;
+    const tool = this.shapeDrawing.tool;
+    if (!instruction || !tool) return null;
+    const toolKeys: Record<DrawingTool, string> = {
+      rectangle: 'drawing.rectangle',
+      ellipse: 'drawing.ellipse',
+      triangle: 'drawing.triangle',
+      'free-line': 'drawing.freeLine',
+      'horizontal-line': 'drawing.horizontalLine',
+      'vertical-line': 'drawing.verticalLine',
+      polyline: 'drawing.polyline',
+      polygon: 'drawing.polygon',
+      bezier: 'drawing.bezier',
+      arrow: 'drawing.arrow',
+    };
+    const message = instruction.split(' — ').slice(1).join(' — ');
+    const messageKeys: Record<string, string> = {
+      'Sélectionnez le premier sommet': 'drawing.selectFirstVertex',
+      'Sélectionnez le deuxième sommet': 'drawing.selectSecondVertex',
+      'Sélectionnez le troisième sommet': 'drawing.selectThird',
+      'Cliquez pour ajouter des sommets · 3 minimum · Entrée pour fermer': 'drawing.addMinimumVertices',
+      'Cliquez le premier sommet ou appuyez sur Entrée pour fermer': 'drawing.closePolygon',
+      'Cliquez pour ajouter des sommets · Entrée pour valider': 'drawing.addPoints',
+      'Cliquez pour ajouter des sommets · Entrée pour terminer': 'drawing.addPoints',
+      'Sélectionnez le premier point': 'drawing.selectFirstPoint',
+      'Sélectionnez le coin opposé': 'drawing.oppositeCorner',
+      'Sélectionnez le point d’arrivée': 'drawing.arrival',
+    };
+    const messageKey = messageKeys[message];
+    return messageKey
+      ? `${this.i18n.translate(toolKeys[tool])} — ${this.i18n.translate(messageKey)}`
+      : instruction;
   }
   get canUndo(): boolean {
     return this.undoHistory.length > 0;
@@ -428,12 +476,43 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.bindCanvas();
     this.bindTimelineResizer();
     this.bindShortcuts();
+    this.nativeMenuActionCleanup = window.lae?.onMenuAction((action) => {
+      switch (action) {
+        case 'new':
+          this.newProject();
+          break;
+        case 'open':
+          void this.open();
+          break;
+        case 'save':
+          void this.save();
+          break;
+        case 'saveAs':
+          void this.saveAs();
+          break;
+        case 'undo':
+          this.undo();
+          break;
+        case 'redo':
+          this.redo();
+          break;
+        case 'fit':
+          this.fit();
+          break;
+        case 'resetZoom':
+          this.resetCanvasZoom();
+          break;
+        default:
+          console.warn('Unsupported native menu action.', action);
+      }
+    });
     this.render();
     this.loopFrame();
   }
   ngOnDestroy() {
     cancelAnimationFrame(this.raf);
     this.listenerController.abort();
+    this.nativeMenuActionCleanup?.();
     this.previewResizeObserver?.disconnect();
     this.renderer.destroy();
   }
@@ -1609,19 +1688,23 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private canCollectiveTransform(mode: 'move' | 'rotate' | 'scale' | 'opacity'): boolean {
     const blocked = this.selectedObjects.find((object) => this.objectBlocksCollectiveTransform(object, mode));
     if (!blocked) {
-      if (this.animationMessage?.startsWith('Transformation collective bloquée'))
+      if (this.animationMessage?.startsWith(this.i18n.translate('errors.lockedTransformPrefix')))
         this.animationMessage = null;
       return true;
     }
-    const propertyName =
+    const propertyName = this.i18n.translate(
       mode === 'move'
-        ? 'position'
+        ? 'errors.transformPosition'
         : mode === 'scale'
-          ? 'position ou échelle'
+          ? 'errors.transformPositionScale'
           : mode === 'rotate'
-            ? 'position ou rotation'
-            : 'opacité';
-    this.animationMessage = `Transformation collective bloquée : ${propertyName} est verrouillée sur « ${blocked.name} ».`;
+            ? 'errors.transformPositionRotation'
+            : 'errors.transformOpacity',
+    );
+    this.animationMessage = this.i18n.translate('errors.lockedTransform', {
+      property: propertyName,
+      name: blocked.name,
+    });
     return false;
   }
 
@@ -2145,7 +2228,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   renameSelectedGroup(): void {
     const group = this.selected;
     if (!group || group.kind !== 'group') return;
-    const value = window.prompt('Nom du groupe', group.name);
+    const value = window.prompt(this.i18n.translate('project.groupName'), group.name);
     if (value === null || !value.trim()) return;
     group.name = value.trim();
     this.changed();
@@ -2162,7 +2245,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const target = this.project.objects.find((object) => object.id === request.parentId);
     if (!source || !target || target.kind !== 'group' || source.id === target.id) return;
     if (source.kind === 'group' && this.descendantIds(source.id).includes(target.id)) {
-      this.animationMessage = 'Un groupe ne peut pas être déplacé dans l’un de ses descendants.';
+      this.animationMessage = this.i18n.translate('errors.nestedGroup');
       this.changeDetector.detectChanges();
       return;
     }
@@ -2179,8 +2262,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       !(target.pivotOffsetX || target.pivotOffsetY) &&
       !this.project.actions.some((action) => action.target === target.id);
     if (!destinationNeutral || (source.parentId ?? null) !== (target.parentId ?? null)) {
-      this.animationMessage =
-        'Ce déplacement de hiérarchie modifierait des coordonnées, animations ou propriétés héritées; il est bloqué.';
+      this.animationMessage = this.i18n.translate('errors.reparentWouldChange');
       this.changeDetector.detectChanges();
       return;
     }
@@ -2220,8 +2302,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       !(group.pivotOffsetX || group.pivotOffsetY) &&
       !this.project.actions.some((action) => action.target === group.id);
     if (!groupIsNeutral) {
-      this.animationMessage =
-        'Le retrait est bloqué : le groupe possède des animations ou des propriétés héritées qui exigent une conversion non prise en charge.';
+      this.animationMessage = this.i18n.translate('errors.removedFromGroup');
       this.changeDetector.detectChanges();
       return;
     }
@@ -2448,8 +2529,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
               (action.handleId !== undefined && affectedHandleIds.has(action.handleId))),
         )
       ) {
-        this.pointEditMessage =
-          'Impossible d’insérer un point sur un segment dont les propriétés géométriques sont animées.';
+        this.pointEditMessage = this.i18n.translate('errors.insertAnimatedPoint');
         this.pointContextMenu = null;
         this.changed();
         return;
@@ -2524,10 +2604,14 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       return;
     const minimumPointCount = object.kind === 'polygon' ? 3 : 2;
     if ((object.geometryPoints?.length ?? 0) <= minimumPointCount) {
-      this.pointEditMessage =
-        object.kind === 'polygon'
-          ? 'Un polygone doit conserver au moins trois sommets.'
-          : `${object.kind === 'bezier' ? 'Une courbe' : 'Une polyligne'} doit conserver au moins deux points.`;
+      this.pointEditMessage = this.i18n.translate(
+        object.kind === 'polygon' ? 'errors.minimumPolygonPoints' : 'errors.minimumCurvePoints',
+        {
+          shape: this.i18n.translate(
+            object.kind === 'bezier' ? 'object.defaultBezier' : 'object.defaultPolyline',
+          ),
+        },
+      );
       this.pointContextMenu = null;
       return;
     }
@@ -2540,7 +2624,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         (action.pointId === pointId || (action.handleId !== undefined && geometryIds.has(action.handleId))),
     );
     if (actions.some((action) => action.locked)) {
-      this.pointEditMessage = 'Ce point possède une animation verrouillée et ne peut pas être supprimé.';
+      this.pointEditMessage = this.i18n.translate('errors.lockedPoint');
       this.pointContextMenu = null;
       return;
     }
@@ -2584,7 +2668,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           action.locked,
       )
     ) {
-      this.pointEditMessage = 'Ce point possède une animation verrouillée et ne peut pas être supprimé.';
+      this.pointEditMessage = this.i18n.translate('errors.lockedPoint');
       return;
     }
     this.beginHistoryTransaction();
@@ -2994,8 +3078,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           qtrleAvailable: false,
           libx264Available: false,
         };
-        this.videoExportError =
-          error instanceof Error ? error.message : 'Le service vidéo local est indisponible.';
+        console.error('Video export service check failed.', error);
+        this.videoExportError = this.i18n.translate('errors.exportServiceUnavailable');
       } finally {
         this.videoToolsChecking = false;
         this.changeDetector.detectChanges();
@@ -3015,7 +3099,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         qtrleAvailable: false,
         libx264Available: false,
       };
-      this.videoExportError = error instanceof Error ? error.message : 'La vérification de FFmpeg a échoué.';
+      console.error('FFmpeg verification failed.', error);
+      this.videoExportError = this.i18n.translate('errors.ffmpegCheckFailed');
     } finally {
       this.videoToolsChecking = false;
       this.changeDetector.detectChanges();
@@ -3104,7 +3189,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       this.videoExportStatus = 'complete';
     } catch (error) {
       this.videoExportStatus = 'error';
-      this.videoExportError = error instanceof Error ? error.message : 'L’export vidéo a échoué.';
+      console.error('Video export failed.', error);
+      this.videoExportError = this.i18n.translate('errors.exportFailed');
     }
     this.changeDetector.detectChanges();
   }
@@ -3117,7 +3203,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       await window.lae?.cancelVideoExport();
     } finally {
       this.videoExportStatus = 'error';
-      this.videoExportError = 'Export annulé. Le fichier temporaire a été supprimé.';
+      this.videoExportError = this.i18n.translate('errors.exportCanceled');
       this.changeDetector.detectChanges();
     }
   }
@@ -3211,8 +3297,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   blockObjectLifetimeShift(objectId: string): void {
     const object = this.project.objects.find((item) => item.id === objectId);
     this.animationMessage = object
-      ? `Impossible de déplacer « ${object.name} » : une de ses animations avec images clés est verrouillée.`
-      : 'Impossible de déplacer cette durée de vie.';
+      ? this.i18n.translate('errors.lockedLifetime', { name: object.name })
+      : this.i18n.translate('errors.moveLifetime');
     this.changeDetector.detectChanges();
   }
   shiftObjectLifetime(objectId: string, delta: number): void {
@@ -3335,22 +3421,17 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       : undefined;
     const localPosition = this.parentLocalPoint({ x: geometry.x, y: geometry.y }, parent);
     const inheritedScale = parent?.scaleX ?? 1;
-    const label =
-      geometry.kind === 'rect'
-        ? 'Rectangle'
-        : geometry.kind === 'circle'
-          ? 'Ellipse'
-          : geometry.kind === 'triangle'
-            ? 'Triangle'
-            : geometry.kind === 'polygon'
-              ? 'Polygone'
-              : geometry.kind === 'polyline'
-                ? 'Polyligne'
-                : geometry.kind === 'bezier'
-                  ? 'Courbe de Bézier'
-                  : geometry.kind === 'arrow'
-                    ? 'Flèche'
-                    : 'Ligne';
+    const labelKey = {
+      rect: 'object.defaultRectangle',
+      circle: 'object.defaultEllipse',
+      triangle: 'object.defaultTriangle',
+      polygon: 'object.defaultPolygon',
+      polyline: 'object.defaultPolyline',
+      bezier: 'object.defaultBezier',
+      arrow: 'object.defaultArrow',
+      line: 'object.defaultLine',
+    }[geometry.kind];
+    const label = this.i18n.translate(labelKey);
     const object: SceneObject = {
       id,
       name: label,
@@ -3428,15 +3509,19 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const inheritedScale = parent?.scaleX ?? 1;
     this.project.objects.push({
       id,
-      name: isEmpty
-        ? 'Calque vide'
-        : kind === 'rect'
-          ? 'Rectangle'
-          : kind === 'circle'
-            ? 'Cercle'
-            : kind === 'line'
-              ? 'Ligne'
-              : 'Nouveau texte',
+      name: this.i18n.translate(
+        isEmpty
+          ? 'object.defaultEmptyLayer'
+          : isText
+            ? 'object.defaultText'
+            : kind === 'rect'
+              ? 'object.defaultRectangle'
+              : kind === 'circle'
+                ? 'object.defaultCircle'
+                : kind === 'line'
+                  ? 'object.defaultLine'
+                  : 'project.newObject',
+      ),
       kind,
       ...(this.editingGroupId ? { parentId: this.editingGroupId } : {}),
       x: position.x,
@@ -3450,7 +3535,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       lifetimeEndLinked: true,
       opacity: 1,
       color: isText ? '#ffffff' : kind === 'circle' ? '#53dbb1' : '#8b75ff',
-      text: isText ? 'Votre texte' : '',
+      text: isText ? this.i18n.translate('object.defaultTextContent') : '',
       visible: true,
       locked: false,
     });
@@ -3468,7 +3553,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       return;
     }
     object.kind = kind;
-    object.text = kind === 'text' ? 'Votre texte' : '';
+    object.text = kind === 'text' ? this.i18n.translate('object.defaultTextContent') : '';
     object.color = kind === 'text' ? '#ffffff' : kind === 'circle' ? '#53dbb1' : '#8b75ff';
     delete object.src;
     this.changed();
@@ -3591,15 +3676,14 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     if (roots.length < 2) return;
     const parentId = roots[0]?.parentId ?? null;
     if (roots.some((object) => (object.parentId ?? null) !== parentId)) {
-      this.animationMessage = 'Les objets doivent appartenir au même niveau de groupe pour être regroupés.';
+      this.animationMessage = this.i18n.translate('errors.unsupportedHierarchy');
       this.changeDetector.detectChanges();
       return;
     }
     const siblings = this.project.objects.filter((object) => (object.parentId ?? null) === parentId);
     const indices = roots.map((object) => siblings.indexOf(object)).sort((first, second) => first - second);
     if (indices.some((index, offset) => offset > 0 && index !== indices[offset - 1]! + 1)) {
-      this.animationMessage =
-        'Pour préserver l’ordre de rendu, seuls des objets contigus peuvent être regroupés.';
+      this.animationMessage = this.i18n.translate('errors.contiguousGrouping');
       this.changeDetector.detectChanges();
       return;
     }
@@ -3674,8 +3758,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private uniqueGroupName(): string {
     const names = new Set(this.project.objects.map((object) => object.name));
     let index = 1;
-    while (names.has(`Groupe ${index}`)) index += 1;
-    return `Groupe ${index}`;
+    const prefix = this.i18n.translate('object.groupPrefix');
+    while (names.has(`${prefix} ${index}`)) index += 1;
+    return `${prefix} ${index}`;
   }
 
   dissolveSelectedGroup(): void {
@@ -3683,7 +3768,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     if (!group || group.kind !== 'group') return;
     const children = this.project.objects.filter((object) => object.parentId === group.id);
     if (this.project.actions.some((action) => action.target === group.id)) {
-      this.animationMessage = 'La dissociation d’un groupe animé est bloquée pour préserver ses animations.';
+      this.animationMessage = this.i18n.translate('errors.animatedGroup');
       this.changeDetector.detectChanges();
       return;
     }
@@ -3693,8 +3778,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       group.lifetimeEndLinked === false ||
       Math.abs(group.scaleX - group.scaleY) > 1e-8
     ) {
-      this.animationMessage =
-        'La dissociation ne peut pas préserver exactement les propriétés héritées du groupe.';
+      this.animationMessage = this.i18n.translate('errors.dissolveInherited');
       this.changeDetector.detectChanges();
       return;
     }
@@ -3706,8 +3790,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           (action.kind === 'bounce' || action.kind === 'shake'),
       )
     ) {
-      this.animationMessage =
-        'La dissociation ferait pivoter une animation unidirectionnelle et ne peut pas préserver sa trajectoire.';
+      this.animationMessage = this.i18n.translate('errors.dissolveDirectional');
       this.changeDetector.detectChanges();
       return;
     }
@@ -3877,7 +3960,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     name: string,
     used: ReadonlySet<string> = new Set(this.project.objects.map((object) => object.name)),
   ): string {
-    const base = `${name} copie`;
+    const base = `${name} ${this.i18n.translate('object.copySuffix')}`;
     if (!used.has(base)) return base;
     let suffix = 2;
     while (used.has(`${base} ${suffix}`)) suffix += 1;
@@ -3939,7 +4022,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     }
     if (removedDescendantIds.size === 0) return true;
     const groupNames = groups.map((group) => `« ${group.name} »`).join(', ');
-    return window.confirm(`Supprimer ${groupNames} et leurs ${removedDescendantIds.size} objets ?`);
+    return window.confirm(
+      this.i18n.translate('groups.deleteConfirm', { groups: groupNames, count: removedDescendantIds.size }),
+    );
   }
   moveObject(id: string, direction: number) {
     if (!Number.isFinite(direction) || direction === 0) return;
@@ -3963,14 +4048,13 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const object = this.selected;
     if (!object) return;
     if (object.kind === 'group' && !['move', 'rotate', 'scale', 'fade'].includes(kind)) {
-      this.animationMessage =
-        'Les groupes prennent en charge le déplacement, la rotation, l’échelle et l’opacité.';
+      this.animationMessage = this.i18n.translate('errors.groupAnimationKinds');
       this.changeDetector.detectChanges();
       return;
     }
     if (kind === 'stroke' && !isStrokeProgressObject(object)) return;
     if (kind === 'typewriter' && object.kind !== 'text') {
-      this.animationMessage = 'L’animation Machine à écrire ne s’applique qu’aux objets texte.';
+      this.animationMessage = this.i18n.translate('errors.typewriterText');
       return;
     }
     if (kind === 'textProgress' && object.kind !== 'text') return;
@@ -4001,7 +4085,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     if (!action) return;
     const start = this.findAvailableAnimationStart(action, action.start + action.duration);
     if (start === undefined) {
-      this.animationMessage = 'Aucun intervalle libre ne permet de dupliquer cette animation.';
+      this.animationMessage = this.i18n.translate('errors.noDuplicateSpace');
       return;
     }
     const duplicate: AnimationAction = structuredClone(action);
@@ -4107,7 +4191,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const selectedAction = this.project.actions.find((item) => item.id === this.selectedActionId);
     const selectedDifferentProperty = selectedAction?.target === object.id && selectedAction.kind !== kind;
     if (!action && hasAction && !selectedDifferentProperty) {
-      this.animationMessage = 'Sélectionnez l’animation à modifier dans la timeline ou l’inspecteur.';
+      this.animationMessage = this.i18n.translate('errors.selectAnimation');
       return;
     }
     if (!action) {
@@ -4153,7 +4237,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const selectedDifferentProperty =
       selectedAction?.target === object.id && selectedAction.kind !== 'stroke';
     if (!action && hasAction && !selectedDifferentProperty) {
-      this.animationMessage = 'Sélectionnez l’animation de progression dans la timeline ou l’inspecteur.';
+      this.animationMessage = this.i18n.translate('errors.selectStrokeAnimation');
       return;
     }
     if (!action) {
@@ -4190,8 +4274,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const selectedDifferentProperty =
       selectedAction?.target === object.id && selectedAction.kind !== 'textProgress';
     if (!action && hasAction && !selectedDifferentProperty) {
-      this.animationMessage =
-        'Sélectionnez l’animation de progression du texte dans la timeline ou l’inspecteur.';
+      this.animationMessage = this.i18n.translate('errors.selectTextProgressAnimation');
       return;
     }
     if (!action) {
@@ -4328,7 +4411,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       duration <= 0 ||
       start + duration > this.project.duration
     ) {
-      this.animationMessage = 'La plage temporelle doit rester dans les limites du projet.';
+      this.animationMessage = this.i18n.translate('errors.timelineRange');
       return;
     }
     if (this.reportAnimationConflict({ ...action, start, duration })) return;
@@ -4442,7 +4525,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       kind === 'typewriter' &&
       this.project.objects.find((object) => object.id === existing.target)?.kind !== 'text'
     ) {
-      this.animationMessage = 'L’animation Machine à écrire ne s’applique qu’aux objets texte.';
+      this.animationMessage = this.i18n.translate('errors.typewriterText');
       return;
     }
     if (
@@ -4705,26 +4788,28 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private reportAnimationConflict(candidate: AnimationInterval): boolean {
     const conflict = findAnimationConflict(this.project.actions, candidate);
     if (!conflict) return false;
-    this.animationMessage =
-      `${this.animationKindName(candidate.kind)} chevauche ${this.animationKindName(conflict.kind)} ` +
-      'sur une même propriété. Modifiez la plage temporelle pour supprimer ce chevauchement.';
+    this.animationMessage = this.i18n.translate('errors.animationConflict', {
+      first: this.animationKindName(candidate.kind),
+      second: this.animationKindName(conflict.kind),
+    });
     return true;
   }
 
   private animationKindName(kind: AnimationAction['kind']): string {
-    return {
-      move: 'Le déplacement',
-      rotate: 'La rotation',
-      scale: 'L’échelle',
-      fade: 'L’opacité',
-      bounce: 'Le rebond',
-      pulse: 'La pulsation',
-      shake: 'Le tremblement',
-      typewriter: 'L’écriture',
-      point: 'La position du point',
-      stroke: 'La progression du tracé',
-      textProgress: 'La progression du texte',
+    const key = {
+      move: 'animation.articleMove',
+      rotate: 'animation.articleRotate',
+      scale: 'animation.articleScale',
+      fade: 'animation.articleFade',
+      bounce: 'animation.articleBounce',
+      pulse: 'animation.articlePulse',
+      shake: 'animation.articleShake',
+      typewriter: 'animation.articleTypewriter',
+      point: 'animation.articlePoint',
+      stroke: 'animation.articleStroke',
+      textProgress: 'animation.articleTextProgress',
     }[kind];
+    return this.i18n.translate(key);
   }
 
   private findAvailableAnimationStart(action: AnimationAction, preferredStart: number): number | undefined {
@@ -4823,11 +4908,16 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   newProject() {
-    if (this.dirty && !confirm('Les modifications ne sont pas enregistrées. Continuer ?')) return;
+    if (this.dirty && !confirm(this.i18n.translate('project.unsaved'))) return;
     this.setPointEditing(false);
     this.objectClipboard = null;
     this.selectedGeometryPointId = null;
-    this.project = { ...createDemoProject(), name: 'Nouveau projet', objects: [], actions: [] };
+    this.project = {
+      ...createDemoProject(),
+      name: this.i18n.translate('project.newProject'),
+      objects: [],
+      actions: [],
+    };
     this.selectedId = null;
     this.selectedActionId = null;
     this.selectedKeyframeId = null;
@@ -4850,7 +4940,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.changed();
   }
   async open() {
-    if (this.dirty && !confirm('Les modifications ne sont pas enregistrées. Continuer ?')) return;
+    if (this.dirty && !confirm(this.i18n.translate('project.unsaved'))) return;
     try {
       const project = await this.projectFiles.openProject();
       if (!project) return;
@@ -4874,7 +4964,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       this.fit();
     } catch (error) {
       console.error('Unable to open the project.', error);
-      alert('Le projet est invalide ou une image référencée est illisible.');
+      alert(this.i18n.translate('errors.load'));
     }
   }
   async save() {
@@ -4885,7 +4975,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       }
     } catch (error) {
       console.error('Unable to save the project.', error);
-      alert('L’enregistrement du projet a échoué.');
+      alert(this.i18n.translate('errors.save'));
     }
   }
   async saveAs() {
@@ -4953,7 +5043,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       });
     } catch (error) {
       console.error('Unable to import image.', error);
-      alert(error instanceof Error ? error.message : 'Le chargement de cette image a échoué.');
+      console.error('Unable to import image.', error);
+      alert(this.i18n.translate('errors.imageUnreadable'));
     } finally {
       this.imageAssignmentTarget = null;
       input.value = '';
@@ -4969,7 +5060,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       await this.projectFiles.exportPngSequence(frames, this.project.fps);
     } catch (error) {
       console.error('Unable to export the project.', error);
-      alert('L’export de la séquence PNG a échoué.');
+      alert(this.i18n.translate('export.pngFailed'));
     } finally {
       this.playing = was;
       this.render();

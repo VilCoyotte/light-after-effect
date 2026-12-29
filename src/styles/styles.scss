@@ -1102,3 +1102,27 @@ lae-timeline-panel {
     padding-block: 4px;
   }
 }
+.language-control {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  color: #b7b6c0;
+  font-size: 11px;
+}
+.language-control select {
+  max-width: 138px;
+  min-height: 28px;
+  padding: 3px 5px;
+  color: #eee;
+  background: #22232a;
+  border: 1px solid #44434f;
+  border-radius: 4px;
+}
+.active-language {
+  display: inline-block;
+  flex: 0 0 auto;
+  color: #aaa8b4;
+  font-size: 10px;
+  white-space: nowrap;
+}

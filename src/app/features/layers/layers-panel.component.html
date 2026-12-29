@@ -1,15 +1,27 @@
 <aside #panel class="layers panel">
   <div class="panel-title">
-    CALQUES
+    {{ 'common.layers' | translate }}
     <details #addMenu class="layer-add-menu">
-      <summary class="tiny" title="Ajouter un objet">＋</summary>
+      <summary class="tiny" title="{{ 'layers.add' | translate }}">＋</summary>
       <div class="layer-add-options">
-        <button (click)="chooseObject('empty')"><span aria-hidden="true">▱</span> Calque vide</button>
-        <button (click)="chooseObject('image')"><span aria-hidden="true">▧</span> Image…</button>
-        <button (click)="chooseObject('text')"><span aria-hidden="true">T</span> Texte</button>
-        <button (click)="chooseObject('rect')"><span aria-hidden="true">▰</span> Rectangle</button>
-        <button (click)="chooseObject('circle')"><span aria-hidden="true">◯</span> Cercle</button>
-        <button (click)="chooseObject('line')"><span aria-hidden="true">╱</span> Ligne</button>
+        <button (click)="chooseObject('empty')">
+          <span aria-hidden="true">▱</span> {{ 'common.emptyLayer' | translate }}
+        </button>
+        <button (click)="chooseObject('image')">
+          <span aria-hidden="true">▧</span> {{ 'common.image' | translate }}
+        </button>
+        <button (click)="chooseObject('text')">
+          <span aria-hidden="true">T</span> {{ 'common.text' | translate }}
+        </button>
+        <button (click)="chooseObject('rect')">
+          <span aria-hidden="true">▰</span> {{ 'common.rectangle' | translate }}
+        </button>
+        <button (click)="chooseObject('circle')">
+          <span aria-hidden="true">◯</span> {{ 'common.circle' | translate }}
+        </button>
+        <button (click)="chooseObject('line')">
+          <span aria-hidden="true">╱</span> {{ 'common.line' | translate }}
+        </button>
       </div>
     </details>
   </div>
@@ -32,7 +44,8 @@
         *ngIf="row.object.kind === 'group'"
         class="icon-btn group-expander"
         [attr.aria-label]="
-          expandedGroupIds.includes(row.object.id) ? 'Replier le groupe' : 'Déplier le groupe'
+          (expandedGroupIds.includes(row.object.id) ? 'layers.collapseGroup' : 'layers.expandGroup')
+            | translate
         "
         [disabled]="!row.hasChildren"
         (pointerdown)="toggleGroup($event, row.object.id)"
@@ -40,7 +53,12 @@
       >
         {{ row.hasChildren ? (expandedGroupIds.includes(row.object.id) ? '▾' : '▸') : '·' }}
       </button>
-      <button class="icon-btn" (click)="$event.stopPropagation(); toggleVisibility.emit(row.object)">
+      <button
+        class="icon-btn"
+        [attr.aria-label]="(row.object.visible ? 'layers.hideLayer' : 'layers.showLayer') | translate"
+        [title]="(row.object.visible ? 'layers.hideLayer' : 'layers.showLayer') | translate"
+        (click)="$event.stopPropagation(); toggleVisibility.emit(row.object)"
+      >
         {{ row.object.visible ? '◉' : '○' }}
       </button>
       <span class="kind">{{
@@ -69,34 +87,41 @@
       }}</span>
       <button
         class="icon-btn"
-        title="Monter le calque"
+        title="{{ 'layers.moveUp' | translate }}"
         (click)="$event.stopPropagation(); moveObject.emit({ id: row.object.id, direction: 1 })"
       >
         ↑
       </button>
       <button
         class="icon-btn"
-        title="Descendre le calque"
+        title="{{ 'layers.moveDown' | translate }}"
         (click)="$event.stopPropagation(); moveObject.emit({ id: row.object.id, direction: -1 })"
       >
         ↓
       </button>
       <button
         class="icon-btn"
-        title="Dupliquer le calque"
+        title="{{ 'layers.duplicate' | translate }}"
         (click)="$event.stopPropagation(); duplicateObject.emit(row.object.id)"
       >
         ⧉
       </button>
       <button
         class="icon-btn"
-        [attr.aria-label]="row.object.locked ? 'Déverrouiller le calque' : 'Verrouiller le calque'"
-        [title]="row.object.locked ? 'Déverrouiller le calque' : 'Verrouiller le calque'"
+        [attr.aria-label]="(row.object.locked ? 'layers.unlock' : 'layers.lock') | translate"
+        [title]="(row.object.locked ? 'layers.unlock' : 'layers.lock') | translate"
         (click)="$event.stopPropagation(); toggleLock.emit(row.object)"
       >
         {{ row.object.locked ? '▣' : '◇' }}
       </button>
-      <button class="icon-btn" (click)="$event.stopPropagation(); removeObject.emit(row.object.id)">×</button>
+      <button
+        class="icon-btn"
+        [attr.aria-label]="'layers.delete' | translate"
+        [title]="'layers.delete' | translate"
+        (click)="$event.stopPropagation(); removeObject.emit(row.object.id)"
+      >
+        ×
+      </button>
     </div>
   </div>
   <div
@@ -107,14 +132,18 @@
     [style.top.px]="menu.y"
   >
     <button role="menuitem" [disabled]="selectedIds.length < 2" (click)="chooseContextAction('group')">
-      Grouper la sélection
+      {{ 'layers.groupSelection' | translate }}
     </button>
     <button *ngIf="menu.object.kind === 'group'" role="menuitem" (click)="chooseContextAction('dissolve')">
-      Dissocier le groupe
+      {{ 'layers.ungroupSelection' | translate }}
     </button>
     <button *ngIf="menu.object.parentId" role="menuitem" (click)="chooseContextAction('remove-from-group')">
-      Retirer du groupe
+      {{ 'common.ungroupFrom' | translate }}
     </button>
   </div>
-  <div class="layers-foot">{{ objects.length }} objets</div>
+  <div class="layers-foot">
+    {{
+      (objects.length === 1 ? 'layers.countOne' : 'layers.countMany') | translate: { count: objects.length }
+    }}
+  </div>
 </aside>

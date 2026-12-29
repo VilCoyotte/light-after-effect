@@ -11,6 +11,8 @@ import {
   ViewChild,
 } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { I18nService } from '../../core/services/i18n.service';
+import { TranslatePipe } from '../../core/services/translate.pipe';
 import type {
   AnimationAction,
   AnimationKeyframe,
@@ -22,7 +24,7 @@ import type {
 @Component({
   selector: 'lae-timeline-panel',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, TranslatePipe],
   templateUrl: './timeline-panel.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
@@ -74,10 +76,7 @@ export class TimelinePanelComponent implements OnDestroy {
   private timelineViewportWidth = 0;
   private timelineLabelWidth = 0;
   private timelineHorizontalPadding = 0;
-  private readonly timeFormatter = new Intl.NumberFormat('fr-FR', {
-    maximumFractionDigits: 6,
-    useGrouping: false,
-  });
+  private readonly i18n = inject(I18nService);
   private actionEdit: {
     action: AnimationAction;
     startX: number;
@@ -231,7 +230,7 @@ export class TimelinePanelComponent implements OnDestroy {
     if (this.durationDraft === undefined) return;
     const requestedDuration = this.durationDraft;
     if (requestedDuration === null || !Number.isFinite(requestedDuration) || requestedDuration <= 0) {
-      this.durationError = 'Saisissez une durée positive valide.';
+      this.durationError = this.i18n.translate('errors.duration');
       this.durationDraft = undefined;
       this.durationInputRef.nativeElement.value = String(this.project.duration);
       this.changeDetector.detectChanges();
@@ -277,7 +276,8 @@ export class TimelinePanelComponent implements OnDestroy {
   }
 
   formatTick(time: number): string {
-    return this.timeFormatter.format(time);
+    const locale = { en: 'en-US', fr: 'fr-FR', es: 'es-ES' }[this.i18n.language()];
+    return new Intl.NumberFormat(locale, { maximumFractionDigits: 6, useGrouping: false }).format(time);
   }
 
   lifetimeStart(object: SceneObject): number {
@@ -587,12 +587,12 @@ export class TimelinePanelComponent implements OnDestroy {
       const index = object?.geometryPoints?.findIndex((point) => point.id === action.pointId) ?? -1;
       const pointName =
         object?.kind === 'polyline' || object?.kind === 'bezier' || object?.kind === 'polygon'
-          ? `Point ${index + 1}`
-          : `Point ${String.fromCharCode(65 + index)}`;
+          ? this.i18n.translate('object.numberedPoint', { number: index + 1 })
+          : this.i18n.translate('object.letteredPoint', { letter: String.fromCharCode(65 + index) });
       const propertyName = {
-        position: 'Position',
-        incomingTangent: 'Tangente entrante',
-        outgoingTangent: 'Tangente sortante',
+        position: this.i18n.translate('common.position'),
+        incomingTangent: this.i18n.translate('object.incoming'),
+        outgoingTangent: this.i18n.translate('object.outgoing'),
       }[action.property ?? 'position'];
       return `${pointName} · ${propertyName}`;
     }
@@ -604,19 +604,20 @@ export class TimelinePanelComponent implements OnDestroy {
   }
 
   actionName(kind: AnimationAction['kind']): string {
-    return {
-      move: 'Déplacer',
-      rotate: 'Rotation',
-      scale: 'Échelle',
-      fade: 'Opacité',
-      bounce: 'Rebond',
-      pulse: 'Pulsation',
-      shake: 'Tremblement',
-      typewriter: 'Écriture',
-      point: 'Position du point',
-      stroke: 'Progression du tracé',
-      textProgress: 'Progression du texte',
+    const key = {
+      move: 'animation.moveAction',
+      rotate: 'animation.rotate',
+      scale: 'animation.scale',
+      fade: 'animation.fade',
+      bounce: 'animation.bounce',
+      pulse: 'animation.pulse',
+      shake: 'animation.shake',
+      typewriter: 'animation.typewriter',
+      point: 'object.pointAnimation',
+      stroke: 'animation.strokeProgress',
+      textProgress: 'animation.textProgress',
     }[kind];
+    return this.i18n.translate(key);
   }
 
   ngOnDestroy(): void {

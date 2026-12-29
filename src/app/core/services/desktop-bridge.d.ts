@@ -1,4 +1,10 @@
+export type DesktopAppLanguage = 'en' | 'fr' | 'es';
+
 export interface DesktopBridge {
+  getSystemLanguages(): Promise<string[]>;
+  setLanguagePreference(preference: 'auto' | DesktopAppLanguage): Promise<boolean>;
+  onMenuAction(listener: (action: string) => void): () => void;
+  onMenuLanguage(listener: (preference: string) => void): () => void;
   openProject(): Promise<string | null>;
   saveProject(json: string, name: string): Promise<boolean>;
   exportPng(frames: string[], fps: number): Promise<unknown>;

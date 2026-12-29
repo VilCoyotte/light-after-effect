@@ -6,27 +6,37 @@
     </div>
     <div class="project-name">{{ project.name }}{{ dirty ? ' •' : '' }}</div>
     <div class="toolbar">
-      <button title="Nouveau projet" (click)="newProject()">＋ Nouveau</button>
-      <button title="Ouvrir un projet JSON" (click)="open()">↗ Ouvrir</button>
-      <button class="primary" title="Enregistrer le projet" (click)="save()">⇩ Enregistrer</button>
-      <button title="Enregistrer sous" (click)="saveAs()">Enregistrer sous…</button>
-      <button title="Importer une image" (click)="openImagePickerFromToolbar()">＋ Image</button>
-      <button (click)="addText()">T Texte</button>
+      <button title="{{ 'project.new' | translate }}" (click)="newProject()">
+        ＋ {{ 'common.new' | translate }}
+      </button>
+      <button title="{{ 'project.openJson' | translate }}" (click)="open()">
+        ↗ {{ 'common.open' | translate }}
+      </button>
+      <button class="primary" title="{{ 'project.save' | translate }}" (click)="save()">
+        ⇩ {{ 'common.save' | translate }}
+      </button>
+      <button title="{{ 'project.saveAs' | translate }}" (click)="saveAs()">
+        {{ 'project.saveAs' | translate }}
+      </button>
+      <button title="{{ 'tools.image' | translate }}" (click)="openImagePickerFromToolbar()">
+        ＋ {{ 'common.image' | translate }}
+      </button>
+      <button (click)="addText()">T {{ 'common.text' | translate }}</button>
       <div class="shape-tool-control">
         <button
           #shapeMenuButton
           type="button"
-          title="Outils de forme"
+          title="{{ 'tools.shape' | translate }}"
           [attr.aria-expanded]="shapeMenuOpen"
           (click)="addShape()"
         >
-          ◧ Forme
+          {{ 'drawing.form' | translate }}
         </button>
         <div
           class="shape-tool-menu"
           *ngIf="shapeMenuOpen"
           role="menu"
-          aria-label="Outils de dessin"
+          aria-label="{{ 'tools.drawing' | translate }}"
           [style.left.px]="shapeMenuLeft"
           [style.top.px]="shapeMenuTop"
         >
@@ -36,48 +46,69 @@
             role="menuitem"
             (click)="activateDrawingTool(item.tool)"
           >
-            <span aria-hidden="true">{{ item.icon }}</span>{{ item.label }}
+            <span aria-hidden="true">{{ item.icon }}</span>{{ item.label | translate }}
           </button>
         </div>
       </div>
-      <button type="button" [class.active-tool]="!drawingTool" title="Mode sélection" (click)="selectMode()">
-        ↖ Sélection
+      <button
+        type="button"
+        [class.active-tool]="!drawingTool"
+        title="{{ 'tools.select' | translate }}"
+        (click)="selectMode()"
+      >
+        {{ 'drawing.select' | translate }}
       </button>
-      <button class="export" (click)="exportPng()">Exporter PNG</button>
+      <button class="export" (click)="exportPng()">{{ 'tools.exportPng' | translate }}</button>
       <button
         class="export video-export-trigger"
         type="button"
-        title="Exporter une vidéo MOV ou MP4"
+        title="{{ 'tools.exportVideo' | translate }}"
         (click)="openVideoExport()"
       >
-        Exporter vidéo
+        {{ 'tools.exportVideo' | translate }}
       </button>
-      <button title="Annuler" [disabled]="!canUndo" (click)="undo()">↶</button>
-      <button title="Rétablir" [disabled]="!canRedo" (click)="redo()">↷</button>
-      <button title="Dupliquer le calque sélectionné" [disabled]="!selected" (click)="duplicateSelected()">
-        Dupliquer
+      <button title="{{ 'common.cancel' | translate }}" [disabled]="!canUndo" (click)="undo()">↶</button>
+      <button title="{{ 'tools.redo' | translate }}" [disabled]="!canRedo" (click)="redo()">↷</button>
+      <button
+        title="{{ 'tools.duplicate' | translate }}"
+        [disabled]="!selected"
+        (click)="duplicateSelected()"
+      >
+        {{ 'common.duplicate' | translate }}
       </button>
       <button
-        title="Grouper la sélection (Ctrl+G)"
+        title="{{ 'tools.group' | translate }}"
         [disabled]="selectedObjectIds.length < 2"
         (click)="groupSelectedObjects()"
       >
-        Grouper
+        {{ 'common.group' | translate }}
       </button>
       <button
-        title="Dissocier le groupe sélectionné (Ctrl+Maj+G)"
+        title="{{ 'tools.ungroup' | translate }}"
         [disabled]="selected?.kind !== 'group'"
         (click)="dissolveSelectedGroup()"
       >
-        Dissocier
+        {{ 'common.ungroup' | translate }}
       </button>
       <button
-        title="Retirer l’objet de son groupe"
+        title="{{ 'tools.removeFromGroup' | translate }}"
         [disabled]="!selected?.parentId"
         (click)="removeSelectedFromGroup()"
       >
-        Retirer du groupe
+        {{ 'common.ungroupFrom' | translate }}
       </button>
+      <label class="language-control" [attr.aria-label]="'settings.languageChoice' | translate">
+        <span>{{ 'settings.language' | translate }}</span>
+        <select [value]="i18n.preference()" (change)="setLanguagePreference($event)">
+          <option value="auto">🌐 {{ 'settings.automatic' | translate }}</option>
+          <option value="fr">🇫🇷 Français</option>
+          <option value="en">🇬🇧 English</option>
+          <option value="es">🇪🇸 Español</option>
+        </select>
+      </label>
+      <span class="active-language">{{
+        i18n.translate('settings.currentLanguage', { language: i18n.languageDisplayName(i18n.language()) })
+      }}</span>
     </div>
   </header>
   <main class="workspace">
@@ -100,9 +131,15 @@
     />
     <section class="stage-area">
       <div class="stage-head">
-        <span>SCÈNE · {{ project.width }} × {{ project.height }}</span>
-        <nav *ngIf="editingGroupPath.length" class="group-breadcrumb" aria-label="Contexte du groupe">
-          <button type="button" (click)="setEditingGroup(null)">Composition</button>
+        <span>{{ 'common.scene' | translate }} · {{ project.width }} × {{ project.height }}</span>
+        <nav
+          *ngIf="editingGroupPath.length"
+          class="group-breadcrumb"
+          aria-label="{{ 'menu.groupContext' | translate }}"
+        >
+          <button type="button" (click)="setEditingGroup(null)">
+            {{ 'common.composition' | translate }}
+          </button>
           <ng-container *ngFor="let group of editingGroupPath; let index = index">
             <span aria-hidden="true">›</span>
             <button
@@ -115,19 +152,19 @@
           </ng-container>
         </nav>
         <label class="composition-background-control">
-          Fond de composition
+          {{ 'project.background' | translate }}
           <select
-            aria-label="Fond de composition"
+            aria-label="{{ 'project.background' | translate }}"
             [value]="project.backgroundColor ?? ''"
             (change)="setCompositionBackground($any($event.target).value)"
           >
-            <option value="">Transparent</option>
-            <option [value]="project.backgroundColor || '#ffffff'">Couleur</option>
+            <option value="">{{ 'common.transparent' | translate }}</option>
+            <option [value]="project.backgroundColor || '#ffffff'">{{ 'common.color' | translate }}</option>
           </select>
           <input
             *ngIf="project.backgroundColor"
             type="color"
-            aria-label="Couleur du fond de composition"
+            aria-label="{{ 'project.background' | translate }}"
             [value]="project.backgroundColor"
             (change)="setCompositionBackground($any($event.target).value)"
           />
@@ -137,19 +174,19 @@
         <div class="checker">
           <canvas #canvas></canvas>
           <div class="empty-hint" *ngIf="!hasRenderableObjects">
-            Ajoutez un texte, une forme ou une image pour commencer.
+            {{ 'project.noObjects' | translate }}
           </div>
           <div class="drawing-status" *ngIf="drawingInstruction" aria-live="polite">
-            {{ drawingInstruction }} · Échap pour annuler
+            {{ drawingInstruction }} {{ 'drawing.cancel' | translate }}
           </div>
         </div>
       </div>
       <div class="stage-foot">
-        <div class="canvas-zoom-controls" aria-label="Navigation dans la zone de travail">
+        <div class="canvas-zoom-controls" aria-label="{{ 'tools.panels' | translate }}">
           <button
             type="button"
-            title="Réduire le zoom de la scène"
-            aria-label="Réduire le zoom"
+            title="{{ 'tools.zoomOut' | translate }}"
+            aria-label="{{ 'tools.zoomOut' | translate }}"
             (click)="stepCanvasZoom(-1)"
           >
             −
@@ -159,7 +196,7 @@
             min="10"
             max="1600"
             step="1"
-            aria-label="Zoom de la scène en pourcentage"
+            aria-label="{{ 'tools.zoom' | translate }}"
             [value]="zoomInput"
             (input)="updateZoomInput($event)"
             (blur)="commitZoomInput()"
@@ -168,14 +205,18 @@
           <span>%</span>
           <button
             type="button"
-            title="Augmenter le zoom de la scène"
-            aria-label="Augmenter le zoom"
+            title="{{ 'tools.zoomIn' | translate }}"
+            aria-label="{{ 'tools.zoomIn' | translate }}"
             (click)="stepCanvasZoom(1)"
           >
             ＋
           </button>
-          <button type="button" title="Afficher à 100 %" (click)="resetCanvasZoom()">100 %</button>
-          <button type="button" title="Ajuster et centrer la composition" (click)="fit()">Ajuster</button>
+          <button type="button" title="{{ 'tools.show100' | translate }}" (click)="resetCanvasZoom()">
+            100 %
+          </button>
+          <button type="button" title="{{ 'tools.fit' | translate }}" (click)="fit()">
+            {{ 'common.adjust' | translate }}
+          </button>
         </div>
       </div>
     </section>
@@ -266,12 +307,12 @@
     class="timeline-resizer"
     role="separator"
     tabindex="0"
-    aria-label="Redimensionner la timeline"
+    aria-label="{{ 'tools.timelineResize' | translate }}"
     aria-orientation="horizontal"
     [attr.aria-valuenow]="timelineHeight"
     [attr.aria-valuemin]="minimumTimelineHeight"
     [attr.aria-valuemax]="maximumTimelineHeight"
-    title="Faire glisser pour redimensionner la timeline"
+    title="{{ 'tools.timelineResize' | translate }}"
     (keydown)="adjustTimelineHeight($event)"
   ></div>
   <lae-timeline-panel
@@ -308,18 +349,19 @@
   />
   <div *ngIf="pivotConfirmationOpen" class="pivot-confirmation-backdrop" role="presentation">
     <section class="pivot-confirmation" role="dialog" aria-modal="true" aria-labelledby="pivot-dialog-title">
-      <h2 id="pivot-dialog-title">Modification du point de pivot</h2>
+      <h2 id="pivot-dialog-title">{{ 'object.pivotEdit' | translate }}</h2>
       <p>
-        Cet objet possède des animations susceptibles d'être affectées par la modification de son point de
-        pivot.
+        {{ 'object.pivotWarning' | translate }}
         <br /><br />
-        Les trajectoires et les transformations de l'objet seront recalculées en fonction du nouveau pivot.
+        {{ 'object.pivotRecalc' | translate }}
         <br /><br />
-        Les images clés existantes seront conservées.
+        {{ 'object.keyframesKept' | translate }}
       </p>
       <div class="pivot-confirmation-actions">
-        <button type="button" (click)="cancelPivotConfirmation()">Annuler</button>
-        <button type="button" class="primary" (click)="confirmPivotEditing()">Continuer</button>
+        <button type="button" (click)="cancelPivotConfirmation()">{{ 'common.cancel' | translate }}</button>
+        <button type="button" class="primary" (click)="confirmPivotEditing()">
+          {{ 'common.continue' | translate }}
+        </button>
       </div>
     </section>
   </div>
@@ -332,12 +374,12 @@
     <section class="video-export-dialog" role="dialog" aria-modal="true" aria-labelledby="video-export-title">
       <header class="video-export-header">
         <div>
-          <span class="eyebrow">RENDU DÉTERMINISTE</span>
-          <h2 id="video-export-title">Exporter la vidéo</h2>
+          <span class="eyebrow">{{ 'export.title' | translate }}</span>
+          <h2 id="video-export-title">{{ 'export.title' | translate }}</h2>
         </div>
         <button
           type="button"
-          aria-label="Fermer la fenêtre d’export"
+          aria-label="{{ 'common.close' | translate }}"
           [disabled]="videoExportStatus === 'rendering' || videoExportStatus === 'finalizing'"
           (click)="closeVideoExport()"
         >
@@ -347,25 +389,25 @@
       <ng-container *ngIf="videoExportStatus === 'configuring'">
         <div class="video-export-options">
           <label class="video-export-filename">
-            Nom du fichier
+            {{ 'export.fileName' | translate }}
             <input
               type="text"
-              aria-label="Nom du fichier vidéo"
+              aria-label="{{ 'export.fileName' | translate }}"
               maxlength="120"
               autocomplete="off"
               [value]="videoFileName"
               (input)="videoFileName = $any($event.target).value"
             />
-            <small>L’extension .{{ videoFormat }} sera ajoutée automatiquement.</small>
+            <small>{{ 'export.extension' | translate: { format: videoFormat } }}</small>
           </label>
           <label>
-            Format
+            {{ 'export.format' | translate }}
             <select [value]="videoFormat" (change)="videoFormat = $any($event.target).value">
               <option *ngIf="videoExportDesktopMode" value="mov" [selected]="videoFormat === 'mov'">
-                MOV · Avec transparence
+                {{ 'export.mov' | translate }}
               </option>
               <option *ngIf="videoExportDesktopMode" value="mp4" [selected]="videoFormat === 'mp4'">
-                MP4 · Vidéo classique
+                {{ 'export.mp4' | translate }}
               </option>
               <option
                 *ngFor="let format of browserVideoFormats"
@@ -373,21 +415,21 @@
                 [selected]="videoFormat === format"
               >
                 {{ format.toUpperCase() }} ·
-                {{ format === 'mov' ? 'QTRLE · Transparence' : 'H.264 · Vidéo classique' }}
+                {{ format === 'mov' ? ('export.qtrleAlpha' | translate) : ('export.classic' | translate) }}
               </option>
             </select>
           </label>
           <label>
-            Résolution maximale
+            {{ 'export.resolution' | translate }}
             <select [value]="videoResolution" (change)="videoResolution = $any($event.target).value">
-              <option value="hd">HD · 1280 × 720</option>
-              <option value="fullHd">Full HD · 1920 × 1080</option>
-              <option value="qhd">QHD · 2560 × 1440</option>
-              <option value="uhd">4K · 3840 × 2160</option>
+              <option value="hd">{{ 'export.hd' | translate }}</option>
+              <option value="fullHd">{{ 'export.fullHd' | translate }}</option>
+              <option value="qhd">{{ 'export.qhd' | translate }}</option>
+              <option value="uhd">{{ 'export.uhd' | translate }}</option>
             </select>
           </label>
           <label>
-            Fréquence d’images
+            {{ 'export.frameRate' | translate }}
             <select [value]="videoFps" (change)="videoFps = +$any($event.target).value">
               <option *ngFor="let fps of [24, 25, 30, 50, 60]" [value]="fps" [selected]="videoFps === fps">
                 {{ fps }} FPS
@@ -396,19 +438,29 @@
           </label>
           <ng-container *ngIf="videoFormat !== 'mov'">
             <label>
-              Qualité indicative
+              {{ 'export.quality' | translate }}
               <select [value]="videoQuality" (change)="videoQuality = $any($event.target).value">
                 <option value="standard">
-                  {{ videoExportDesktopMode ? 'Standard · CRF 23' : 'Standard' }}
+                  {{
+                    videoExportDesktopMode
+                      ? ('export.standardCrf' | translate)
+                      : ('export.standard' | translate)
+                  }}
                 </option>
-                <option value="high">{{ videoExportDesktopMode ? 'Élevée · CRF 18' : 'Élevée' }}</option>
+                <option value="high">
+                  {{ videoExportDesktopMode ? ('export.highCrf' | translate) : ('export.high' | translate) }}
+                </option>
                 <option value="maximum">
-                  {{ videoExportDesktopMode ? 'Maximale · CRF 14' : 'Maximale' }}
+                  {{
+                    videoExportDesktopMode
+                      ? ('export.maximumCrf' | translate)
+                      : ('export.maximum' | translate)
+                  }}
                 </option>
               </select>
             </label>
             <label>
-              Remplacer la transparence par
+              {{ 'export.replaceAlpha' | translate }}
               <span class="video-color-input">
                 <input
                   type="color"
@@ -417,7 +469,7 @@
                 />
                 <input
                   type="text"
-                  aria-label="Couleur de remplacement hexadécimale"
+                  aria-label="{{ 'export.replaceAlpha' | translate }}"
                   pattern="^#[0-9a-fA-F]{6}$"
                   maxlength="7"
                   [value]="videoBackgroundColor"
@@ -429,67 +481,72 @@
         </div>
         <dl class="video-export-summary">
           <div>
-            <dt>Format / codec</dt>
+            <dt>{{ 'export.codec' | translate }}</dt>
             <dd>{{ videoFormat.toUpperCase() }} · {{ videoCodecLabel }}</dd>
           </div>
           <div>
-            <dt>Dimensions effectives</dt>
+            <dt>{{ 'export.dimensions' | translate }}</dt>
             <dd>{{ videoEffectiveDimensions.width }} × {{ videoEffectiveDimensions.height }}</dd>
           </div>
           <div>
-            <dt>Fréquence</dt>
+            <dt>{{ 'export.frameRate' | translate }}</dt>
             <dd>{{ videoFps }} FPS</dd>
           </div>
           <div>
-            <dt>Durée</dt>
+            <dt>{{ 'export.duration' | translate }}</dt>
             <dd>{{ project.duration.toFixed(2) }} s</dd>
           </div>
           <div>
-            <dt>Images</dt>
+            <dt>{{ 'export.frames' | translate }}</dt>
             <dd>{{ videoFrameCount }}</dd>
           </div>
           <div>
-            <dt>Transparence</dt>
-            <dd>{{ videoFormat === 'mov' ? 'Conservée' : 'Fond appliqué' }}</dd>
+            <dt>{{ 'export.transparency' | translate }}</dt>
+            <dd>
+              {{
+                videoFormat === 'mov'
+                  ? ('export.preserved' | translate)
+                  : ('export.backgroundApplied' | translate)
+              }}
+            </dd>
           </div>
         </dl>
         <p *ngIf="videoTools && !videoTools.available" class="video-export-error">
-          FFmpeg et FFprobe sont requis. Sous Linux Mint, installez-les avec
+          {{ 'export.ffmpegRequired' | translate }}
           <code>sudo apt install ffmpeg</code>.
         </p>
         <p
           *ngIf="videoTools && videoTools.available && videoFormat === 'mov' && !videoTools.qtrleAvailable"
           class="video-export-error"
         >
-          L’encodeur QTRLE n’est pas disponible dans cette installation de FFmpeg.
+          {{ 'export.qtrleMissing' | translate }}
         </p>
         <p
           *ngIf="videoTools && videoTools.available && videoFormat === 'mp4' && !videoTools.libx264Available"
           class="video-export-error"
         >
-          L’encodeur libx264 n’est pas disponible dans cette installation de FFmpeg.
+          {{ 'export.x264Missing' | translate }}
         </p>
         <p *ngIf="videoToolsChecking" class="video-export-note video-export-loading" role="status">
           <span class="video-export-spinner" aria-hidden="true"></span>
-          Vérification de FFmpeg et de ses encodeurs…
+          {{ 'export.checking' | translate }}
         </p>
         <p *ngIf="!videoExportDesktopMode && browserVideoFormats.length" class="video-export-note">
-          L’encodage utilise FFmpeg en local. MOV conserve l’alpha ; le fichier sera téléchargé par le
-          navigateur.
+          {{ 'export.local' | translate }}
         </p>
         <p *ngIf="!videoExportDesktopMode && !browserVideoFormats.length" class="video-export-error">
-          Aucun encodeur vidéo compatible n’est disponible dans le service local.
+          {{ 'export.noEncoder' | translate }}
         </p>
         <p *ngIf="videoExportError" class="video-export-error">{{ videoExportError }}</p>
         <footer class="video-export-actions">
-          <button type="button" (click)="closeVideoExport()">Annuler</button>
+          <button type="button" (click)="closeVideoExport()">{{ 'common.cancel' | translate }}</button>
           <button
             type="button"
             class="primary"
             [disabled]="videoToolsChecking || !canExportConfiguredVideo"
             (click)="exportVideo()"
           >
-            Exporter…
+            {{ 'export.export' | translate }}
           </button>
         </footer>
       </ng-container>
@@ -498,64 +555,78 @@
           <span class="video-export-spinner" aria-hidden="true"></span>
           {{
             videoExportStatus === 'rendering'
-              ? 'Génération et encodage des images…'
-              : 'Finalisation du fichier vidéo…'
+              ? ('export.rendering' | translate)
+              : ('export.finalizing' | translate)
           }}
         </p>
         <progress max="100" [value]="videoProgress.percent"></progress>
         <div class="video-progress-details">
           <strong>{{ videoProgress.percent | number: '1.0-1' }} %</strong>
-          <span
-            >{{ videoProgress.generatedFrames }} images générées · {{ videoProgress.encodedFrames }} encodées
-            / {{ videoProgress.totalFrames }}</span
-          >
-          <span
-            >Écoulé {{ formatElapsed(videoProgress.elapsedSeconds) }} · restant
-            {{
-              videoProgress.remainingSeconds === null ? '—' : formatElapsed(videoProgress.remainingSeconds)
-            }}</span
-          >
+          <span>{{
+            'export.generatedFrames'
+              | translate
+                : {
+                    generated: videoProgress.generatedFrames,
+                    encoded: videoProgress.encodedFrames,
+                    total: videoProgress.totalFrames,
+                  }
+          }}</span>
+          <span>{{
+            'export.elapsedProgress'
+              | translate
+                : {
+                    elapsed: formatElapsed(videoProgress.elapsedSeconds),
+                    remaining:
+                      videoProgress.remainingSeconds === null
+                        ? '—'
+                        : formatElapsed(videoProgress.remainingSeconds),
+                  }
+          }}</span>
         </div>
         <footer class="video-export-actions">
-          <button type="button" class="danger" (click)="cancelVideoExport()">Annuler l’export</button>
+          <button type="button" class="danger" (click)="cancelVideoExport()">
+            {{ 'export.cancel' | translate }}
+          </button>
         </footer>
       </ng-container>
       <ng-container *ngIf="videoExportStatus === 'complete' && videoResult">
-        <p class="video-export-success">Export terminé avec succès.</p>
+        <p class="video-export-success">{{ 'export.success' | translate }}</p>
         <p class="video-export-path">{{ videoResult.outputPath }}</p>
         <p *ngIf="!videoExportDesktopMode" class="video-export-note">
-          Le navigateur a envoyé le fichier dans tes téléchargements.
+          {{ 'export.browserDownloaded' | translate }}
         </p>
         <dl class="video-export-summary">
           <div>
-            <dt>Fichier</dt>
+            <dt>{{ 'export.file' | translate }}</dt>
             <dd>{{ formatFileSize(videoResult.size) }}</dd>
           </div>
           <div>
-            <dt>Durée</dt>
+            <dt>{{ 'export.duration' | translate }}</dt>
             <dd>{{ videoResult.duration.toFixed(3) }} s</dd>
           </div>
           <div>
-            <dt>Dimensions</dt>
+            <dt>{{ 'export.dimensions' | translate }}</dt>
             <dd>{{ videoResult.width }} × {{ videoResult.height }}</dd>
           </div>
           <div>
-            <dt>Fréquence</dt>
+            <dt>{{ 'export.frameRate' | translate }}</dt>
             <dd>{{ videoResult.fps }} FPS · {{ videoResult.frameCount }} images</dd>
           </div>
         </dl>
         <footer class="video-export-actions">
-          <button type="button" (click)="closeVideoExport()">Fermer</button>
+          <button type="button" (click)="closeVideoExport()">{{ 'common.close' | translate }}</button>
           <button *ngIf="videoExportDesktopMode" type="button" class="primary" (click)="openExportFolder()">
-            Ouvrir le dossier
+            {{ 'export.openFolder' | translate }}
           </button>
         </footer>
       </ng-container>
       <ng-container *ngIf="videoExportStatus === 'error'">
         <p class="video-export-error">{{ videoExportError }}</p>
         <footer class="video-export-actions">
-          <button type="button" (click)="closeVideoExport()">Fermer</button>
-          <button type="button" class="primary" (click)="videoExportStatus = 'configuring'">Réessayer</button>
+          <button type="button" (click)="closeVideoExport()">{{ 'common.close' | translate }}</button>
+          <button type="button" class="primary" (click)="videoExportStatus = 'configuring'">
+            {{ 'common.retry' | translate }}
+          </button>
         </footer>
       </ng-container>
     </section>
@@ -574,7 +645,7 @@
     *ngIf="pointContextMenu as pointMenu"
     class="point-context-menu"
     role="menu"
-    aria-label="Actions sur la géométrie"
+    aria-label="{{ 'object.geometry' | translate }}"
     [style.left.px]="pointMenu.left"
     [style.top.px]="pointMenu.top"
   >
@@ -584,7 +655,7 @@
       role="menuitem"
       (click)="insertGeometryPoint()"
     >
-      Insérer un point ici
+      {{ 'drawing.insertPoint' | translate }}
     </button>
     <button
       *ngIf="pointMenu.kind === 'point'"
@@ -592,7 +663,7 @@
       role="menuitem"
       (click)="requestRemoveGeometryPoint(pointMenu.pointId)"
     >
-      Supprimer ce sommet
+      {{ 'drawing.deleteVertex' | translate }}
     </button>
   </div>
   <div *ngIf="pointDeletionConfirmation" class="pivot-confirmation-backdrop" role="presentation">
@@ -602,11 +673,15 @@
       aria-modal="true"
       aria-labelledby="point-delete-title"
     >
-      <h2 id="point-delete-title">Supprimer ce point ?</h2>
-      <p>Les animations géométriques associées à ce point seront également supprimées.</p>
+      <h2 id="point-delete-title">{{ 'object.pointDeleteConfirm' | translate }}</h2>
+      <p>{{ 'object.pointDeleteWarning' | translate }}</p>
       <div class="pivot-confirmation-actions">
-        <button type="button" (click)="cancelPolylinePointDeletion()">Annuler</button>
-        <button type="button" class="danger" (click)="confirmPolylinePointDeletion()">Supprimer</button>
+        <button type="button" (click)="cancelPolylinePointDeletion()">
+          {{ 'common.cancel' | translate }}
+        </button>
+        <button type="button" class="danger" (click)="confirmPolylinePointDeletion()">
+          {{ 'common.delete' | translate }}
+        </button>
       </div>
     </section>
   </div>
@@ -621,14 +696,15 @@
       aria-modal="true"
       aria-labelledby="tangent-mode-title"
     >
-      <h2 id="tangent-mode-title">Modifier la liaison des tangentes ?</h2>
+      <h2 id="tangent-mode-title">{{ 'object.tangentConfirm' | translate }}</h2>
       <p>
-        Ce point possède des animations de tangente qui peuvent être affectées. Les images clés seront
-        conservées.
+        {{ 'object.tangentWarning' | translate }}
       </p>
       <div class="pivot-confirmation-actions">
-        <button type="button" (click)="cancelTangentModeChange()">Annuler</button>
-        <button type="button" class="primary" (click)="confirmTangentModeChange()">Continuer</button>
+        <button type="button" (click)="cancelTangentModeChange()">{{ 'common.cancel' | translate }}</button>
+        <button type="button" class="primary" (click)="confirmTangentModeChange()">
+          {{ 'common.continue' | translate }}
+        </button>
       </div>
     </section>
   </div>

@@ -185,6 +185,9 @@ try {
   await page.command('Page.enable');
   await page.command('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads });
   await page.command('Runtime.enable');
+  await page.command('Page.addScriptToEvaluateOnNewDocument', {
+    source: "localStorage.setItem('lae.languagePreference', 'fr')",
+  });
   await page.command('Page.navigate', { url: `http://127.0.0.1:${serverPort}` });
   await waitForApp(page);
 
@@ -196,6 +199,67 @@ try {
     page.evaluate(
       `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) throw new Error('Missing ${selector}'); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`,
     );
+  const projectBeforeLanguageSwitch = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { objectIds: app.project.objects.map(object => object.id), selection: [...app.selectedObjectIds], time: app.time, undoCount: app.undoHistory.length }; })()`,
+  );
+  for (const [language, expectedToolbar, expectedLayers, expectedInspector, expectedLoop] of [
+    ['en', 'New', 'LAYERS', 'Name', 'Loop'],
+    ['es', 'Nuevo', 'CAPAS', 'Nombre', 'Bucle'],
+    ['fr', 'Nouveau', 'CALQUES', 'Nom', 'Boucle'],
+  ]) {
+    await setSelect('.language-control select', language);
+    const state = await page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { preference: app.i18n.preference(), language: app.i18n.language(), toolbarText: document.querySelector('.topbar .toolbar')?.innerText ?? '', layersText: document.querySelector('.layers .panel-title')?.innerText ?? '', inspectorText: document.querySelector('.inspector')?.innerText ?? '', timelineText: document.querySelector('.timeline .transport')?.innerText ?? '', objectIds: app.project.objects.map(object => object.id), selection: [...app.selectedObjectIds], time: app.time, undoCount: app.undoHistory.length }; })()`,
+    );
+    assert.equal(state.language, language, `selecting ${language} updates the active UI language`);
+    assert.ok(
+      state.toolbarText.includes(expectedToolbar),
+      `${language} toolbar labels are visibly translated`,
+    );
+    assert.ok(state.layersText.includes(expectedLayers), `${language} layer panel is visibly translated`);
+    assert.ok(state.inspectorText.includes(expectedInspector), `${language} inspector is visibly translated`);
+    assert.ok(state.timelineText.includes(expectedLoop), `${language} timeline is visibly translated`);
+    assert.deepEqual(
+      state.objectIds,
+      projectBeforeLanguageSwitch.objectIds,
+      'language changes preserve project objects',
+    );
+    assert.deepEqual(
+      state.selection,
+      projectBeforeLanguageSwitch.selection,
+      'language changes preserve selection',
+    );
+    assert.equal(state.time, projectBeforeLanguageSwitch.time, 'language changes preserve playback time');
+    assert.equal(
+      state.undoCount,
+      projectBeforeLanguageSwitch.undoCount,
+      'language changes do not add history entries',
+    );
+  }
+  await setSelect('.language-control select', 'auto');
+  const automaticLanguage = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const candidates = [...navigator.languages, navigator.language].map(value => value.replaceAll('_', '-').split('-')[0].toLowerCase()); const detected = candidates.find(value => ['en', 'fr', 'es'].includes(value)) ?? 'en'; return { preference: app.i18n.preference(), language: app.i18n.language(), detected }; })()`,
+  );
+  assert.equal(automaticLanguage.preference, 'auto', 'Automatic remains the saved preference');
+  assert.equal(
+    automaticLanguage.language,
+    automaticLanguage.detected,
+    'Automatic follows the browser language in web mode',
+  );
+  await setSelect('.language-control select', 'fr');
+  const languagePreference = await page.evaluate(`localStorage.getItem('lae.languagePreference')`);
+  assert.equal(languagePreference, 'fr', 'manual language preference is stored outside project data');
+  const reloadFinished = page.waitForEvent('Page.loadEventFired');
+  await page.command('Page.reload');
+  await reloadFinished;
+  await waitForApp(page);
+  assert.deepEqual(
+    await page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { language: app.i18n.language(), preference: app.i18n.preference() }; })()`,
+    ),
+    { language: 'fr', preference: 'fr' },
+    'a manually selected language survives an application reload',
+  );
   await click('.video-export-trigger');
   const videoDialogState = await page.evaluate(
     `(async () => { const app = window.ng.getComponent(document.querySelector('lae-root')); for (let attempt = 0; attempt < 100 && app.videoToolsChecking; attempt++) await new Promise(resolve => setTimeout(resolve, 50)); const select = document.querySelector('.video-export-options select'); return { visible: Boolean(document.querySelector('.video-export-dialog')), selectedFormat: select?.value, formatOptions: [...(select?.options ?? [])].map(option => ({ value: option.value, selected: option.selected, text: option.textContent })), componentFormat: app.videoFormat, selectedResolution: document.querySelectorAll('.video-export-options select')[1]?.value, selectedFps: document.querySelectorAll('.video-export-options select')[2]?.value, browserFormats: app.browserVideoFormats, desktopMode: app.videoExportDesktopMode, encoderAvailable: app.videoTools?.available }; })()`,
@@ -213,7 +277,7 @@ try {
   await setSelect('.video-export-options select', 'mov');
   await setSelect('.video-export-options > label:nth-child(3) select', 'hd');
   await page.evaluate(
-    `(() => { const input = document.querySelector('[aria-label="Nom du fichier vidéo"]'); input.value = 'transparent prototype'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`,
+    `(() => { const input = document.querySelector('.video-export-filename input'); input.value = 'transparent prototype'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`,
   );
   assert.equal(
     await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).videoFileName`),

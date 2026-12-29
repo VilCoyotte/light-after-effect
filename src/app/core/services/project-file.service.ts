@@ -1,9 +1,11 @@
-import { Injectable } from '@angular/core';
+import { Injectable, inject } from '@angular/core';
 import type { Project } from '../models/project.model';
 import { parseProjectData } from '../models/project-migration';
+import { I18nService } from './i18n.service';
 
 @Injectable({ providedIn: 'root' })
 export class ProjectFileService {
+  private readonly i18n = inject(I18nService);
   async openProject(): Promise<Project | null> {
     const json = window.lae ? await window.lae.openProject() : await this.openFromBrowser();
     if (!json) return null;
@@ -26,9 +28,7 @@ export class ProjectFileService {
       const response = await fetch(frames[0]);
       this.download(await response.blob(), 'frame-000000.png');
     }
-    alert(
-      `Mode navigateur : seule la première image sur ${frames.length} a été téléchargée. L’export de séquence PNG complet est disponible en mode desktop.`,
-    );
+    alert(this.i18n.translate('errors.partialPng', { count: frames.length }));
   }
 
   private openFromBrowser(): Promise<string | null> {

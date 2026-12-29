@@ -1,6 +1,8 @@
 import { CommonModule } from '@angular/common';
-import { Component, EventEmitter, Input, Output } from '@angular/core';
+import { Component, EventEmitter, Input, Output, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { I18nService } from '../../core/services/i18n.service';
+import { TranslatePipe } from '../../core/services/translate.pipe';
 import type {
   AnimationAction,
   AnimationKind,
@@ -18,10 +20,11 @@ import { DEFAULT_TEXT_ANIMATION_SETTINGS } from '../../core/models/project.model
 @Component({
   selector: 'lae-inspector-panel',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, TranslatePipe],
   templateUrl: './inspector-panel.component.html',
 })
 export class InspectorPanelComponent {
+  private readonly i18n = inject(I18nService);
   @Input({ required: true }) project!: Project;
   @Input() selected: SceneObject | undefined;
   @Input() selectedObjects: SceneObject[] = [];
@@ -200,8 +203,8 @@ export class InspectorPanelComponent {
 
   geometryPointLabel(object: SceneObject, index: number): string {
     return object.kind === 'polyline' || object.kind === 'bezier' || object.kind === 'polygon'
-      ? `Point ${index + 1}`
-      : `Point ${String.fromCharCode(65 + index)}`;
+      ? this.i18n.translate('object.numberedPoint', { number: index + 1 })
+      : this.i18n.translate('object.letteredPoint', { letter: String.fromCharCode(65 + index) });
   }
 
   geometryPointIndex(object: SceneObject, pointId: string): number {
@@ -352,7 +355,11 @@ export class InspectorPanelComponent {
   }
 
   parameterName(kind: AnimationKind, index: number): string {
-    return kind === 'move' ? (index === 0 ? 'X' : 'Y') : `Échelle ${index === 0 ? 'X' : 'Y'}`;
+    return kind === 'move'
+      ? index === 0
+        ? 'X'
+        : 'Y'
+      : this.i18n.translate('object.scaleAxis', { axis: index === 0 ? 'X' : 'Y' });
   }
 
   configureAction(action: AnimationAction, kind: AnimationKind): void {
@@ -398,11 +405,11 @@ export class InspectorPanelComponent {
     if (action.kind !== 'point') return action.kind;
     const object = this.project.objects.find((item) => item.id === action.target);
     const index = object?.geometryPoints?.findIndex((point) => point.id === action.pointId) ?? -1;
-    if (!object || index < 0) return 'Animation du point';
+    if (!object || index < 0) return this.i18n.translate('object.pointAnimation');
     const propertyName = {
-      position: 'Position',
-      incomingTangent: 'Tangente entrante',
-      outgoingTangent: 'Tangente sortante',
+      position: this.i18n.translate('common.position'),
+      incomingTangent: this.i18n.translate('object.incoming'),
+      outgoingTangent: this.i18n.translate('object.outgoing'),
     }[action.property ?? 'position'];
     return `${this.geometryPointLabel(object, index)} · ${propertyName}`;
   }
