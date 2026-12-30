@@ -25,6 +25,8 @@ import { TutorialService } from './tutorial.service';
 export class TutorialOverlayComponent implements OnDestroy {
   readonly tutorial = inject(TutorialService);
   readonly i18n = inject(I18nService);
+  @Output() readonly createProject = new EventEmitter<void>();
+  @Output() readonly openProject = new EventEmitter<void>();
   @Output() readonly startTutorial = new EventEmitter<void>();
   @Output() readonly exploreDemo = new EventEmitter<void>();
   @Output() readonly exitTutorial = new EventEmitter<void>();
@@ -108,20 +110,28 @@ export class TutorialOverlayComponent implements OnDestroy {
     });
   }
 
-  dismissWelcome(): void {
+  private saveStartupPreference(): void {
     if (this.dontShowAgain) this.tutorial.setWelcomeEnabled(false);
-    this.tutorial.skipWelcome();
+  }
+
+  beginCreateProject(): void {
+    this.saveStartupPreference();
+    this.createProject.emit();
+  }
+
+  beginOpenProject(): void {
+    this.saveStartupPreference();
+    this.openProject.emit();
   }
 
   beginTutorial(): void {
-    if (this.dontShowAgain) this.tutorial.setWelcomeEnabled(false);
+    this.saveStartupPreference();
     this.tutorial.skipWelcome();
     this.startTutorial.emit();
   }
 
   beginExplore(): void {
-    if (this.dontShowAgain) this.tutorial.setWelcomeEnabled(false);
-    this.tutorial.skipWelcome();
+    this.saveStartupPreference();
     this.exploreDemo.emit();
   }
 

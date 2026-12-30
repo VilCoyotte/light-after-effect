@@ -379,7 +379,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     }
   }
 
-  setTutorialWelcomePreference(event: Event): void {
+  setStartupScreenPreference(event: Event): void {
     this.tutorial.setWelcomeEnabled((event.currentTarget as HTMLInputElement).checked);
   }
 
@@ -407,9 +407,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.transactionSnapshot = null;
   }
 
-  async openShowcase(): Promise<void> {
+  async openShowcase(): Promise<boolean> {
     if (this.tutorial.active()) this.exitTutorial();
-    if (this.dirty && !confirm(this.i18n.translate('project.unsaved'))) return;
+    if (this.dirty && !confirm(this.i18n.translate('project.unsaved'))) return false;
     this.setPointEditing(false);
     this.project = this.localizedShowcase();
     this.selectedId = 'title';
@@ -422,6 +422,19 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.fit();
     await this.renderer.prepareImages(this.project);
     this.render();
+    return true;
+  }
+
+  createProjectFromStartup(): void {
+    if (this.newProject()) this.tutorial.skipWelcome();
+  }
+
+  async openProjectFromStartup(): Promise<void> {
+    if (await this.open()) this.tutorial.skipWelcome();
+  }
+
+  async openShowcaseFromStartup(): Promise<void> {
+    if (await this.openShowcase()) this.tutorial.skipWelcome();
   }
 
   startTutorial(): void {
@@ -437,9 +450,6 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   restartTutorial(): void {
     this.tutorial.start();
     this.changeDetector.detectChanges();
-  }
-  async exploreDemoFromWelcome(): Promise<void> {
-    await this.openShowcase();
   }
   toggleGrid(): void {
     this.gridVisible = !this.gridVisible;
@@ -5794,9 +5804,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     return action;
   }
 
-  newProject() {
+  newProject(): boolean {
     if (this.tutorial.active()) this.exitTutorial();
-    if (this.dirty && !confirm(this.i18n.translate('project.unsaved'))) return;
+    if (this.dirty && !confirm(this.i18n.translate('project.unsaved'))) return false;
     this.setPointEditing(false);
     this.objectClipboard = null;
     this.selectedGeometryPointId = null;
@@ -5810,13 +5820,14 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.clearManualGuides();
     this.changed();
     this.fit();
+    return true;
   }
-  async open() {
+  async open(): Promise<boolean> {
     if (this.tutorial.active()) this.exitTutorial();
-    if (this.dirty && !confirm(this.i18n.translate('project.unsaved'))) return;
+    if (this.dirty && !confirm(this.i18n.translate('project.unsaved'))) return false;
     try {
       const project = await this.projectFiles.openProject();
-      if (!project) return;
+      if (!project) return false;
       this.setPointEditing(false);
       this.selectedGeometryPointId = null;
       this.clearManualGuides();
@@ -5836,9 +5847,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       this.historySnapshot = this.serializeProject();
       this.historySelectionSnapshot = [...this.selectedObjectIds];
       this.fit();
+      return true;
     } catch (error) {
       console.error('Unable to open the project.', error);
       alert(this.i18n.translate('errors.load'));
+      return false;
     }
   }
   async save() {

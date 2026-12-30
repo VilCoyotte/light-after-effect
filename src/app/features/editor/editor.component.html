@@ -182,12 +182,12 @@
           </button>
           <label
             ><input
-              data-startup-preference="tutorial-welcome"
+              data-startup-preference="startup-screen"
               type="checkbox"
               [checked]="tutorial.welcomeEnabled()"
-              (change)="setTutorialWelcomePreference($event)"
+              (change)="setStartupScreenPreference($event)"
             />
-            {{ 'tutorial.welcome.showAtStartup' | translate }}</label
+            {{ 'settings.showStartupScreen' | translate }}</label
           >
           <label
             ><input
@@ -872,8 +872,10 @@
     </section>
   </div>
   <lae-tutorial-overlay
+    (createProject)="createProjectFromStartup()"
+    (openProject)="openProjectFromStartup()"
     (startTutorial)="startTutorial()"
-    (exploreDemo)="exploreDemoFromWelcome()"
+    (exploreDemo)="openShowcaseFromStartup()"
     (exitTutorial)="exitTutorial()"
     (restartTutorial)="restartTutorial()"
   />

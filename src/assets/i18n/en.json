@@ -125,7 +125,8 @@
     "english": "English",
     "french": "Français",
     "spanish": "Español",
-    "loadShowcaseAtStartup": "Load example project at startup"
+    "loadShowcaseAtStartup": "Load example project at startup",
+    "showStartupScreen": "Show startup screen at launch"
   },
   "project": {
     "new": "New project",
@@ -526,12 +527,14 @@
     },
     "welcome": {
       "title": "Welcome to Light After Effect",
-      "body": "Take a guided tour of the editor. It explains the interface without changing project data. The example project is available from Help.",
-      "start": "Start the tutorial",
-      "explore": "Open the example project",
-      "later": "Not now",
-      "dontShow": "Do not show at startup",
-      "showAtStartup": "Show welcome at startup"
+      "dontShow": "Do not show this startup screen again",
+      "chooseAction": "Choose what you would like to do.",
+      "primaryActions": "Start a project",
+      "newProject": "Create a new project",
+      "openProject": "Open an existing project",
+      "secondaryActions": "Other ways to get started",
+      "openExample": "Open example project",
+      "startTour": "Start guided tour"
     },
     "progress": "Chapter {{current}} of {{total}}",
     "previous": "Previous",

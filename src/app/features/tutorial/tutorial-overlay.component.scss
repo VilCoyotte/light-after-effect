@@ -54,6 +54,72 @@
   inset: 50% auto auto 50%;
   transform: translate(-50%, -50%);
 }
+.welcome-primary-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.welcome-action {
+  display: flex;
+  min-width: 0;
+  min-height: 92px;
+  padding: 12px;
+  border: 1px solid #65ddd0;
+  border-radius: 8px;
+  background: #65ddd0;
+  color: #061b1b;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  text-align: center;
+  font-size: 15px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.welcome-action svg {
+  width: 32px;
+  height: 32px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.welcome-secondary-actions {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid #3b4657;
+}
+.welcome-secondary-title {
+  display: block;
+  margin-bottom: 8px;
+  color: #aab8ca;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.welcome-secondary-actions .tutorial-actions button {
+  display: inline-flex;
+  min-height: 38px;
+  align-items: center;
+  gap: 8px;
+}
+.welcome-secondary-actions svg {
+  width: 22px;
+  height: 22px;
+  flex: 0 0 22px;
+  fill: none;
+  stroke: #77ded3;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.welcome-card button:focus-visible {
+  outline: 2px solid #77ded3;
+  outline-offset: 2px;
+}
 .tutorial-brand {
   color: #77ded3;
   font-weight: 750;
@@ -161,6 +227,17 @@
   height: 72px;
 }
 @media (max-width: 600px) {
+  .welcome-card {
+    overflow-y: auto;
+  }
+  .welcome-primary-actions {
+    grid-template-columns: 1fr;
+  }
+  .welcome-action {
+    min-height: 68px;
+    flex-direction: row;
+    text-align: left;
+  }
   .step-card {
     top: auto !important;
     left: 16px !important;

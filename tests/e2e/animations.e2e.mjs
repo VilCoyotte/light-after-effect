@@ -83,8 +83,11 @@ class DevToolsPage {
     this.socket.send(JSON.stringify({ id, method, params }));
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
+        const context = this.pending.get(id)?.context;
         this.pending.delete(id);
-        reject(new Error(`Timed out waiting for DevTools command ${method}.`));
+        reject(
+          new Error(`Timed out waiting for DevTools command ${method}${context ? `: ${context}` : ''}.`),
+        );
       }, 60000);
       this.pending.set(id, {
         method,
@@ -309,7 +312,7 @@ try {
       await openHelpMenuItem('[data-help-action="tutorial"]');
       await mouseClick('[data-help-action="tutorial"]');
     } else {
-      await mouseClick('[data-tutorial-action="welcome-start"]');
+      await mouseClick('[data-startup-action="tour"]');
     }
     const initial = await page.evaluate(
       `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const next = document.querySelector('[data-tutorial-action="next"]'); const focus = document.querySelector('.tutorial-focus'); return { active: app.tutorial.active(), steps: app.tutorial.stepCount, target: focus?.getBoundingClientRect().width ?? 0, nextVisible: Boolean(next && next.getBoundingClientRect().width > 0 && !next.disabled) }; })()`,
@@ -380,18 +383,34 @@ try {
 
   await waitForEditorState(
     `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.i18n.language() === 'fr' && app.project.name === 'Nouveau projet' && app.tutorial.welcomeOpen(); })()`,
-    'the first-use tutorial welcome is ready',
+    'the startup screen appears on first use',
   );
   const welcome = await page.evaluate(
-    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { open: app.tutorial.welcomeOpen(), name: app.project.name, size: [app.project.width, app.project.height], duration: app.project.duration, count: app.project.objects.length, actions: app.project.actions.length, loadShowcase: app.loadShowcaseAtStartup, tutorialPreference: app.tutorial.welcomeEnabled() }; })()`,
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const card = document.querySelector('.welcome-card'); const illustration = document.querySelector('.welcome-preview').getBoundingClientRect(); const actions = [...document.querySelectorAll('[data-startup-action]')]; return { open: app.tutorial.welcomeOpen(), name: app.project.name, size: [app.project.width, app.project.height], duration: app.project.duration, count: app.project.objects.length, animations: app.project.actions.length, loadShowcase: app.loadShowcaseAtStartup, startupPreference: app.tutorial.welcomeEnabled(), cardOverflow: card.scrollWidth > card.clientWidth, illustrationVisible: illustration.width > 0 && illustration.height > 0, actions: actions.map(item => ({ id: item.dataset.startupAction, label: item.innerText.trim(), width: item.getBoundingClientRect().width, height: item.getBoundingClientRect().height, visible: item.getBoundingClientRect().width > 0 })) }; })()`,
   );
-  assert.equal(welcome.open, true, 'the existing tutorial welcome remains available on first use');
+  assert.equal(welcome.open, true, 'the startup screen appears by default');
   assert.deepEqual(welcome.size, [1920, 1080]);
   assert.equal(welcome.duration, 10, 'the blank project retains the standard composition duration');
   assert.equal(welcome.count, 0, 'startup is blank by default');
-  assert.equal(welcome.actions, 0, 'the blank startup project has no animations');
+  assert.equal(welcome.animations, 0, 'the blank startup project has no animations');
   assert.equal(welcome.loadShowcase, false, 'the example startup preference defaults to off');
-  assert.equal(welcome.tutorialPreference, true, 'the tutorial welcome preference remains independent');
+  assert.equal(welcome.startupPreference, true, 'the startup screen preference defaults to on');
+  assert.equal(welcome.cardOverflow, false, 'the startup screen fits its available width');
+  assert.equal(welcome.illustrationVisible, true, 'the existing startup illustration remains visible');
+  assert.deepEqual(
+    welcome.actions.map((action) => action.id),
+    ['new-project', 'open-project', 'example', 'tour'],
+  );
+  assert.ok(
+    welcome.actions.every(
+      (action) => action.visible && action.label && action.width > 0 && action.height > 0,
+    ),
+  );
+  assert.deepEqual(
+    await page.evaluate(`Boolean(document.querySelector('[data-tutorial-action="welcome-later"]'))`),
+    false,
+    'the obsolete Later command is not rendered',
+  );
 
   await visitGuidedTour(false);
   await openHelpMenuItem('[data-help-action="demo"]');
@@ -446,18 +465,91 @@ try {
   );
   assert.equal(await page.evaluate('window.__exampleConfirmCount'), 2);
 
+  await reloadEditor();
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen()`,
+    'the enabled startup screen returns after reload',
+  );
+  await mouseClick('[data-tutorial-action="dont-show-startup"]');
+  await mouseClick('[data-startup-action="new-project"]');
+  await waitForEditorState(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return !app.tutorial.welcomeOpen() && app.project.objects.length === 0; })()`,
+    'Create a new project closes the startup screen and opens a blank project',
+  );
+  assert.equal(
+    await page.evaluate(`localStorage.getItem('lae.tutorialWelcomeEnabled')`),
+    'false',
+    'the startup screen preference is saved when requested from the screen',
+  );
+  await reloadEditor();
+  await waitForEditorState(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return !app.tutorial.welcomeOpen() && app.project.objects.length === 0; })()`,
+    'the disabled startup screen leaves a blank project ready to edit',
+  );
+  await openHelpMenuItem('[data-startup-preference="startup-screen"]');
+  await mouseClick('[data-startup-preference="startup-screen"]');
+  assert.equal(await page.evaluate(`localStorage.getItem('lae.tutorialWelcomeEnabled')`), 'true');
+  await reloadEditor();
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen()`,
+    'the startup screen can be re-enabled from Help preferences',
+  );
+  await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); window.__startupOriginalOpenProject = app.projectFiles.openProject.bind(app.projectFiles); window.__startupOpenResult = null; app.projectFiles.openProject = async () => { window.__startupOpenResult = 'cancelled'; return null; }; })()`,
+  );
+  await mouseClick('[data-startup-action="open-project"]');
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen() && window.__startupOpenResult === 'cancelled'`,
+    'cancelling the file picker leaves the startup screen available',
+  );
+  await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); app.projectFiles.openProject = window.__startupOriginalOpenProject; })()`,
+  );
+  await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); window.__startupOpenResult = null; app.projectFiles.openProject = async () => { window.__startupOpenResult = 'error'; throw new Error('test open error'); }; window.__startupOpenAlertCount = 0; window.__startupOriginalAlert = window.alert; window.alert = () => { window.__startupOpenAlertCount += 1; }; })()`,
+  );
+  await mouseClick('[data-startup-action="open-project"]');
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen() && window.__startupOpenResult === 'error' && window.__startupOpenAlertCount === 1`,
+    'an opening error is reported without closing the startup screen',
+  );
+  await page.evaluate('window.alert = window.__startupOriginalAlert');
+
+  await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); app.projectFiles.openProject = async () => { window.__startupOpenResult = 'success'; return { ...app.project, name: 'Opened from startup screen' }; }; })()`,
+  );
+  await mouseClick('[data-startup-action="open-project"]');
+  await waitForEditorState(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return window.__startupOpenResult === 'success' && app.project.name === 'Opened from startup screen' && !app.tutorial.welcomeOpen(); })()`,
+    'a successfully opened project closes the startup screen',
+  );
+  await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); app.projectFiles.openProject = window.__startupOriginalOpenProject; })()`,
+  );
+
+  await reloadEditor();
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen()`,
+    'the startup screen remains enabled after opening a project',
+  );
+  await mouseClick('[data-startup-action="example"]');
+  await waitForEditorState(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.project.objects.length >= 50 && !app.tutorial.welcomeOpen() && !app.tutorial.active(); })()`,
+    'the example action loads the example without launching the guided tour',
+  );
+
   const startupPreferences = async () =>
     page.evaluate(
       `(() => ({ welcome: localStorage.getItem('lae.tutorialWelcomeEnabled'), showcase: localStorage.getItem('lae.loadShowcaseAtStartup') }))()`,
     );
   await openHelpMenuItem('[data-startup-preference="showcase"]');
-  await mouseClick('[data-startup-preference="tutorial-welcome"]');
+  await mouseClick('[data-startup-preference="startup-screen"]');
   await mouseClick('[data-startup-preference="showcase"]');
   assert.deepEqual(await startupPreferences(), { welcome: 'false', showcase: 'true' });
   await reloadEditor();
   await waitForEditorState(
     `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.project.objects.length >= 50 && !app.tutorial.welcomeOpen(); })()`,
-    'the example preference loads the example while the disabled tutorial welcome stays hidden',
+    'the example preference loads the example while the disabled startup screen stays hidden',
   );
   await openHelpMenuItem('[data-startup-preference="showcase"]');
   await mouseClick('[data-startup-preference="showcase"]');
@@ -465,37 +557,41 @@ try {
   await reloadEditor();
   await waitForEditorState(
     `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.i18n.language() === 'fr' && app.project.name === 'Nouveau projet' && app.project.objects.length === 0 && !app.tutorial.welcomeOpen(); })()`,
-    'disabling the example preference restores blank startup independently of the hidden tutorial welcome',
+    'disabling the example preference restores blank startup independently of the hidden startup screen',
   );
-  await openHelpMenuItem('[data-startup-preference="tutorial-welcome"]');
-  await mouseClick('[data-startup-preference="tutorial-welcome"]');
+  await openHelpMenuItem('[data-startup-preference="startup-screen"]');
+  await mouseClick('[data-startup-preference="startup-screen"]');
   await reloadEditor();
   await waitForEditorState(
     `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.project.objects.length === 0 && app.tutorial.welcomeOpen(); })()`,
-    'enabling the tutorial welcome does not load the example project',
+    'enabling the startup screen does not load the example project',
   );
-  await mouseClick('[data-tutorial-action="welcome-later"]');
+  await mouseClick('[data-startup-action="example"]');
   await waitForEditorState(
-    `!window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen() && !document.querySelector('.welcome-backdrop')`,
-    'the welcome overlay has closed before opening Help',
+    `window.ng.getComponent(document.querySelector('lae-root')).project.objects.length >= 50 && !window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen()`,
+    'the example start action closes the startup screen',
   );
-  await openHelpMenuItem('[data-startup-preference="tutorial-welcome"]');
-  await mouseClick('[data-startup-preference="tutorial-welcome"]');
+  await openHelpMenuItem('[data-startup-preference="startup-screen"]');
+  await mouseClick('[data-startup-preference="startup-screen"]');
   await mouseClick('[data-startup-preference="showcase"]');
   assert.deepEqual(await startupPreferences(), { welcome: 'false', showcase: 'true' });
   await reloadEditor();
   await waitForEditorState(
     `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.project.objects.length >= 50 && !app.tutorial.welcomeOpen(); })()`,
-    'the startup example preference works without enabling the tutorial welcome',
+    'the startup example preference works independently from the startup screen',
   );
-  await openHelpMenuItem('[data-startup-preference="tutorial-welcome"]');
-  await mouseClick('[data-startup-preference="tutorial-welcome"]');
+  await openHelpMenuItem('[data-startup-preference="startup-screen"]');
+  await mouseClick('[data-startup-preference="startup-screen"]');
   await reloadEditor();
   await waitForEditorState(
     `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.project.objects.length >= 50 && app.tutorial.welcomeOpen(); })()`,
-    'enabling the tutorial welcome does not change the enabled example preference',
+    'showing the startup screen does not change the enabled example preference',
   );
-  await mouseClick('[data-tutorial-action="welcome-later"]');
+  await mouseClick('[data-startup-action="example"]');
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).project.objects.length >= 50 && !window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen()`,
+    'the final example remains available from the startup screen',
+  );
 
   const projectBeforeLanguageSwitch = await page.evaluate(
     `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { objectIds: app.project.objects.map(object => object.id), selection: [...app.selectedObjectIds], time: app.time, undoCount: app.undoHistory.length }; })()`,
@@ -567,7 +663,11 @@ try {
     true,
     'the welcome prompt remains enabled after dismissing it temporarily',
   );
-  await click('[data-tutorial-action="welcome-later"]');
+  await click('[data-startup-action="example"]');
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).project.objects.length >= 50 && !window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen()`,
+    'the startup screen closes through its example action',
+  );
   assert.deepEqual(
     await page.evaluate(
       `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { language: app.i18n.language(), preference: app.i18n.preference() }; })()`,
@@ -854,7 +954,14 @@ try {
     });
   };
 
-  await click('.topbar button[title="Nouveau projet"]');
+  if (
+    await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen()`)
+  ) {
+    await page.evaluate('window.confirm = () => true');
+    await click('[data-startup-action="new-project"]');
+  } else {
+    await click('.topbar button[title="Nouveau projet"]');
+  }
   await page.evaluate(
     `(() => { const buttons = [...document.querySelectorAll('.topbar button')]; buttons.find(b => b.textContent.trim() === 'T Texte').click(); })()`,
   );
@@ -862,25 +969,10 @@ try {
 
   state = await appState();
   const firstLayerId = state.selectedId;
-  await delay(100);
-  if (
-    await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen()`)
-  ) {
-    await clickAt('[data-tutorial-action="welcome-later"]');
-  }
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (!(await page.evaluate(`Boolean(document.querySelector('.welcome-backdrop'))`))) break;
-    await delay(20);
-  }
-  assert.equal(
-    await page.evaluate(`Boolean(document.querySelector('.welcome-backdrop'))`),
-    false,
-    'the welcome backdrop leaves the DOM after the visible welcome button is clicked',
-  );
   assert.equal(
     await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen()`),
     false,
-    'the startup welcome overlay is dismissed through its visible button before layer interaction',
+    'the startup screen was closed before layer interaction',
   );
   const visibilityRenderPoint = await page.evaluate(
     `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.project.objects.find(item => item.id === ${JSON.stringify(firstLayerId)}); const bounds = app.renderer.getObjectScreenBounds(object); const extracted = app.renderer.app.renderer.extract.canvas({ target: app.renderer.app.stage }); const pixels = extracted.getContext('2d').getImageData(0, 0, extracted.width, extracted.height).data; for (let y = Math.max(0, Math.ceil(bounds.top + 4)); y < Math.min(extracted.height, Math.floor(bounds.bottom - 4)); y++) for (let x = Math.max(0, Math.ceil(bounds.left + 4)); x < Math.min(extracted.width, Math.floor(bounds.right - 4)); x++) { const alpha = pixels[(y * extracted.width + x) * 4 + 3]; if (alpha > 0) return { x, y, alpha }; } throw new Error('The created text has no rendered pixels inside its bounds'); })()`,
