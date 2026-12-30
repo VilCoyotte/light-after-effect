@@ -37,6 +37,9 @@ const animationKinds = new Set<AnimationAction['kind']>([
   'stroke',
   'textProgress',
   'pathProgress',
+  'textPathOffset',
+  'textPathDistance',
+  'textPathSpacing',
   'point',
 ]);
 
@@ -117,6 +120,15 @@ export function parseProjectData(value: unknown): Project {
     )
   ) {
     throw new Error('A text progress animation refers to a non-text scene object.');
+  }
+  if (
+    parsedActions.some(
+      (action) =>
+        ['textPathOffset', 'textPathDistance', 'textPathSpacing'].includes(action.kind) &&
+        objectsById.get(action.target)?.kind !== 'text',
+    )
+  ) {
+    throw new Error('A text-on-path animation refers to a non-text scene object.');
   }
   const handlesByPoint = new Map(
     parsedObjects.map((object) => [
@@ -232,6 +244,25 @@ function isSceneObject(value: unknown): value is SceneObject {
     (value['textAnimation'] !== undefined &&
       (value['kind'] !== 'text' || !isTextAnimationSettings(value['textAnimation']))) ||
     (value['textProgress'] !== undefined && value['kind'] !== 'text')
+  )
+    return false;
+  if (
+    (value['textPathTargetId'] !== undefined && typeof value['textPathTargetId'] !== 'string') ||
+    (value['textPathAlignment'] !== undefined &&
+      !['start', 'center', 'end'].includes(value['textPathAlignment'] as string)) ||
+    [value['textPathOffset'], value['textPathDistance'], value['textPathSpacing']].some(
+      (field) => field !== undefined && !isFiniteNumber(field),
+    ) ||
+    (value['textPathReverse'] !== undefined && typeof value['textPathReverse'] !== 'boolean') ||
+    ([
+      value['textPathTargetId'],
+      value['textPathAlignment'],
+      value['textPathOffset'],
+      value['textPathDistance'],
+      value['textPathSpacing'],
+      value['textPathReverse'],
+    ].some((field) => field !== undefined) &&
+      value['kind'] !== 'text')
   )
     return false;
   if (value['fontFamily'] !== undefined && typeof value['fontFamily'] !== 'string') return false;
@@ -356,14 +387,19 @@ function validateGroupHierarchy(objects: readonly SceneObject[]): void {
 function validatePathReferences(objects: readonly SceneObject[]): void {
   const byId = new Map(objects.map((object) => [object.id, object]));
   for (const object of objects) {
-    if (!object.pathTargetId) continue;
-    const target = byId.get(object.pathTargetId);
-    if (
-      target?.id === object.id ||
-      !target ||
-      !['line', 'arrow', 'polyline', 'bezier', 'circle', 'rect', 'triangle', 'polygon'].includes(target.kind)
-    ) {
-      throw new Error(`Object « ${object.name} » refers to an invalid path support.`);
+    for (const targetId of [object.pathTargetId, object.textPathTargetId]) {
+      if (!targetId) continue;
+      const target = byId.get(targetId);
+      if (
+        target?.id === object.id ||
+        !target ||
+        !['line', 'arrow', 'polyline', 'bezier', 'circle', 'rect', 'triangle', 'polygon'].includes(
+          target.kind,
+        ) ||
+        (object.textPathTargetId === targetId && object.kind !== 'text')
+      ) {
+        throw new Error(`Object « ${object.name} » refers to an invalid path support.`);
+      }
     }
   }
   const complete = new Set<string>();
@@ -373,7 +409,7 @@ function validatePathReferences(objects: readonly SceneObject[]): void {
     if (visiting.has(id)) throw new Error('Project contains a cyclic path dependency.');
     visiting.add(id);
     const object = byId.get(id);
-    for (const dependency of [object?.parentId, object?.pathTargetId]) {
+    for (const dependency of [object?.parentId, object?.pathTargetId, object?.textPathTargetId]) {
       if (dependency && byId.has(dependency)) visit(dependency);
     }
     visiting.delete(id);
@@ -606,7 +642,10 @@ function parseCurrentAction(value: unknown, projectDuration: number): AnimationA
     action.kind !== 'stroke' &&
     action.kind !== 'textProgress' &&
     action.kind !== 'zIndex' &&
-    action.kind !== 'pathProgress'
+    action.kind !== 'pathProgress' &&
+    action.kind !== 'textPathOffset' &&
+    action.kind !== 'textPathDistance' &&
+    action.kind !== 'textPathSpacing'
   ) {
     return {
       id: action.id,

@@ -43,6 +43,71 @@ test('older projects default missing object visibility to active', () => {
   assert.equal(project.objects[0]?.visible, true);
 });
 
+test('Text on Path configuration and its ordinary keyframed properties survive project parsing', () => {
+  const support = {
+    ...legacyTriangle(),
+    id: 'text-path-support',
+    kind: 'line',
+    width: 200,
+    height: 1,
+    geometryPoints: [
+      { id: 'path-start', x: 0, y: 0 },
+      { id: 'path-end', x: 200, y: 0 },
+    ],
+  };
+  const text = {
+    ...legacyTriangle(),
+    id: 'text-path-object',
+    kind: 'text',
+    text: 'Le Haricot Spatial',
+    textPathTargetId: support.id,
+    textPathAlignment: 'end',
+    textPathOffset: -25,
+    textPathDistance: 12,
+    textPathSpacing: 3,
+    textPathReverse: true,
+  };
+  const project = parseProjectData({
+    ...baseProject,
+    version: 4,
+    objects: [support, text],
+    actions: [
+      {
+        id: 'text-path-spacing-action',
+        target: text.id,
+        kind: 'textPathSpacing',
+        start: 0,
+        duration: 2,
+        from: [3],
+        to: [8],
+        ease: 'linear',
+        locked: false,
+        keyframes: [
+          { id: 'text-spacing-start', time: 0, value: [3] },
+          { id: 'text-spacing-end', time: 2, value: [8] },
+        ],
+      },
+    ],
+  });
+
+  assert.equal(project.objects[1]?.textPathTargetId, support.id);
+  assert.equal(project.objects[1]?.textPathAlignment, 'end');
+  assert.equal(project.objects[1]?.textPathOffset, -25);
+  assert.equal(project.objects[1]?.textPathDistance, 12);
+  assert.equal(project.objects[1]?.textPathSpacing, 3);
+  assert.equal(project.objects[1]?.textPathReverse, true);
+  assert.equal(project.actions[0]?.kind, 'textPathSpacing');
+  if (project.actions[0]?.kind === 'textPathSpacing') {
+    assert.deepEqual(
+      project.actions[0].keyframes.map((frame) => [frame.time, frame.value[0]]),
+      [
+        [0, 3],
+        [2, 8],
+      ],
+    );
+  }
+});
+
 test('follow-path associations and progress tracks persist, including after detaching a path', () => {
   const support = {
     ...legacyTriangle(),

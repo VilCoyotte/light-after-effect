@@ -24,6 +24,9 @@ const animatedProperties: Record<AnimationKind, readonly string[]> = {
   stroke: ['strokeProgress'],
   textProgress: ['textProgress'],
   pathProgress: ['pathProgress'],
+  textPathOffset: ['textPathOffset'],
+  textPathDistance: ['textPathDistance'],
+  textPathSpacing: ['textPathSpacing'],
 };
 
 function propertiesFor(action: AnimationAction | AnimationInterval): readonly string[] {

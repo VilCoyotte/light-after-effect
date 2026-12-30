@@ -16,7 +16,12 @@ import { evaluateScene } from '../animation/animation-evaluator';
 import type { DrawingPoint, DrawingPreview } from './shape-drawing';
 import { localPointToWorld, pivotLocal, pivotWorld, worldPointToLocal } from './pivot-transform';
 import { visibleStrokePath } from './stroke-geometry';
-import { isClosedPathSupport, isPathSupport, pathPointsForObject } from '../animation/path-geometry';
+import {
+  createFollowPathSampler,
+  isClosedPathSupport,
+  isPathSupport,
+  pathPointsForObject,
+} from '../animation/path-geometry';
 import { segmentTextUnits, textUnitProgress, textUnitRanks } from './text-unit-layout';
 import { DEFAULT_TEXT_ANIMATION_SETTINGS } from '../../core/models/project.model';
 import type { PerformanceFrameInput } from '../../core/services/performance-diagnostics';
@@ -31,6 +36,10 @@ type DisplayRecord = {
   imageSrc?: string;
   textUnits?: TextUnitDisplay[];
   textUnitCacheKey?: string;
+  textPathGlyphs?: TextPathGlyph[];
+  textPathCacheKey?: string;
+  textPathUnitCount?: number;
+  textPathTooLong?: boolean;
 };
 
 type TextUnitDisplay = {
@@ -39,6 +48,14 @@ type TextUnitDisplay = {
   mask: Graphics;
   centerX: number;
   centerY: number;
+};
+
+type TextPathGlyph = {
+  container: Container;
+  text: PixiText;
+  startAdvance: number;
+  endAdvance: number;
+  unitIndex: number;
 };
 
 export interface VideoFrameSession {
@@ -498,7 +515,9 @@ export class PixiSceneRenderer {
     );
     if (selected.length > 1 || selected[0]?.kind === 'group') this.drawCollectiveSelection(selected);
     else this.drawSelection(selected[0]?.visible ? selected[0] : undefined, selectedGeometryPointId);
-    const selectedPathId = selected.find((object) => object.pathTargetId)?.pathTargetId;
+    const selectedPathId =
+      selected.find((object) => object.pathTargetId)?.pathTargetId ??
+      selected.find((object) => object.textPathTargetId)?.textPathTargetId;
     this.drawPathSelectionOverlay(this.pathSelectionHoverId ?? selectedPathId ?? null);
     this.drawSelectionMarquee();
     this.drawDrawingPreview();
@@ -938,8 +957,17 @@ export class PixiSceneRenderer {
         record.text.style = this.createTextStyle(object);
         record.textStyleKey = styleKey;
         this.clearTextUnits(record);
+        this.clearTextPathGlyphs(record);
       }
       record.text.position.set(object.width / 2, object.height / 2);
+      const pathSupport = object.textPathTargetId
+        ? this.currentScene.find((item) => item.id === object.textPathTargetId)
+        : undefined;
+      if (pathSupport && isPathSupport(pathSupport) && this.updateTextPath(record, object, pathSupport)) {
+        record.text.visible = false;
+        return;
+      }
+      this.clearTextPathGlyphs(record);
       this.updateTextUnits(record, object);
     } else if (record.sprite) {
       record.sprite.width = object.width;
@@ -1317,6 +1345,145 @@ export class PixiSceneRenderer {
       unit.container.rotation =
         settings.effect === 'rotation' ? (settings.rotationStart * Math.PI * hidden) / 180 : 0;
     });
+  }
+
+  private updateTextPath(record: DisplayRecord, object: SceneObject, support: SceneObject): boolean {
+    if (!record.text || /[\r\n]/u.test(object.text)) {
+      record.textPathTooLong = false;
+      return false;
+    }
+    const pathSampler = createFollowPathSampler(support);
+    const pathLength = pathSampler?.length ?? 0;
+    if (!pathSampler || pathLength <= 1e-8) {
+      record.textPathTooLong = false;
+      return false;
+    }
+    const settings = { ...DEFAULT_TEXT_ANIMATION_SETTINGS, ...object.textAnimation };
+    const cacheKey = JSON.stringify([object.text, record.textStyleKey, settings.unit]);
+    if (record.textPathCacheKey !== cacheKey) {
+      this.clearTextPathGlyphs(record);
+      const style = record.text.style;
+      const graphemes = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(object.text)];
+      const layouts = segmentTextUnits([object.text], settings.unit);
+      const glyphUnits: number[] = [];
+      const advances: Array<{ start: number; end: number }> = [];
+      let previousAdvance = 0;
+      for (const part of graphemes) {
+        const end = part.index + part.segment.length;
+        const measured = CanvasTextMetrics.measureText(
+          object.text.slice(0, end),
+          style,
+          undefined,
+          false,
+        ).width;
+        advances.push({ start: previousAdvance, end: measured });
+        previousAdvance = measured;
+        const layoutIndex = layouts.findIndex((layout) =>
+          layout.segments.some((segment) => part.index < segment.end && end > segment.start),
+        );
+        const priorLayout = [...layouts.keys()]
+          .reverse()
+          .find((index) => layouts[index]!.segments.some((segment) => segment.end <= part.index));
+        glyphUnits.push(layoutIndex >= 0 ? layoutIndex : (priorLayout ?? 0));
+      }
+      record.textPathGlyphs = graphemes.map((part, index) => {
+        const container = new Container();
+        const text = new PixiText({ text: part.segment, style });
+        text.anchor.set(0.5);
+        container.addChild(text);
+        record.container.addChild(container);
+        return {
+          container,
+          text,
+          startAdvance: advances[index]!.start,
+          endAdvance: advances[index]!.end,
+          unitIndex: glyphUnits[index] ?? 0,
+        };
+      });
+      record.textPathUnitCount = Math.max(1, layouts.length);
+      record.textPathCacheKey = cacheKey;
+    }
+
+    const glyphs = record.textPathGlyphs ?? [];
+    if (glyphs.length === 0) return false;
+    const reverse = object.textPathReverse ?? false;
+    const scaleX = Math.abs(object.scaleX);
+    const textWidth =
+      glyphs.at(-1)!.endAdvance * scaleX + (glyphs.length - 1) * (object.textPathSpacing ?? 0);
+    record.textPathTooLong = isClosedPathSupport(support) && textWidth > pathLength + 1e-6;
+    let anchorDistance: number;
+    switch (object.textPathAlignment ?? 'center') {
+      case 'start':
+        anchorDistance = 0;
+        break;
+      case 'end':
+        anchorDistance = pathLength - textWidth;
+        break;
+      default:
+        anchorDistance = (pathLength - textWidth) / 2;
+    }
+    const offsetDistance = ((object.textPathOffset ?? 0) / 100) * pathLength;
+    const distanceFromPath = object.textPathDistance ?? 0;
+    const progress = Math.max(0, Math.min(100, object.textProgress ?? 100));
+    const animation = { ...DEFAULT_TEXT_ANIMATION_SETTINGS, ...object.textAnimation };
+    const ranks = textUnitRanks(record.textPathUnitCount ?? 1, animation.order, animation.randomSeed);
+    glyphs.forEach((glyph, index) => {
+      const glyphCenter =
+        ((glyph.startAdvance + glyph.endAdvance) / 2) * scaleX + index * (object.textPathSpacing ?? 0);
+      const along = anchorDistance + offsetDistance + glyphCenter;
+      const closed = isClosedPathSupport(support);
+      if (!closed && (along < 0 || along > pathLength)) {
+        glyph.container.visible = false;
+        return;
+      }
+      const wrappedDistance = closed ? ((along % pathLength) + pathLength) % pathLength : along;
+      const sample = pathSampler.sample((wrappedDistance / pathLength) * 100, reverse ? 'reverse' : 'normal');
+      if (!sample) {
+        glyph.container.visible = false;
+        return;
+      }
+      const unitProgress = textUnitProgress(
+        progress,
+        ranks[glyph.unitIndex] ?? 0,
+        record.textPathUnitCount ?? 1,
+        animation.overlap,
+      );
+      const eased = animation.effect === 'reveal' ? (unitProgress >= 1 ? 1 : 0) : unitProgress;
+      const hidden = 1 - eased;
+      glyph.container.visible = unitProgress > 0;
+      glyph.container.alpha = animation.effect === 'opacity' ? eased : 1;
+      const normalX = -sample.tangentY;
+      const normalY = sample.tangentX;
+      const local = worldPointToLocal(object, {
+        x: sample.x + normalX * distanceFromPath,
+        y: sample.y + normalY * distanceFromPath,
+      });
+      glyph.container.position.set(
+        local.x + (animation.effect === 'position' ? animation.offsetX * hidden : 0),
+        local.y + (animation.effect === 'position' ? animation.offsetY * hidden : 0),
+      );
+      const scale =
+        animation.effect === 'scale'
+          ? animation.scaleStart / 100 + eased * (1 - animation.scaleStart / 100)
+          : 1;
+      glyph.container.scale.set(scale);
+      const angle = Math.atan2(sample.tangentY, sample.tangentX);
+      glyph.container.rotation =
+        angle + (animation.effect === 'rotation' ? (animation.rotationStart * Math.PI * hidden) / 180 : 0);
+    });
+    return true;
+  }
+
+  private clearTextPathGlyphs(record: DisplayRecord): void {
+    for (const glyph of record.textPathGlyphs ?? []) glyph.container.destroy({ children: true });
+    record.textPathGlyphs = undefined;
+    record.textPathCacheKey = undefined;
+    record.textPathUnitCount = undefined;
+    record.textPathTooLong = false;
+  }
+
+  isTextPathTooLong(objectId: string): boolean {
+    return this.displayObjects.get(objectId)?.textPathTooLong ?? false;
   }
 
   private clearTextUnits(record: DisplayRecord): void {

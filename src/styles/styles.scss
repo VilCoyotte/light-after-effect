@@ -699,7 +699,8 @@ lae-timeline-panel {
   width: 16px;
   color: #a9a4bb;
 }
-.follow-path[open] > .follow-path-title::before {
+.follow-path[open] > .follow-path-title::before,
+.text-path[open] > .follow-path-title::before {
   content: '▾';
 }
 .follow-path-controls,
@@ -756,6 +757,46 @@ lae-timeline-panel {
   border-left: 2px solid var(--accent);
   color: #bdb9cb;
   font-size: 11px;
+}
+.text-path {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.text-path-settings {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+.text-path-alignment {
+  display: grid;
+  gap: 5px;
+  color: #c6c3d1;
+  font-size: 11px;
+}
+.text-path-alignment .precision-command-group {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.text-path-alignment .precision-command-group button {
+  min-width: 0;
+  padding: 6px 4px;
+  font-size: 11px;
+}
+.text-path-alignment .precision-command-group button.is-selected {
+  color: #f0ecff;
+  border-color: #7969b4;
+  background: #39324f;
+}
+.text-path-reverse {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #c6c3d1;
+}
+.text-path-reverse input[type='checkbox'] {
+  width: auto;
+  margin: 0;
 }
 .track-action-row.path-disabled {
   color: #777984;

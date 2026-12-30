@@ -236,6 +236,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   selectedGeometryPointId: string | null = null;
   pathSelectionTargetId: string | null = null;
   pathHoverTargetId: string | null = null;
+  textPathSelectionTargetId: string | null = null;
   pivotConfirmationOpen = false;
   time = 0;
   playing = false;
@@ -998,7 +999,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     return this.evaluatedSelected?.geometryPoints?.find((point) => point.id === this.selectedGeometryPointId);
   }
   get compatiblePathObjects(): SceneObject[] {
-    const followerId = this.pathSelectionTargetId ?? this.selectedId;
+    const followerId = this.pathSelectionTargetId ?? this.textPathSelectionTargetId ?? this.selectedId;
     if (!followerId) return [];
     return this.project.objects.filter(
       (object) =>
@@ -1032,6 +1033,51 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         ? Math.min(this.project.duration, object.lifetimeEnd ?? this.project.duration)
         : this.project.duration;
     return Math.max(0, lifetimeEnd - this.time);
+  }
+  get textPathTargetName(): string {
+    const targetId = this.selected?.textPathTargetId;
+    return targetId ? (this.project.objects.find((object) => object.id === targetId)?.name ?? targetId) : '';
+  }
+  get textPathAnimationExists(): boolean {
+    return (
+      !!this.selectedId &&
+      this.project.actions.some(
+        (action) => action.target === this.selectedId && action.kind === 'textPathOffset',
+      )
+    );
+  }
+  get textPathDurationAvailable(): number {
+    const object = this.selected;
+    if (!object) return 0;
+    const lifetimeEnd =
+      object.lifetimeEndLinked === false
+        ? Math.min(this.project.duration, object.lifetimeEnd ?? this.project.duration)
+        : this.project.duration;
+    return Math.max(0, lifetimeEnd - this.time);
+  }
+  get selectedTextPathIsMultiline(): boolean {
+    return !!this.selected?.textPathTargetId && /[\r\n]/u.test(this.selected.text);
+  }
+  get selectedTextPathTooLong(): boolean {
+    return !!this.selectedId && this.renderer.isTextPathTooLong(this.selectedId);
+  }
+  get currentTextPathOffset(): number {
+    return this.evaluatedSelected?.textPathOffset ?? this.selected?.textPathOffset ?? 0;
+  }
+  get currentTextPathDistance(): number {
+    return this.evaluatedSelected?.textPathDistance ?? this.selected?.textPathDistance ?? 0;
+  }
+  get currentTextPathSpacing(): number {
+    return this.evaluatedSelected?.textPathSpacing ?? this.selected?.textPathSpacing ?? 0;
+  }
+  get textPathOffsetLocked(): boolean {
+    return !!this.textPathActionFor(this.selectedId ?? '', 'textPathOffset')?.locked;
+  }
+  get textPathDistanceLocked(): boolean {
+    return !!this.textPathActionFor(this.selectedId ?? '', 'textPathDistance')?.locked;
+  }
+  get textPathSpacingLocked(): boolean {
+    return !!this.textPathActionFor(this.selectedId ?? '', 'textPathSpacing')?.locked;
   }
   get evaluatedSelected(): SceneObject | undefined {
     return evaluateScene(this.project, this.time).find((object) => object.id === this.selectedId);
@@ -1276,9 +1322,10 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           return;
         }
         if (this.pivotEditing) return;
-        if (event.key === 'Escape' && this.pathSelectionTargetId) {
+        if (event.key === 'Escape' && (this.pathSelectionTargetId || this.textPathSelectionTargetId)) {
           event.preventDefault();
-          this.cancelPathSelection();
+          if (this.pathSelectionTargetId) this.cancelPathSelection();
+          else this.cancelTextPathSelection();
           return;
         }
         if (event.key === 'Escape' && this.pointContextMenu) {
@@ -1799,7 +1846,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       'pointerleave',
       () => {
         this.pointerOverWorkArea = false;
-        if (this.pathSelectionTargetId) {
+        if (this.pathSelectionTargetId || this.textPathSelectionTargetId) {
           this.pathHoverTargetId = null;
           this.renderer.setPathSelectionHoverId(null);
           this.render();
@@ -1890,6 +1937,22 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           e.preventDefault();
           const picked = this.renderer.pickObject(this.project, this.time, x, y, isPathSupport);
           if (picked) this.zone.run(() => this.associateSelectedObjectToPath(picked.id));
+          else this.animationMessage = this.i18n.translate('errors.selectPathSupport');
+          this.changeDetector.detectChanges();
+          return;
+        }
+        if (this.textPathSelectionTargetId && e.button === 0) {
+          e.preventDefault();
+          const targetId = this.textPathSelectionTargetId;
+          const picked = this.renderer.pickObject(
+            this.project,
+            this.time,
+            x,
+            y,
+            (object) =>
+              isPathSupport(object) && !pathAssociationWouldCycle(this.project.objects, targetId, object.id),
+          );
+          if (picked) this.zone.run(() => this.associateSelectedTextToPath(picked.id));
           else this.animationMessage = this.i18n.translate('errors.selectPathSupport');
           this.changeDetector.detectChanges();
           return;
@@ -2184,7 +2247,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
               return;
             }
             this.selectedActionId = activeAction?.id ?? positionAction?.id ?? null;
-            if (!hit.locked && !positionAction?.locked && !hit.pathTargetId) {
+            if (!hit.locked && !positionAction?.locked && !hit.pathTargetId && !hit.textPathTargetId) {
               this.beginHistoryTransaction();
               const world = this.screenToComposition(x, y);
               const hitPivot = pivotWorld(hit);
@@ -2265,6 +2328,23 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
             (object) =>
               isPathSupport(object) &&
               !pathAssociationWouldCycle(this.project.objects, this.pathSelectionTargetId!, object.id),
+          );
+          if (this.pathHoverTargetId !== hit?.id) {
+            this.pathHoverTargetId = hit?.id ?? null;
+            this.renderer.setPathSelectionHoverId(this.pathHoverTargetId);
+            this.render();
+          }
+          return;
+        }
+        if (this.textPathSelectionTargetId) {
+          const targetId = this.textPathSelectionTargetId;
+          const hit = this.renderer.pickObject(
+            this.project,
+            this.time,
+            x,
+            y,
+            (object) =>
+              isPathSupport(object) && !pathAssociationWouldCycle(this.project.objects, targetId, object.id),
           );
           if (this.pathHoverTargetId !== hit?.id) {
             this.pathHoverTargetId = hit?.id ?? null;
@@ -3126,6 +3206,10 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       this.associateSelectedObjectToPath(request.id);
       return;
     }
+    if (this.textPathSelectionTargetId) {
+      this.associateSelectedTextToPath(request.id);
+      return;
+    }
     const requestedObject = this.project.objects.find((object) => object.id === request.id);
     const ids = this.project.objects.map((object) => object.id);
     const current = new Set(this.selectedObjectIds);
@@ -3242,8 +3326,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     if (
       projectedParentChange.some(
         (object) =>
-          object.pathTargetId &&
-          pathAssociationWouldCycle(projectedParentChange, object.id, object.pathTargetId),
+          (object.pathTargetId || object.textPathTargetId) &&
+          pathAssociationWouldCycle(
+            projectedParentChange,
+            object.id,
+            object.pathTargetId ?? object.textPathTargetId!,
+          ),
       )
     ) {
       this.animationMessage = this.i18n.translate('errors.pathCycle');
@@ -4964,6 +5052,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       if (copy.pathTargetId && idMap.has(copy.pathTargetId)) {
         copy.pathTargetId = idMap.get(copy.pathTargetId)!;
       }
+      if (copy.textPathTargetId && idMap.has(copy.textPathTargetId)) {
+        copy.textPathTargetId = idMap.get(copy.textPathTargetId)!;
+      }
     }
     const actions = sourceActions.flatMap((source): AnimationAction[] => {
       const target = idMap.get(source.target);
@@ -5036,6 +5127,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.beginHistoryTransaction();
     const evaluated = new Map(evaluateScene(this.project, this.time).map((object) => [object.id, object]));
     for (const object of this.project.objects) {
+      if (!ids.has(object.id) && object.textPathTargetId && ids.has(object.textPathTargetId)) {
+        delete object.textPathTargetId;
+      }
       if (ids.has(object.id) || !object.pathTargetId || !ids.has(object.pathTargetId)) continue;
       const current = evaluated.get(object.id);
       const parent = object.parentId ? evaluated.get(object.parentId) : undefined;
@@ -5098,7 +5192,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   addAction(kind: AnimationKind): void {
     const object = this.selected;
     if (!object) return;
-    if (kind === 'move' && object.pathTargetId) {
+    if (kind === 'move' && (object.pathTargetId || object.textPathTargetId)) {
       this.animationMessage = this.i18n.translate('errors.positionAnimationOnPath');
       this.changeDetector.detectChanges();
       return;
@@ -5118,6 +5212,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     }
     if (kind === 'textProgress' && object.kind !== 'text') return;
     if (kind === 'pathProgress' && !object.pathTargetId) return;
+    if (
+      ['textPathOffset', 'textPathDistance', 'textPathSpacing'].includes(kind) &&
+      (object.kind !== 'text' || !object.textPathTargetId)
+    )
+      return;
     const duration = Math.min(1, this.project.duration);
     const start = Math.max(0, Math.min(this.time, this.project.duration - duration));
     const action = this.createAnimation(object.id, kind, start, duration);
@@ -5199,7 +5298,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
 
   updatePosition(value: { x?: number; y?: number }): void {
     const object = this.selected;
-    if (!object || object.pathTargetId) return;
+    if (!object || object.pathTargetId || object.textPathTargetId) return;
     const current = this.evaluatedSelected ?? object;
     const worldPoint = { x: value.x ?? current.x, y: value.y ?? current.y };
     const parent = object.parentId
@@ -5302,6 +5401,176 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       return;
     this.selected.pathOrientation = orientation;
     this.changed();
+  }
+
+  beginTextPathSelection(): void {
+    if (this.selected?.kind !== 'text' || this.selected.locked) return;
+    this.textPathSelectionTargetId = this.selected.id;
+    this.pathHoverTargetId = null;
+    this.animationMessage = null;
+    this.renderer.setPathSelectionHoverId(null);
+    this.changeDetector.detectChanges();
+  }
+
+  cancelTextPathSelection(): void {
+    this.textPathSelectionTargetId = null;
+    this.pathHoverTargetId = null;
+    this.renderer.setPathSelectionHoverId(null);
+    this.changeDetector.detectChanges();
+  }
+
+  associateSelectedTextToPath(targetId: string): boolean {
+    const textId = this.textPathSelectionTargetId;
+    const text = textId ? this.project.objects.find((object) => object.id === textId) : undefined;
+    const support = this.project.objects.find((object) => object.id === targetId);
+    if (!text || text.kind !== 'text' || text.locked || !support || !isPathSupport(support)) return false;
+    if (pathAssociationWouldCycle(this.project.objects, text.id, support.id)) {
+      this.animationMessage = this.i18n.translate('errors.pathCycle');
+      this.changeDetector.detectChanges();
+      return false;
+    }
+    this.beginHistoryTransaction();
+    text.textPathTargetId = support.id;
+    text.textPathAlignment ??= 'center';
+    text.textPathOffset ??= 0;
+    text.textPathDistance ??= 0;
+    text.textPathSpacing ??= 0;
+    text.textPathReverse ??= false;
+    this.selectedId = text.id;
+    this.selectedObjectIds = [text.id];
+    this.layerSelectionAnchorId = text.id;
+    this.textPathSelectionTargetId = null;
+    this.pathHoverTargetId = null;
+    this.renderer.setPathSelectionHoverId(null);
+    this.animationMessage = null;
+    this.changed();
+    this.endHistoryTransaction();
+    return true;
+  }
+
+  clearTextPathAssociation(): void {
+    const object = this.selected;
+    if (object?.kind !== 'text' || !object.textPathTargetId || object.locked) return;
+    this.beginHistoryTransaction();
+    delete object.textPathTargetId;
+    this.changed();
+    this.endHistoryTransaction();
+  }
+
+  changeTextPathAlignment(alignment: 'start' | 'center' | 'end'): void {
+    const object = this.selected;
+    if (object?.kind !== 'text' || !object.textPathTargetId || object.locked) return;
+    if (object.textPathAlignment === alignment) return;
+    object.textPathAlignment = alignment;
+    this.changed();
+  }
+
+  changeTextPathDirection(reverse: boolean): void {
+    const object = this.selected;
+    if (object?.kind !== 'text' || !object.textPathTargetId || object.locked) return;
+    if ((object.textPathReverse ?? false) === reverse) return;
+    object.textPathReverse = reverse;
+    this.changed();
+  }
+
+  updateTextPathProperty(property: 'offset' | 'distance' | 'spacing', value: number): void {
+    const object = this.selected;
+    if (object?.kind !== 'text' || !object.textPathTargetId || object.locked || !Number.isFinite(value))
+      return;
+    const kind = {
+      offset: 'textPathOffset',
+      distance: 'textPathDistance',
+      spacing: 'textPathSpacing',
+    }[property] as 'textPathOffset' | 'textPathDistance' | 'textPathSpacing';
+    const action = this.textPathActionFor(object.id, kind);
+    if (action?.locked) return;
+    const field = {
+      offset: 'textPathOffset',
+      distance: 'textPathDistance',
+      spacing: 'textPathSpacing',
+    }[property] as 'textPathOffset' | 'textPathDistance' | 'textPathSpacing';
+    this.beginHistoryTransaction();
+    if (action) {
+      const start = Math.min(action.start, this.time);
+      const end = Math.max(action.start + action.duration, this.time);
+      if (!this.reportAnimationConflict({ ...action, start, duration: end - start })) {
+        const keyframe = this.writeTweenKeyframe(action, this.time, [value]);
+        this.selectedActionId = action.id;
+        this.selectedKeyframeId = keyframe.id;
+        this.changed();
+      }
+    } else {
+      object[field] = value;
+      this.changed();
+    }
+    this.endHistoryTransaction();
+  }
+
+  createTextPathScrollAnimation(settings: {
+    startOffset: number;
+    endOffset: number;
+    start: number;
+    duration: number;
+    ease: EasingKind;
+  }): void {
+    const object = this.selected;
+    const support = object?.textPathTargetId
+      ? this.project.objects.find((item) => item.id === object.textPathTargetId)
+      : undefined;
+    if (object?.kind !== 'text' || object.locked || !support || !isPathSupport(support)) {
+      this.animationMessage = this.i18n.translate('textPath.errorIncompatible');
+      return;
+    }
+    if (
+      this.project.actions.some((action) => action.target === object.id && action.kind === 'textPathOffset')
+    )
+      return;
+    const lifetimeStart = object.lifetimeStart ?? 0;
+    const lifetimeEnd =
+      object.lifetimeEndLinked === false
+        ? Math.min(this.project.duration, object.lifetimeEnd ?? this.project.duration)
+        : this.project.duration;
+    if (
+      ![settings.startOffset, settings.endOffset, settings.start, settings.duration].every(Number.isFinite) ||
+      settings.duration <= 0 ||
+      settings.start < lifetimeStart ||
+      settings.start >= lifetimeEnd ||
+      settings.start + settings.duration > lifetimeEnd ||
+      settings.start + settings.duration > this.project.duration
+    ) {
+      this.animationMessage = this.i18n.translate('textPath.errorTiming');
+      return;
+    }
+    if (!['linear', 'easeIn', 'easeOut', 'easeInOut'].includes(settings.ease)) {
+      this.animationMessage = this.i18n.translate('textPath.errorInterpolation');
+      return;
+    }
+    const action: TweenAnimationAction = {
+      id: crypto.randomUUID(),
+      target: object.id,
+      kind: 'textPathOffset',
+      start: settings.start,
+      duration: settings.duration,
+      from: [settings.startOffset],
+      to: [settings.endOffset],
+      ease: settings.ease,
+      locked: false,
+      keyframes: createAnimationKeyframePair(
+        settings.start,
+        settings.start + settings.duration,
+        [settings.startOffset],
+        [settings.endOffset],
+      ),
+    };
+    if (this.reportAnimationConflict(action)) return;
+    this.beginHistoryTransaction();
+    this.project.actions.push(action);
+    this.selectedActionId = action.id;
+    this.selectedKeyframeId = action.keyframes?.[0]?.id ?? null;
+    this.time = settings.start;
+    this.animationMessage = null;
+    this.changed();
+    this.endHistoryTransaction();
   }
 
   updatePathProgress(requestedProgress: number): void {
@@ -5443,6 +5712,40 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           kind: 'pathProgress';
           keyframes: AnimationKeyframe<number[]>[];
         })
+      : undefined;
+  }
+
+  private textPathActionFor(
+    targetId: string,
+    kind: 'textPathOffset' | 'textPathDistance' | 'textPathSpacing',
+  ): (TweenAnimationAction & { kind: typeof kind; keyframes: AnimationKeyframe<number[]>[] }) | undefined {
+    const selected = this.project.actions.find((action) => action.id === this.selectedActionId);
+    if (selected?.target === targetId && selected.kind === kind) {
+      return selected.kind === kind && selected.keyframes
+        ? (selected as TweenAnimationAction & { kind: typeof kind; keyframes: AnimationKeyframe<number[]>[] })
+        : undefined;
+    }
+    const keyframe = this.findSelectedKeyframe();
+    if (keyframe?.action.target === targetId && keyframe.action.kind === kind && keyframe.action.keyframes) {
+      return keyframe.action as TweenAnimationAction & {
+        kind: typeof kind;
+        keyframes: AnimationKeyframe<number[]>[];
+      };
+    }
+    const candidates = this.project.actions.filter(
+      (action) => action.target === targetId && action.kind === kind && action.keyframes,
+    );
+    const active = candidates.filter(
+      (action) => this.time >= action.start && this.time <= action.start + action.duration,
+    );
+    const action =
+      active.sort((first, second) => second.start - first.start)[0] ??
+      candidates
+        .filter((item) => item.start <= this.time)
+        .sort((first, second) => second.start - first.start)[0] ??
+      (candidates.length === 1 ? candidates[0] : undefined);
+    return action?.kind === kind
+      ? (action as TweenAnimationAction & { kind: typeof kind; keyframes: AnimationKeyframe<number[]>[] })
       : undefined;
   }
 
@@ -5987,12 +6290,17 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const existing = this.project.actions[index];
     if (!existing || existing.kind === kind || (existing.kind === 'move' && existing.locked)) return;
     const actionTarget = this.project.objects.find((object) => object.id === existing.target);
-    if (kind === 'move' && actionTarget?.pathTargetId) {
+    if (kind === 'move' && (actionTarget?.pathTargetId || actionTarget?.textPathTargetId)) {
       this.animationMessage = this.i18n.translate('errors.positionAnimationOnPath');
       this.changeDetector.detectChanges();
       return;
     }
     if (kind === 'pathProgress' && !actionTarget?.pathTargetId) return;
+    if (
+      ['textPathOffset', 'textPathDistance', 'textPathSpacing'].includes(kind) &&
+      (actionTarget?.kind !== 'text' || !actionTarget.textPathTargetId)
+    )
+      return;
     if (
       kind === 'typewriter' &&
       this.project.objects.find((object) => object.id === existing.target)?.kind !== 'text'
@@ -6056,6 +6364,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         } else if (action.kind === 'fade') object.opacity = current.opacity;
         else if (action.kind === 'stroke') object.strokeProgress = current.strokeProgress ?? 100;
         else if (action.kind === 'pathProgress') object.pathProgress = current.pathProgress ?? 0;
+        else if (action.kind === 'textPathOffset') object.textPathOffset = current.textPathOffset ?? 0;
+        else if (action.kind === 'textPathDistance') object.textPathDistance = current.textPathDistance ?? 0;
+        else if (action.kind === 'textPathSpacing') object.textPathSpacing = current.textPathSpacing ?? 0;
       }
       this.project.actions = this.project.actions.filter((item) => item.id !== action.id);
     } else {
@@ -6144,7 +6455,17 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
 
   private writeTweenKeyframe(
     action: TweenAnimationAction & {
-      kind: 'rotate' | 'zIndex' | 'scale' | 'fade' | 'stroke' | 'textProgress' | 'pathProgress';
+      kind:
+        | 'rotate'
+        | 'zIndex'
+        | 'scale'
+        | 'fade'
+        | 'stroke'
+        | 'textProgress'
+        | 'pathProgress'
+        | 'textPathOffset'
+        | 'textPathDistance'
+        | 'textPathSpacing';
       keyframes: AnimationKeyframe<number[]>[];
     },
     time: number,
@@ -6192,7 +6513,10 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         action.kind === 'fade' ||
         action.kind === 'stroke' ||
         action.kind === 'textProgress' ||
-        action.kind === 'pathProgress') &&
+        action.kind === 'pathProgress' ||
+        action.kind === 'textPathOffset' ||
+        action.kind === 'textPathDistance' ||
+        action.kind === 'textPathSpacing') &&
         Array.isArray(action.keyframes))
     );
   }
@@ -6246,7 +6570,15 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   private tweenValuesAtState(
-    kind: 'rotate' | 'scale' | 'fade' | 'stroke' | 'textProgress',
+    kind:
+      | 'rotate'
+      | 'scale'
+      | 'fade'
+      | 'stroke'
+      | 'textProgress'
+      | 'textPathOffset'
+      | 'textPathDistance'
+      | 'textPathSpacing',
     state: SceneObject,
   ): number[] {
     switch (kind) {
@@ -6260,6 +6592,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         return [state.strokeProgress ?? 100];
       case 'textProgress':
         return [state.textProgress ?? 100];
+      case 'textPathOffset':
+        return [state.textPathOffset ?? 0];
+      case 'textPathDistance':
+        return [state.textPathDistance ?? 0];
+      case 'textPathSpacing':
+        return [state.textPathSpacing ?? 0];
     }
   }
 
@@ -6288,6 +6626,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       stroke: 'animation.articleStroke',
       textProgress: 'animation.articleTextProgress',
       pathProgress: 'followPath.actionName',
+      textPathOffset: 'textPath.offset',
+      textPathDistance: 'textPath.distance',
+      textPathSpacing: 'textPath.spacing',
     }[kind];
     return this.i18n.translate(key);
   }
@@ -6366,6 +6707,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       stroke: { from: [object?.strokeProgress ?? 100], to: [object?.strokeProgress ?? 100] },
       textProgress: { from: [object?.textProgress ?? 100], to: [object?.textProgress ?? 100] },
       pathProgress: { from: [object?.pathProgress ?? 0], to: [object?.pathProgress ?? 0] },
+      textPathOffset: { from: [object?.textPathOffset ?? 0], to: [object?.textPathOffset ?? 0] },
+      textPathDistance: { from: [object?.textPathDistance ?? 0], to: [object?.textPathDistance ?? 0] },
+      textPathSpacing: { from: [object?.textPathSpacing ?? 0], to: [object?.textPathSpacing ?? 0] },
     };
     const action: TweenAnimationAction = {
       id: existing.id,
@@ -6384,7 +6728,10 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       kind === 'fade' ||
       kind === 'stroke' ||
       kind === 'textProgress' ||
-      kind === 'pathProgress'
+      kind === 'pathProgress' ||
+      kind === 'textPathOffset' ||
+      kind === 'textPathDistance' ||
+      kind === 'textPathSpacing'
     ) {
       action.keyframes = createAnimationKeyframePair(start, start + duration, action.from, action.to);
     }

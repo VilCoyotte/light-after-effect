@@ -125,6 +125,97 @@ test('closed paths preserve intentional revolutions and reverse direction determ
   assert.deepEqual([negativeQuarter.x, negativeQuarter.y], [reverseQuarter.x, reverseQuarter.y]);
 });
 
+test('Text on Path offset, distance, and spacing use independent deterministic keyframes', () => {
+  const project = createDemoProject();
+  const support = { ...project.objects[0]!, id: 'text-path-support', kind: 'line' as const };
+  const text = {
+    ...project.objects[1]!,
+    id: 'text-path-text',
+    kind: 'text' as const,
+    textPathTargetId: support.id,
+    textPathOffset: -25,
+    textPathDistance: 12,
+    textPathSpacing: 0,
+  };
+  project.objects = [support, text];
+  project.actions = [
+    {
+      id: 'text-path-offset-action',
+      target: text.id,
+      kind: 'textPathOffset',
+      start: 0,
+      duration: 10,
+      from: [-25],
+      to: [175],
+      ease: 'linear',
+      locked: false,
+      keyframes: [
+        { id: 'offset-start', time: 0, value: [-25] },
+        { id: 'offset-end', time: 10, value: [175] },
+      ],
+    },
+    {
+      id: 'text-path-distance-action',
+      target: text.id,
+      kind: 'textPathDistance',
+      start: 0,
+      duration: 10,
+      from: [12],
+      to: [-8],
+      ease: 'linear',
+      locked: false,
+      keyframes: [
+        { id: 'distance-start', time: 0, value: [12] },
+        { id: 'distance-end', time: 10, value: [-8] },
+      ],
+    },
+    {
+      id: 'text-path-spacing-action',
+      target: text.id,
+      kind: 'textPathSpacing',
+      start: 0,
+      duration: 10,
+      from: [0],
+      to: [6],
+      ease: 'linear',
+      locked: false,
+      keyframes: [
+        { id: 'spacing-start', time: 0, value: [0] },
+        { id: 'spacing-end', time: 10, value: [6] },
+      ],
+    },
+    {
+      id: 'text-path-rotation-action',
+      target: text.id,
+      kind: 'rotate',
+      start: 0,
+      duration: 10,
+      from: [0],
+      to: [90],
+      ease: 'linear',
+      locked: false,
+      keyframes: [
+        { id: 'rotation-start', time: 0, value: [0] },
+        { id: 'rotation-end', time: 10, value: [90] },
+      ],
+    },
+  ];
+
+  const atHalf = evaluateScene(project, 5).find((object) => object.id === text.id)!;
+  assert.deepEqual([atHalf.textPathOffset, atHalf.textPathDistance, atHalf.textPathSpacing], [75, 2, 3]);
+  assert.equal(atHalf.rotation, 45, 'rotation remains an active transform on the path text');
+  assert.deepEqual(
+    evaluateScene(project, 5).find((object) => object.id === text.id),
+    atHalf,
+    'absolute-time evaluation remains deterministic',
+  );
+  assert.deepEqual(
+    [text.textPathOffset, text.textPathDistance, text.textPathSpacing],
+    [-25, 12, 0],
+    'evaluating the tracks does not change saved base properties',
+  );
+});
+
 test('group transforms are included in hidden path supports and follower pivots remain anchored', () => {
   const project = createDemoProject();
   const group = {

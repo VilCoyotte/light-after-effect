@@ -6092,8 +6092,325 @@ try {
     'reopening restores the association and its path-progress animation',
   );
 
+  await page.evaluate('window.confirm = () => true');
+  await click('.topbar button[title="Nouveau projet"]');
+  const textPathCurvePoints = [
+    [250, 640],
+    [600, 200],
+    [1050, 640],
+  ];
+  await click(shapeButton);
+  const textPathBezierIndex = await page.evaluate(
+    `([...document.querySelectorAll('.shape-tool-menu button')].findIndex(button => button.textContent.includes('Bézier')))`,
+  );
+  assert.ok(textPathBezierIndex >= 0, 'shape menu exposes Bezier for text-path E2E');
+  await clickAt(`.shape-tool-menu button:nth-child(${textPathBezierIndex + 1})`);
+  for (const point of textPathCurvePoints) await clickAtPoint(await compositionPoint(...point));
+  await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter' });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter' });
+  await waitForEditorState(
+    "window.ng.getComponent(document.querySelector('lae-root')).project.objects.some(object => object.kind === 'bezier')",
+    'real canvas clicks create the Text on Path Bezier support',
+  );
+  const textPathCurve = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.project.objects.find(object => object.kind === 'bezier'); })()`,
+  );
+  const textPathToolbarPoint = await page.evaluate(
+    `(() => { const button = [...document.querySelectorAll('.topbar button')].find(item => item.textContent.trim() === 'T Texte'); const rect = button.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; })()`,
+  );
+  await clickAtPoint(textPathToolbarPoint);
+  const textPathText = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.selected; })()`,
+  );
+  const contentsInput = await page.evaluate(
+    `(() => { const input = document.querySelector('lae-inspector-panel textarea'); const rect = input.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; })()`,
+  );
+  await clickAtPoint(contentsInput);
+  await page.evaluate(
+    `(() => { const input = document.querySelector('lae-inspector-panel textarea'); input.value = 'Le Haricot Spatial'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).selected?.text === 'Le Haricot Spatial'`,
+    'the text content is edited through its inspector textarea',
+  );
+  await click('lae-inspector-panel details.text-path > summary');
+  await click('lae-inspector-panel .text-path .follow-path-controls button:first-of-type');
+  await waitForEditorState(
+    `Boolean(document.querySelector('[aria-label="Choisir un tracé depuis les calques"]'))`,
+    'the inspector opens path association choices from the layer list',
+  );
+  await setSelect('[aria-label="Choisir un tracé depuis les calques"]', textPathCurve.id);
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).project.objects.find(object => object.id === ${JSON.stringify(textPathText.id)})?.textPathTargetId === ${JSON.stringify(textPathCurve.id)}`,
+    'the text is associated with its Bezier through the inspector layer list',
+  );
+  const textPathRenderState = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.project.objects.find(item => item.id === ${JSON.stringify(textPathText.id)}); const record = app.renderer.displayObjects.get(object.id); const pixels = app.renderer.app.renderer.extract.canvas({ target: app.renderer.app.stage }); return { textVisible: record.text.visible, glyphCount: record.textPathGlyphs?.length ?? 0, glyphsVisible: record.textPathGlyphs?.filter(glyph => glyph.container.visible).length ?? 0, glyphPositions: record.textPathGlyphs?.map(glyph => [glyph.container.x, glyph.container.y]), rasterWidth: pixels.width, rasterHeight: pixels.height }; })()`,
+  );
+  assert.equal(
+    textPathRenderState.textVisible,
+    false,
+    'Pixi renders path text with positioned glyphs, not the unwrapped text object',
+  );
+  assert.equal(
+    textPathRenderState.glyphCount,
+    [...'Le Haricot Spatial'].length,
+    'all Unicode graphemes get a reusable glyph display',
+  );
+  assert.equal(
+    textPathRenderState.glyphsVisible,
+    textPathRenderState.glyphCount,
+    'every character is visible on the curve',
+  );
+  assert.ok(
+    textPathRenderState.glyphPositions.some(
+      (position, index, positions) =>
+        index > 0 &&
+        Math.hypot(position[0] - positions[index - 1][0], position[1] - positions[index - 1][1]) > 1,
+    ),
+    'actual Pixi glyph containers follow distinct positions along the Bezier',
+  );
+  await page.evaluate(
+    `(() => { const input = document.querySelector('lae-inspector-panel .text-animation-settings input[type="range"]'); input.value = '25'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  const partialReveal = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const record = app.renderer.displayObjects.get(${JSON.stringify(textPathText.id)}); return { visible: record.textPathGlyphs.filter(glyph => glyph.container.visible).length, positions: record.textPathGlyphs.map(glyph => [glyph.container.x, glyph.container.y]) }; })()`,
+  );
+  assert.ok(
+    partialReveal.visible > 0 && partialReveal.visible < textPathRenderState.glyphCount,
+    'progressive text reveals only the completed first characters while attached to the path',
+  );
+  assert.deepEqual(
+    partialReveal.positions,
+    textPathRenderState.glyphPositions,
+    'progressive reveal leaves every glyph in its final path position',
+  );
+  await page.evaluate(
+    `(() => { const input = document.querySelector('lae-inspector-panel .text-animation-settings input[type="range"]'); input.value = '100'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  await page.evaluate(
+    `document.querySelector('lae-inspector-panel .text-path-reverse')?.scrollIntoView({ block: 'center' })`,
+  );
+  await mouseClick('lae-inspector-panel .text-path-reverse input');
+  const reversedTextPath = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.project.objects.find(item => item.id === ${JSON.stringify(textPathText.id)}); const record = app.renderer.displayObjects.get(object.id); return { reverse: object.textPathReverse, positions: record.textPathGlyphs.map(glyph => [glyph.container.x, glyph.container.y]) }; })()`,
+  );
+  assert.equal(reversedTextPath.reverse, true, 'the reverse-direction checkbox updates the text object');
+  assert.notDeepEqual(
+    reversedTextPath.positions,
+    textPathRenderState.glyphPositions,
+    'reverse direction changes the rendered glyph progression',
+  );
+  await mouseClick('lae-inspector-panel .text-path-reverse input');
+  const attachedGlyphPositions = textPathRenderState.glyphPositions;
+  await page.evaluate(
+    `document.querySelector('lae-inspector-panel .text-path-alignment button[aria-label="Début"]')?.scrollIntoView({ block: 'center' })`,
+  );
+  await mouseClick('lae-inspector-panel .text-path-alignment button[aria-label="Début"]');
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).selected?.textPathAlignment === 'start'`,
+    'the inspector applies start alignment to the text path',
+  );
+  const startAlignedPositions = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.renderer.displayObjects.get(${JSON.stringify(textPathText.id)}).textPathGlyphs.map(glyph => [glyph.container.x, glyph.container.y]); })()`,
+  );
+  assert.notDeepEqual(
+    startAlignedPositions,
+    attachedGlyphPositions,
+    'alignment changes the actual Pixi glyph locations',
+  );
+  await mouseClick('lae-inspector-panel .text-path-alignment button[aria-label="Centre"]');
+  const setTextPathNumber = async (label, value) => {
+    await page.evaluate(
+      `(() => { const input = document.querySelector('lae-inspector-panel input[aria-label=' + JSON.stringify(${JSON.stringify(label)}) + ']'); input.value = ${JSON.stringify(String(value))}; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+    );
+  };
+  await setTextPathNumber('Distance au tracé', 18);
+  await setTextPathNumber('Espacement des caractères', 3);
+  const manuallyEditedTextPath = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.project.objects.find(object => object.id === ${JSON.stringify(textPathText.id)}); })()`,
+  );
+  assert.equal(manuallyEditedTextPath.textPathDistance, 18);
+  assert.equal(manuallyEditedTextPath.textPathSpacing, 3);
+  await click(`.layers [data-object-id="${textPathCurve.id}"] .visibility-toggle`);
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).project.objects.find(object => object.id === ${JSON.stringify(textPathCurve.id)})?.visible === false`,
+    'hiding the Bezier support does not hide the associated text',
+  );
+  const hiddenSupportFrame = await frameHash();
+  assert.notEqual(hiddenSupportFrame, '', 'the canvas remains rendered with a hidden support path');
+  const textPathDuration = await page.evaluate(
+    `window.ng.getComponent(document.querySelector('lae-root')).project.duration`,
+  );
+  await setTextPathNumber('Décalage de départ (%)', 0);
+  await setTextPathNumber('Décalage d’arrivée (%)', 200);
+  await setTextPathNumber('Durée (s)', textPathDuration);
+  await setTextPathNumber('Début', 0);
+  await click('lae-inspector-panel .text-path .follow-path-create button');
+  const textScrollAction = await page.evaluate(
+    `(() => window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(action => action.target === ${JSON.stringify(textPathText.id)} && action.kind === 'textPathOffset'))()`,
+  );
+  assert.ok(textScrollAction, 'the inspector creates a standard Text on Path offset animation');
+  assert.equal(textScrollAction.locked, false);
+  assert.deepEqual(
+    textScrollAction.keyframes.map((frame) => [frame.time, frame.value[0]]),
+    [
+      [0, 0],
+      [textPathDuration, 200],
+    ],
+    'the scroll form generates initial and final keyframes in the ordinary animation track',
+  );
+  for (const kind of ['textPathDistance', 'textPathSpacing']) {
+    await setSelect('[aria-label="Type de la nouvelle animation"]', kind);
+    await click('.anim-title button');
+    await waitForEditorState(
+      `window.ng.getComponent(document.querySelector('lae-root')).project.actions.some(action => action.target === ${JSON.stringify(textPathText.id)} && action.kind === ${JSON.stringify(kind)})`,
+      `${kind} is available as its own standard keyframed animation`,
+    );
+  }
+  await setTimeFromTimeline(5);
+  await setTextPathNumber('Distance au tracé', 30);
+  await setTextPathNumber('Espacement des caractères', 4);
+  await setTextPathNumber('Décalage sur la trajectoire', 100);
+  const independentTextPathActions = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.project.actions.filter(action => action.target === ${JSON.stringify(textPathText.id)} && ['textPathOffset', 'textPathDistance', 'textPathSpacing'].includes(action.kind)).map(action => ({ kind: action.kind, keyframes: action.keyframes.map(frame => [frame.time, frame.value[0]]) })); })()`,
+  );
+  assert.deepEqual(
+    independentTextPathActions.map((action) => action.kind).sort(),
+    ['textPathDistance', 'textPathOffset', 'textPathSpacing'],
+    'offset, distance, and spacing remain separate animation tracks',
+  );
+  for (const action of independentTextPathActions) {
+    assert.ok(
+      action.keyframes.some((frame) => frame[0] === 5),
+      `${action.kind} accepts its own intermediate keyframe`,
+    );
+  }
+  const textPathAt = async (time) => {
+    await setTimeFromTimeline(time);
+    return page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.renderer.currentScene.find(item => item.id === ${JSON.stringify(textPathText.id)}); const record = app.renderer.displayObjects.get(object.id); return { offset: object.textPathOffset, glyphs: record.textPathGlyphs?.map(glyph => [glyph.container.x, glyph.container.y]), visible: record.textPathGlyphs?.filter(glyph => glyph.container.visible).length ?? 0, image: app.renderer.app.renderer.extract.canvas({ target: app.renderer.app.stage }).toDataURL() }; })()`,
+    );
+  };
+  const textPathAtStart = await textPathAt(0);
+  const textPathAtMiddle = await textPathAt(textPathDuration / 2);
+  const textPathAtEnd = await textPathAt(textPathDuration);
+  assert.equal(textPathAtMiddle.offset, 100, 'the offset is evaluated at the absolute midpoint');
+  assert.equal(textPathAtEnd.offset, 200, 'the full cumulative offset is retained at the end');
+  assert.ok(
+    textPathAtMiddle.visible < textPathAtStart.visible,
+    'the animated offset moves glyphs beyond the open curve and masks them instead of accumulating at its end',
+  );
+  assert.ok(
+    textPathAtStart.image.startsWith('data:image/'),
+    'Pixi produces a rendered canvas frame for export comparison',
+  );
+  const textPathExportFrames = await page.evaluate(
+    `(async () => { const app = window.ng.getComponent(document.querySelector('lae-root')); const session = await app.renderer.createVideoFrameSession(app.project, app.project.width, app.project.height, null); try { const first = await session.render(0); const middle = await session.render(${textPathDuration / 2}); let changed = 0; for (let index = 0; index < first.length; index += 4) if (Math.abs(first[index] - middle[index]) + Math.abs(first[index + 1] - middle[index + 1]) + Math.abs(first[index + 2] - middle[index + 2]) + Math.abs(first[index + 3] - middle[index + 3]) > 24) changed++; return changed; } finally { session.destroy(); } })()`,
+  );
+  assert.ok(
+    textPathExportFrames > 100,
+    'export frames use the same path-glyph placement and change during the scroll',
+  );
+
+  await page.evaluate(
+    `(() => { const input = document.querySelector('.duration-control input'); input.value = '11'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  await waitForEditorState(
+    "window.ng.getComponent(document.querySelector('lae-root')).project.duration === 11",
+    'the project extends beyond the closed-path animation so its final visible glyphs can be inspected',
+  );
+  const textPathEllipse = await createByClicks('Ellipse', [
+    [520, 300],
+    [820, 600],
+  ]);
+  const orbitTextButton = await page.evaluate(
+    `(() => { const button = [...document.querySelectorAll('.topbar button')].find(item => item.textContent.trim() === 'T Texte'); const rect = button.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; })()`,
+  );
+  await clickAtPoint(orbitTextButton);
+  const orbitText = await page.evaluate(
+    `(() => window.ng.getComponent(document.querySelector('lae-root')).selected)()`,
+  );
+  await page.evaluate(
+    `(() => { const input = document.querySelector('lae-inspector-panel textarea'); input.value = 'Orbit'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  await click('lae-inspector-panel details.text-path > summary');
+  await click('lae-inspector-panel .text-path .follow-path-controls button:first-of-type');
+  await waitForEditorState(
+    `Boolean(document.querySelector('[aria-label="Choisir un tracé depuis les calques"]'))`,
+    'the second text opens its path choices in the inspector',
+  );
+  await setSelect('[aria-label="Choisir un tracé depuis les calques"]', textPathEllipse.id);
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).project.objects.find(object => object.id === ${JSON.stringify(orbitText.id)})?.textPathTargetId === ${JSON.stringify(textPathEllipse.id)}`,
+    'the second text associates with the closed ellipse path from the layer list',
+  );
+  await setTimeFromTimeline(0);
+  await setTextPathNumber('Décalage de départ (%)', 0);
+  await setTextPathNumber('Décalage d’arrivée (%)', 200);
+  await setTextPathNumber('Durée (s)', textPathDuration);
+  await setTextPathNumber('Début', 0);
+  await click('lae-inspector-panel .text-path .follow-path-create button');
+  const orbitScrollAction = await page.evaluate(
+    `(() => window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(action => action.target === ${JSON.stringify(orbitText.id)} && action.kind === 'textPathOffset'))()`,
+  );
+  assert.deepEqual(
+    orbitScrollAction.keyframes.map((frame) => [frame.time, frame.value[0]]),
+    [
+      [0, 0],
+      [textPathDuration, 200],
+    ],
+    'closed-path scrolling creates a two-revolution offset animation from the inspector',
+  );
+  const orbitTextAt = async (time) => {
+    await setTimeFromTimeline(time);
+    return page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.renderer.currentScene.find(item => item.id === ${JSON.stringify(orbitText.id)}); const record = app.renderer.displayObjects.get(object.id); return { offset: object.textPathOffset, glyphs: record.textPathGlyphs.map(glyph => [glyph.container.x, glyph.container.y]) }; })()`,
+    );
+  };
+  const orbitAtStart = await orbitTextAt(0);
+  const orbitAtQuarter = await orbitTextAt(textPathDuration * 0.25);
+  const orbitAtHalf = await orbitTextAt(textPathDuration * 0.5);
+  const orbitAtThreeQuarter = await orbitTextAt(textPathDuration * 0.75);
+  const orbitAtEnd = await orbitTextAt(textPathDuration);
+  assert.deepEqual(
+    [orbitAtQuarter.offset, orbitAtHalf.offset, orbitAtThreeQuarter.offset, orbitAtEnd.offset],
+    [50, 100, 150, 200],
+    'absolute-time evaluation retains cumulative progress through two revolutions',
+  );
+  assert.notDeepEqual(
+    orbitAtQuarter.glyphs,
+    orbitAtStart.glyphs,
+    'the first half-turn advances closed-path glyphs',
+  );
+  const glyphPositionsMatch = (first, second) =>
+    first.length === second.length &&
+    first.every(
+      (position, index) => Math.hypot(position[0] - second[index][0], position[1] - second[index][1]) < 1e-6,
+    );
+  assert.ok(
+    glyphPositionsMatch(orbitAtHalf.glyphs, orbitAtStart.glyphs),
+    'one complete revolution returns glyphs to the seam continuously within render precision',
+  );
+  assert.ok(
+    glyphPositionsMatch(orbitAtEnd.glyphs, orbitAtStart.glyphs),
+    'two complete revolutions return glyphs to their initial positions within render precision',
+  );
+  await setTimeFromTimeline(0);
+  await click('.transport .play');
+  await delay(5000);
+  const orbitLivePlayback = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { time: app.time, offset: app.renderer.currentScene.find(object => object.id === ${JSON.stringify(orbitText.id)})?.textPathOffset }; })()`,
+  );
+  await click('.transport .play');
+  assert.ok(orbitLivePlayback.time > 4 && orbitLivePlayback.time < 6);
+  assert.ok(
+    orbitLivePlayback.offset > 80 && orbitLivePlayback.offset < 120,
+    'live playback evaluates the one-turn midpoint',
+  );
+
   console.log(
-    'E2E passed: permanent group creation, render-preserving grouping, Undo/Redo; lifetime inspector and timeline handles, grouped animation shifts and lock rejection; Z-index UI track creation, unlocked initial state, inspector and stacking command keyframes, visible timeline markers, stepped playback and rendering; Follow Path association by canvas, 0 to 200 percent UI keyframes, rendered orbit positions, hidden support, live support edits, Z-index compatibility and project persistence; selection stacking controls, current-time keyframe editing and Undo/Redo; timeline, rotation, pivot, vector, polyline, Bezier, polygon and canvas navigation; transparent MOV and opaque MP4 exports.',
+    'E2E passed: permanent group creation, render-preserving grouping, Undo/Redo; lifetime inspector and timeline handles, grouped animation shifts and lock rejection; Z-index UI track creation, unlocked initial state, inspector and stacking command keyframes, visible timeline markers, stepped playback and rendering; Follow Path association by canvas, 0 to 200 percent UI keyframes, rendered orbit positions, hidden support, live support edits, Z-index compatibility and project persistence; Text on Path Bezier creation and inspector association, glyph positioning, alignment, typography edits, hidden support, independent animations, stable progressive reveal, open-path clipping, closed-path two-turn playback, and export rendering; selection stacking controls, current-time keyframe editing and Undo/Redo; timeline, rotation, pivot, vector, polyline, Bezier, polygon and canvas navigation; transparent MOV and opaque MP4 exports.',
   );
 } finally {
   if (browser) {

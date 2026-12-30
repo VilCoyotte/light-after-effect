@@ -14,6 +14,7 @@ import type {
   SceneObjectKind,
   StrokeStyle,
   TextAnimationSettings,
+  TextPathAlignment,
   TangentMode,
   EasingKind,
 } from '../../core/models/project.model';
@@ -70,6 +71,18 @@ export class InspectorPanelComponent implements OnChanges {
   @Input() pathAnimationDurationAvailable = 1;
   @Input() pathSelectionActive = false;
   @Input() compatiblePathObjects: SceneObject[] = [];
+  @Input() textPathTargetName = '';
+  @Input() textPathSelectionActive = false;
+  @Input() textPathAnimationExists = false;
+  @Input() textPathDurationAvailable = 1;
+  @Input() currentTextPathOffset = 0;
+  @Input() currentTextPathDistance = 0;
+  @Input() currentTextPathSpacing = 0;
+  @Input() textPathOffsetLocked = false;
+  @Input() textPathDistanceLocked = false;
+  @Input() textPathSpacingLocked = false;
+  @Input() textPathIsMultiline = false;
+  @Input() textPathTooLong = false;
   @Input() pivotXValue = 50;
   @Input() pivotYValue = 50;
   @Input() pivotEditing = false;
@@ -105,6 +118,23 @@ export class InspectorPanelComponent implements OnChanges {
     duration: number;
     start: number;
     arrival: number;
+    ease: EasingKind;
+  }>();
+  @Output() chooseTextPath = new EventEmitter<void>();
+  @Output() chooseTextPathCandidate = new EventEmitter<string>();
+  @Output() clearTextPath = new EventEmitter<void>();
+  @Output() cancelTextPathSelection = new EventEmitter<void>();
+  @Output() textPathAlignmentChanged = new EventEmitter<'start' | 'center' | 'end'>();
+  @Output() textPathDirectionChanged = new EventEmitter<boolean>();
+  @Output() textPathPropertyChanged = new EventEmitter<{
+    property: 'offset' | 'distance' | 'spacing';
+    value: number;
+  }>();
+  @Output() createTextPathScroll = new EventEmitter<{
+    startOffset: number;
+    endOffset: number;
+    start: number;
+    duration: number;
     ease: EasingKind;
   }>();
   @Output() choosePath = new EventEmitter<void>();
@@ -146,6 +176,7 @@ export class InspectorPanelComponent implements OnChanges {
   @Output() pointChanged = new EventEmitter<{ x?: number; y?: number }>();
 
   pathAnimationTurns = 1;
+  readonly textPathAlignments: TextPathAlignment[] = ['start', 'center', 'end'];
   pathAnimationDuration = 1;
   pathAnimationStart = 0;
   pathAnimationArrival = 100;
@@ -153,6 +184,16 @@ export class InspectorPanelComponent implements OnChanges {
   private pathStartEdited = false;
   private pathDurationEdited = false;
   private pathFormIdentity = '';
+  textPathScrollStartOffset = 0;
+  textPathScrollEndOffset = 100;
+  textPathScrollStart = 0;
+  textPathScrollDuration = 1;
+  textPathScrollEase: EasingKind = 'linear';
+  private textPathFormIdentity = '';
+  private textPathScrollStartEdited = false;
+  private textPathScrollEndEdited = false;
+  private textPathScrollTimeEdited = false;
+  private textPathScrollDurationEdited = false;
 
   ngOnChanges(changes: SimpleChanges): void {
     const identity = `${this.selected?.id ?? ''}:${this.selected?.pathTargetId ?? ''}:${this.pathAnimationExists}`;
@@ -170,6 +211,32 @@ export class InspectorPanelComponent implements OnChanges {
       if (!this.pathDurationEdited) this.pathAnimationDuration = this.pathAnimationDurationAvailable;
     } else if (changes['pathAnimationDurationAvailable'] && !this.pathDurationEdited) {
       this.pathAnimationDuration = this.pathAnimationDurationAvailable;
+    }
+
+    const textPathIdentity = `${this.selected?.id ?? ''}:${this.textPathTargetName}:${this.textPathAnimationExists}`;
+    if (textPathIdentity !== this.textPathFormIdentity) {
+      this.textPathFormIdentity = textPathIdentity;
+      this.textPathScrollStartOffset = this.currentTextPathOffset;
+      this.textPathScrollEndOffset = this.currentTextPathOffset + 100;
+      this.textPathScrollStart = this.currentTime;
+      this.textPathScrollDuration = this.textPathDurationAvailable;
+      this.textPathScrollEase = 'linear';
+      this.textPathScrollStartEdited = false;
+      this.textPathScrollEndEdited = false;
+      this.textPathScrollTimeEdited = false;
+      this.textPathScrollDurationEdited = false;
+    } else {
+      if (changes['currentTextPathOffset']) {
+        if (!this.textPathScrollStartEdited) this.textPathScrollStartOffset = this.currentTextPathOffset;
+        if (!this.textPathScrollEndEdited) this.textPathScrollEndOffset = this.currentTextPathOffset + 100;
+      }
+      if (changes['currentTime'] && !this.textPathScrollTimeEdited) {
+        this.textPathScrollStart = this.currentTime;
+        if (!this.textPathScrollDurationEdited) this.textPathScrollDuration = this.textPathDurationAvailable;
+      }
+      if (changes['textPathDurationAvailable'] && !this.textPathScrollDurationEdited) {
+        this.textPathScrollDuration = this.textPathDurationAvailable;
+      }
     }
   }
 
@@ -204,6 +271,40 @@ export class InspectorPanelComponent implements OnChanges {
       arrival: this.pathAnimationArrival,
       ease: this.pathAnimationEase,
     });
+  }
+
+  submitTextPathScroll(): void {
+    this.createTextPathScroll.emit({
+      startOffset: this.textPathScrollStartOffset,
+      endOffset: this.textPathScrollEndOffset,
+      start: this.textPathScrollStart,
+      duration: this.textPathScrollDuration,
+      ease: this.textPathScrollEase,
+    });
+  }
+
+  updateTextPathScrollStartOffset(value: number): void {
+    this.textPathScrollStartOffset = value;
+    this.textPathScrollStartEdited = true;
+    if (!this.textPathScrollEndEdited) this.textPathScrollEndOffset = value + 100;
+  }
+
+  updateTextPathScrollEndOffset(value: number): void {
+    this.textPathScrollEndOffset = value;
+    this.textPathScrollEndEdited = true;
+  }
+
+  updateTextPathScrollStart(value: number): void {
+    this.textPathScrollStart = value;
+    this.textPathScrollTimeEdited = true;
+    if (!this.textPathScrollDurationEdited) {
+      this.textPathScrollDuration = Math.max(0, this.textPathDurationAvailable - (value - this.currentTime));
+    }
+  }
+
+  updateTextPathScrollDuration(value: number): void {
+    this.textPathScrollDuration = value;
+    this.textPathScrollDurationEdited = true;
   }
   @Output() tangentChanged = new EventEmitter<{
     handleId: string;
@@ -494,7 +595,10 @@ export class InspectorPanelComponent implements OnChanges {
         action.kind === 'fade' ||
         action.kind === 'stroke' ||
         action.kind === 'textProgress' ||
-        action.kind === 'pathProgress') &&
+        action.kind === 'pathProgress' ||
+        action.kind === 'textPathOffset' ||
+        action.kind === 'textPathDistance' ||
+        action.kind === 'textPathSpacing') &&
         Array.isArray(action.keyframes))
     );
   }
@@ -510,6 +614,15 @@ export class InspectorPanelComponent implements OnChanges {
   actionLabel(action: AnimationAction): string {
     if (action.kind === 'zIndex') return this.i18n.translate('stacking.zIndex');
     if (action.kind === 'pathProgress') return this.i18n.translate('followPath.actionName');
+    if (
+      action.kind === 'textPathOffset' ||
+      action.kind === 'textPathDistance' ||
+      action.kind === 'textPathSpacing'
+    ) {
+      return this.i18n.translate(
+        `textPath.${action.kind.slice('textPath'.length).replace(/^./u, (letter) => letter.toLowerCase())}`,
+      );
+    }
     if (action.kind !== 'point') return action.kind;
     const object = this.project.objects.find((item) => item.id === action.target);
     const index = object?.geometryPoints?.findIndex((point) => point.id === action.pointId) ?? -1;

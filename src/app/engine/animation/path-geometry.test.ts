@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createDemoProject } from '../../core/models/demo-project';
-import { sampleFollowPath } from './path-geometry';
+import { pathLengthForObject, sampleFollowPath } from './path-geometry';
 import { localPointToWorld } from '../rendering/pivot-transform';
 
 test('open paths use transformed world-space arc length and reverse from the other endpoint', () => {
@@ -92,4 +92,31 @@ test('Bezier arc-length sampling and arrow support use their complete main strok
   const arrowEnd = sampleFollowPath(arrow, 100, 'normal')!;
   const expectedArrowEnd = localPointToWorld(arrow, { x: 100, y: 0 });
   assert.deepEqual([arrowEnd.x, arrowEnd.y], [expectedArrowEnd.x, expectedArrowEnd.y]);
+});
+
+test('path length measures transformed open and closed geometry in composition pixels', () => {
+  const project = createDemoProject();
+  const line = {
+    ...project.objects[0]!,
+    id: 'text-path-length-line',
+    kind: 'line' as const,
+    x: 20,
+    y: 30,
+    scaleX: 2,
+    scaleY: 3,
+    rotation: 90,
+    geometryPoints: [
+      { id: 'start', x: 0, y: 0 },
+      { id: 'end', x: 100, y: 0 },
+    ],
+  };
+  assert.equal(pathLengthForObject(line), 200);
+  assert.equal(
+    pathLengthForObject({ ...line, scaleX: 3 }),
+    300,
+    'transform changes invalidate cached arc length',
+  );
+
+  const rectangle = { ...line, id: 'text-path-length-rect', kind: 'rect' as const, width: 100, height: 50 };
+  assert.equal(pathLengthForObject(rectangle), 700);
 });

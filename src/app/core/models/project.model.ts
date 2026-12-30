@@ -25,11 +25,15 @@ export type AnimationKind =
   | 'typewriter'
   | 'stroke'
   | 'textProgress'
-  | 'pathProgress';
+  | 'pathProgress'
+  | 'textPathOffset'
+  | 'textPathDistance'
+  | 'textPathSpacing';
 export type EasingKind = 'linear' | 'easeIn' | 'easeOut' | 'easeInOut';
 export type TextAnimationUnit = 'character' | 'word' | 'line';
 export type TextAnimationEffect = 'reveal' | 'opacity' | 'position' | 'scale' | 'rotation';
 export type TextAnimationOrder = 'normal' | 'reverse' | 'random';
+export type TextPathAlignment = 'start' | 'center' | 'end';
 
 export interface TextAnimationSettings {
   unit: TextAnimationUnit;
@@ -133,6 +137,13 @@ export interface SceneObject {
   pathProgress?: number;
   pathDirection?: StrokeDirection;
   pathOrientation?: 'fixed' | 'tangent';
+  /** Stable path reference used only to position text glyphs along a support. */
+  textPathTargetId?: string;
+  textPathAlignment?: TextPathAlignment;
+  textPathOffset?: number;
+  textPathDistance?: number;
+  textPathSpacing?: number;
+  textPathReverse?: boolean;
   opacity: number;
   color: string;
   text: string;
@@ -191,6 +202,10 @@ export type KeyframedAnimationAction =
     })
   | (TweenAnimationAction & {
       kind: 'pathProgress';
+      keyframes: AnimationKeyframe<number[]>[];
+    })
+  | (TweenAnimationAction & {
+      kind: 'textPathOffset' | 'textPathDistance' | 'textPathSpacing';
       keyframes: AnimationKeyframe<number[]>[];
     });
 

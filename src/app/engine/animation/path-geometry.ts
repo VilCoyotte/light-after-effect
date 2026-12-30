@@ -15,6 +15,7 @@ const samplerCache = new Map<
     signature: string;
     normal: ReturnType<typeof createStrokePathSampler>;
     reverse: ReturnType<typeof createStrokePathSampler>;
+    length: number;
   }
 >();
 const MAX_CACHED_PATHS = 128;
@@ -45,6 +46,11 @@ export function pathPointsForObject(object: SceneObject): Array<{ x: number; y: 
   return pathPoints(object);
 }
 
+/** Measures the same transformed polyline sampled by Follow Path, including a closed seam. */
+export function pathLengthForObject(object: SceneObject): number {
+  return getCachedSampler(object)?.length ?? 0;
+}
+
 export function pathAssociationWouldCycle(
   objects: readonly SceneObject[],
   followerId: string,
@@ -58,7 +64,7 @@ export function pathAssociationWouldCycle(
     if (visited.has(id)) return false;
     visited.add(id);
     const object = byId.get(id);
-    return [object?.parentId, object?.pathTargetId].some((dependency) =>
+    return [object?.parentId, object?.pathTargetId, object?.textPathTargetId].some((dependency) =>
       dependency ? reachesFollower(dependency) : false,
     );
   };
@@ -71,16 +77,37 @@ export function sampleFollowPath(
   direction: 'normal' | 'reverse',
 ): FollowPathSample | undefined {
   if (!Number.isFinite(progress)) return undefined;
-  const closed = isClosedPathSupport(support);
-  const localPoints = pathPoints(support);
-  if (localPoints.length < 2) return undefined;
+  return createFollowPathSampler(support)?.sample(progress, direction);
+}
 
-  const worldPoints = localPoints.map((point) => localPointToWorld(support, point));
-  if (worldPoints.some((point) => !Number.isFinite(point.x) || !Number.isFinite(point.y))) return undefined;
+/** Reuse one transformed path signature and its cached samplers for multiple glyph samples. */
+export function createFollowPathSampler(support: SceneObject):
+  | {
+      length: number;
+      sample: (progress: number, direction: 'normal' | 'reverse') => FollowPathSample | undefined;
+    }
+  | undefined {
+  const cached = getCachedSampler(support);
+  if (!cached) return undefined;
+  const closed = isClosedPathSupport(support);
+  return {
+    length: cached.length,
+    sample: (progress, direction) => {
+      if (!Number.isFinite(progress)) return undefined;
+      const reverse = closed ? progress < 0 !== (direction === 'reverse') : direction === 'reverse';
+      const percentage = closed ? Math.abs(progress % 100) : Math.max(0, Math.min(100, progress));
+      return (reverse ? cached.reverse : cached.normal)(percentage);
+    },
+  };
+}
+
+function getCachedSampler(support: SceneObject) {
+  const closed = isClosedPathSupport(support);
   const signature = JSON.stringify([
     support.kind,
     support.width,
     support.height,
+    support.geometryPoints,
     support.x,
     support.y,
     support.scaleX,
@@ -90,25 +117,38 @@ export function sampleFollowPath(
     support.pivotY,
     support.pivotOffsetX,
     support.pivotOffsetY,
-    worldPoints,
   ]);
   let cached = samplerCache.get(support.id);
-  if (!cached || cached.signature !== signature) {
-    cached = {
-      signature,
-      normal: createStrokePathSampler(worldPoints, 'normal', closed),
-      reverse: createStrokePathSampler(worldPoints, 'reverse', closed),
-    };
-    if (!samplerCache.has(support.id) && samplerCache.size >= MAX_CACHED_PATHS) {
-      const oldest = samplerCache.keys().next().value;
-      if (oldest) samplerCache.delete(oldest);
-    }
-    samplerCache.set(support.id, cached);
-  }
+  if (cached?.signature === signature) return cached;
 
-  const reverse = closed ? progress < 0 !== (direction === 'reverse') : direction === 'reverse';
-  const percentage = closed ? Math.abs(progress % 100) : Math.max(0, Math.min(100, progress));
-  return (reverse ? cached.reverse : cached.normal)(percentage);
+  const localPoints = pathPoints(support);
+  if (localPoints.length < 2) return undefined;
+  const worldPoints = localPoints.map((point) => localPointToWorld(support, point));
+  if (worldPoints.some((point) => !Number.isFinite(point.x) || !Number.isFinite(point.y))) return undefined;
+  let length = 0;
+  for (let index = 1; index < worldPoints.length; index += 1) {
+    length += Math.hypot(
+      worldPoints[index]!.x - worldPoints[index - 1]!.x,
+      worldPoints[index]!.y - worldPoints[index - 1]!.y,
+    );
+  }
+  if (closed) {
+    const first = worldPoints[0]!;
+    const last = worldPoints.at(-1)!;
+    length += Math.hypot(first.x - last.x, first.y - last.y);
+  }
+  cached = {
+    signature,
+    normal: createStrokePathSampler(worldPoints, 'normal', closed),
+    reverse: createStrokePathSampler(worldPoints, 'reverse', closed),
+    length,
+  };
+  if (!samplerCache.has(support.id) && samplerCache.size >= MAX_CACHED_PATHS) {
+    const oldest = samplerCache.keys().next().value;
+    if (oldest) samplerCache.delete(oldest);
+  }
+  samplerCache.set(support.id, cached);
+  return cached;
 }
 
 function pathPoints(object: SceneObject): Array<{ x: number; y: number }> {

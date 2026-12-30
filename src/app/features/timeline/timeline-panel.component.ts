@@ -705,6 +705,9 @@ export class TimelinePanelComponent implements OnDestroy, OnChanges {
       stroke: 'animation.strokeProgress',
       textProgress: 'animation.textProgress',
       pathProgress: 'followPath.actionName',
+      textPathOffset: 'textPath.offset',
+      textPathDistance: 'textPath.distance',
+      textPathSpacing: 'textPath.spacing',
     }[kind];
     return this.i18n.translate(key);
   }

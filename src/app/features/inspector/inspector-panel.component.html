@@ -437,7 +437,11 @@
             type="number"
             [ngModel]="positionX"
             [disabled]="
-              pivotEditing || !!selected.pathTargetId || positionLocked || propertyLocked('position')
+              pivotEditing ||
+              !!selected.pathTargetId ||
+              !!selected.textPathTargetId ||
+              positionLocked ||
+              propertyLocked('position')
             "
             (ngModelChange)="positionChanged.emit({ x: $event })"
         /></label>
@@ -447,7 +451,11 @@
             type="number"
             [ngModel]="positionY"
             [disabled]="
-              pivotEditing || !!selected.pathTargetId || positionLocked || propertyLocked('position')
+              pivotEditing ||
+              !!selected.pathTargetId ||
+              !!selected.textPathTargetId ||
+              positionLocked ||
+              propertyLocked('position')
             "
             (ngModelChange)="positionChanged.emit({ y: $event })"
         /></label>
@@ -994,6 +1002,196 @@
         </fieldset>
       </div>
     </details>
+    <details class="property-section text-path" *ngIf="selected?.kind === 'text'">
+      <summary class="follow-path-title">{{ 'textPath.section' | translate }}</summary>
+      <p *ngIf="textPathSelectionActive" class="muted" role="status">
+        {{ 'textPath.selectHint' | translate }}
+        <button
+          type="button"
+          class="tiny"
+          [attr.aria-label]="'common.cancel' | translate"
+          (click)="cancelTextPathSelection.emit()"
+        >
+          {{ 'common.cancel' | translate }}
+        </button>
+        <select
+          aria-label="{{ 'textPath.chooseFromLayers' | translate }}"
+          [ngModel]="''"
+          (ngModelChange)="chooseTextPathCandidate.emit($event)"
+        >
+          <option value="">{{ 'textPath.chooseFromLayers' | translate }}</option>
+          <option *ngFor="let candidate of compatiblePathObjects" [value]="candidate.id">
+            {{ candidate.name }}
+          </option>
+        </select>
+      </p>
+      <div class="follow-path-controls">
+        <span class="follow-path-name" *ngIf="selected?.textPathTargetId">
+          {{ textPathTargetName || selected?.textPathTargetId }}
+        </span>
+        <button
+          type="button"
+          class="tiny"
+          [attr.aria-label]="
+            (selected?.textPathTargetId ? 'textPath.replace' : 'textPath.choose') | translate
+          "
+          [title]="(selected?.textPathTargetId ? 'textPath.replace' : 'textPath.choose') | translate"
+          (click)="chooseTextPath.emit()"
+        >
+          {{ (selected?.textPathTargetId ? 'textPath.replace' : 'textPath.choose') | translate }}
+        </button>
+        <button
+          *ngIf="selected?.textPathTargetId"
+          type="button"
+          class="tiny"
+          [attr.aria-label]="'textPath.clear' | translate"
+          (click)="clearTextPath.emit()"
+        >
+          {{ 'textPath.clear' | translate }}
+        </button>
+      </div>
+      <div *ngIf="selected?.textPathTargetId" class="text-path-settings">
+        <div class="text-path-alignment">
+          <span>{{ 'textPath.alignment' | translate }}</span>
+          <div
+            class="precision-command-group"
+            role="group"
+            [attr.aria-label]="'textPath.alignment' | translate"
+          >
+            <button
+              *ngFor="let alignment of textPathAlignments"
+              type="button"
+              [class.is-selected]="(selected?.textPathAlignment || 'center') === alignment"
+              [attr.aria-pressed]="(selected?.textPathAlignment || 'center') === alignment"
+              [attr.aria-label]="'textPath.' + alignment | translate"
+              [title]="'textPath.' + alignment | translate"
+              [disabled]="selected?.locked"
+              (click)="textPathAlignmentChanged.emit(alignment)"
+            >
+              {{ 'textPath.' + alignment | translate }}
+            </button>
+          </div>
+        </div>
+        <label>
+          {{ 'textPath.offset' | translate }}
+          <div class="grid2 compact">
+            <input
+              type="number"
+              step="any"
+              aria-label="{{ 'textPath.offset' | translate }}"
+              [disabled]="selected?.locked || textPathOffsetLocked"
+              [ngModel]="currentTextPathOffset"
+              (ngModelChange)="textPathPropertyChanged.emit({ property: 'offset', value: $event })"
+            />
+            <span class="muted">%</span>
+          </div>
+        </label>
+        <label>
+          {{ 'textPath.distance' | translate }}
+          <div class="grid2 compact">
+            <input
+              type="number"
+              step="any"
+              aria-label="{{ 'textPath.distance' | translate }}"
+              [disabled]="selected?.locked || textPathDistanceLocked"
+              [ngModel]="currentTextPathDistance"
+              (ngModelChange)="textPathPropertyChanged.emit({ property: 'distance', value: $event })"
+            />
+            <span class="muted">px</span>
+          </div>
+        </label>
+        <label>
+          {{ 'textPath.spacing' | translate }}
+          <div class="grid2 compact">
+            <input
+              type="number"
+              step="any"
+              aria-label="{{ 'textPath.spacing' | translate }}"
+              [disabled]="selected?.locked || textPathSpacingLocked"
+              [ngModel]="currentTextPathSpacing"
+              (ngModelChange)="textPathPropertyChanged.emit({ property: 'spacing', value: $event })"
+            />
+            <span class="muted">px</span>
+          </div>
+        </label>
+        <label class="text-path-reverse">
+          <input
+            type="checkbox"
+            aria-label="{{ 'textPath.reverse' | translate }}"
+            [ngModel]="selected?.textPathReverse || false"
+            [disabled]="!!selected?.locked"
+            (ngModelChange)="textPathDirectionChanged.emit($event)"
+          />
+          {{ 'textPath.reverse' | translate }}
+        </label>
+        <p *ngIf="textPathIsMultiline" class="muted" role="status">
+          {{ 'textPath.multiline' | translate }}
+        </p>
+        <p *ngIf="textPathTooLong" class="muted" role="status">
+          {{ 'textPath.tooLong' | translate }}
+        </p>
+        <div *ngIf="textPathAnimationExists" class="follow-path-created" role="status">
+          {{ 'textPath.animationExists' | translate }}
+        </div>
+        <fieldset *ngIf="!textPathAnimationExists" class="follow-path-create" [disabled]="selected?.locked">
+          <legend>{{ 'textPath.scrollSection' | translate }}</legend>
+          <div class="follow-path-create-grid">
+            <label>
+              {{ 'textPath.startOffset' | translate }}
+              <input
+                type="number"
+                step="any"
+                [attr.aria-label]="'textPath.startOffset' | translate"
+                [ngModel]="textPathScrollStartOffset"
+                (ngModelChange)="updateTextPathScrollStartOffset($event)"
+              />
+            </label>
+            <label>
+              {{ 'textPath.endOffset' | translate }}
+              <input
+                type="number"
+                step="any"
+                [attr.aria-label]="'textPath.endOffset' | translate"
+                [ngModel]="textPathScrollEndOffset"
+                (ngModelChange)="updateTextPathScrollEndOffset($event)"
+              />
+            </label>
+            <label>
+              {{ 'textPath.start' | translate }}
+              <input
+                type="number"
+                min="0"
+                step="any"
+                [attr.aria-label]="'textPath.start' | translate"
+                [ngModel]="textPathScrollStart"
+                (ngModelChange)="updateTextPathScrollStart($event)"
+              />
+            </label>
+            <label>
+              {{ 'textPath.duration' | translate }}
+              <input
+                type="number"
+                min="0"
+                step="any"
+                [attr.aria-label]="'textPath.duration' | translate"
+                [ngModel]="textPathScrollDuration"
+                (ngModelChange)="updateTextPathScrollDuration($event)"
+              />
+            </label>
+          </div>
+          <label>
+            {{ 'textPath.interpolation' | translate }}
+            <select aria-label="{{ 'textPath.interpolation' | translate }}" [(ngModel)]="textPathScrollEase">
+              <option value="linear">{{ 'textPath.constantSpeed' | translate }}</option>
+              <option value="easeInOut">{{ 'textPath.easeInOut' | translate }}</option>
+            </select>
+          </label>
+          <button type="button" class="wide primary" (click)="submitTextPathScroll()">
+            {{ 'textPath.createScroll' | translate }}
+          </button>
+        </fieldset>
+      </div>
+    </details>
     <div class="property-section stroke-progress" *ngIf="selected && canAnimateStroke(selected)">
       <label for="stroke-progress-value">{{ 'animation.strokeProgress' | translate }}</label>
       <div class="grid2 compact">
@@ -1228,6 +1426,15 @@
         <option *ngIf="selected?.kind === 'text'" value="textProgress">
           {{ 'animation.textProgress' | translate }}
         </option>
+        <option *ngIf="selected?.kind === 'text' && selected?.textPathTargetId" value="textPathOffset">
+          {{ 'textPath.offset' | translate }}
+        </option>
+        <option *ngIf="selected?.kind === 'text' && selected?.textPathTargetId" value="textPathDistance">
+          {{ 'textPath.distance' | translate }}
+        </option>
+        <option *ngIf="selected?.kind === 'text' && selected?.textPathTargetId" value="textPathSpacing">
+          {{ 'textPath.spacing' | translate }}
+        </option>
         <option *ngIf="selected && canAnimateStroke(selected)" value="stroke">
           {{ 'animation.strokeProgress' | translate }}
         </option>
@@ -1272,6 +1479,15 @@
           <option value="typewriter">{{ 'animation.typewriter' | translate }}</option>
           <option *ngIf="selected?.kind === 'text'" value="textProgress">
             {{ 'animation.textProgress' | translate }}
+          </option>
+          <option *ngIf="selected?.kind === 'text' && selected?.textPathTargetId" value="textPathOffset">
+            {{ 'textPath.offset' | translate }}
+          </option>
+          <option *ngIf="selected?.kind === 'text' && selected?.textPathTargetId" value="textPathDistance">
+            {{ 'textPath.distance' | translate }}
+          </option>
+          <option *ngIf="selected?.kind === 'text' && selected?.textPathTargetId" value="textPathSpacing">
+            {{ 'textPath.spacing' | translate }}
           </option>
           <option *ngIf="selected && canAnimateStroke(selected)" value="stroke">
             {{ 'animation.strokeProgress' | translate }}

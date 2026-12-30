@@ -31,7 +31,7 @@ export function evaluateScene(project: Project, time: number): SceneObject[] {
 
     for (const action of actions) {
       if (action.kind === 'point') continue;
-      if (action.kind === 'move' && object.pathTargetId) continue;
+      if (action.kind === 'move' && (object.pathTargetId || object.textPathTargetId)) continue;
       const properties = propertiesFor(action.kind);
       if (time < action.start && properties.some((property) => claimedProperties.has(property))) continue;
       properties.forEach((property) => claimedProperties.add(property));
@@ -257,6 +257,12 @@ function propertiesFor(kind: TweenAnimationAction['kind'] | 'move' | 'point'): s
       return ['pathProgress'];
     case 'textProgress':
       return ['textProgress'];
+    case 'textPathOffset':
+      return ['textPathOffset'];
+    case 'textPathDistance':
+      return ['textPathDistance'];
+    case 'textPathSpacing':
+      return ['textPathSpacing'];
     case 'bounce':
       return ['positionY'];
     case 'shake':
@@ -372,6 +378,15 @@ function applyAction(
       break;
     case 'textProgress':
       state.textProgress = Math.max(0, Math.min(100, values[0] ?? state.textProgress ?? 100));
+      break;
+    case 'textPathOffset':
+      state.textPathOffset = values[0] ?? state.textPathOffset ?? 0;
+      break;
+    case 'textPathDistance':
+      state.textPathDistance = values[0] ?? state.textPathDistance ?? 0;
+      break;
+    case 'textPathSpacing':
+      state.textPathSpacing = values[0] ?? state.textPathSpacing ?? 0;
       break;
     case 'bounce':
       if (time <= action.start + action.duration) {
