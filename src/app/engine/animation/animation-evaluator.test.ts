@@ -5,12 +5,178 @@ import { parseProjectData } from '../../core/models/project-migration';
 import { findAnimationConflict } from './animation-conflicts';
 import { evaluateScene, interpolateNumericKeyframes } from './animation-evaluator';
 import { createAnimationKeyframePair } from './animation-keyframes';
+import { sampleFollowPath } from './path-geometry';
 
 test('evaluation at the same time is deterministic and leaves base data unchanged', () => {
   const project = createDemoProject();
   const original = structuredClone(project.objects);
   assert.deepEqual(evaluateScene(project, 1.5), evaluateScene(project, 1.5));
   assert.deepEqual(project.objects, original);
+});
+
+test('path progress follows transformed paths by arc length and animates deterministically', () => {
+  const project = createDemoProject();
+  const support = {
+    ...project.objects[0]!,
+    id: 'support',
+    kind: 'polyline' as const,
+    x: 100,
+    y: 50,
+    width: 100,
+    height: 100,
+    visible: false,
+    geometryPoints: [
+      { id: 'p0', x: 0, y: 0 },
+      { id: 'p1', x: 100, y: 0 },
+      { id: 'p2', x: 100, y: 300 },
+    ],
+  };
+  const follower = {
+    ...project.objects[1]!,
+    id: 'follower',
+    kind: 'circle' as const,
+    x: -40,
+    y: 15,
+    pathTargetId: support.id,
+    pathProgress: 0,
+    pathDirection: 'normal' as 'normal' | 'reverse',
+    pathOrientation: 'tangent' as const,
+    pivotOffsetX: 8,
+    pivotOffsetY: -3,
+  };
+  project.objects = [support, follower];
+  project.actions = [
+    {
+      id: 'path-track',
+      target: follower.id,
+      kind: 'pathProgress',
+      start: 0,
+      duration: 10,
+      from: [0],
+      to: [200],
+      ease: 'linear',
+      locked: false,
+      keyframes: [
+        { id: 'path-start', time: 0, value: [0] },
+        { id: 'path-end', time: 10, value: [200] },
+      ],
+    },
+  ];
+
+  const at = (time: number) => evaluateScene(project, time).find((object) => object.id === follower.id)!;
+  const quarter = at(2.5);
+  const expectedQuarter = sampleFollowPath(support, 50, 'normal')!;
+  assert.ok(Math.abs(quarter.pathProgress! - 50) < 1e-8);
+  assert.ok(Math.abs(quarter.x + quarter.pivotOffsetX! - expectedQuarter.x) < 1e-8);
+  assert.ok(Math.abs(quarter.y + quarter.pivotOffsetY! - expectedQuarter.y) < 1e-8);
+  assert.ok(
+    Math.abs(
+      quarter.rotation - (Math.atan2(expectedQuarter.tangentY, expectedQuarter.tangentX) * 180) / Math.PI,
+    ) < 1e-8,
+  );
+  const half = at(5);
+  const expectedHalf = sampleFollowPath(support, 100, 'normal')!;
+  assert.ok(Math.abs(half.x + half.pivotOffsetX! - expectedHalf.x) < 1e-8);
+  assert.ok(Math.abs(half.y + half.pivotOffsetY! - expectedHalf.y) < 1e-8);
+  assert.deepEqual(
+    at(7.5),
+    evaluateScene(project, 7.5).find((object) => object.id === follower.id),
+  );
+  assert.equal(at(10).pathProgress, 200);
+  assert.deepEqual(project.objects[1]?.pathProgress, 0, 'evaluation must not mutate saved base data');
+});
+
+test('closed paths preserve intentional revolutions and reverse direction deterministically', () => {
+  const project = createDemoProject();
+  const support = {
+    ...project.objects[0]!,
+    id: 'closed-support',
+    kind: 'rect' as const,
+    x: 40,
+    y: 60,
+    width: 100,
+    height: 50,
+    geometryPoints: [],
+  };
+  const follower = {
+    ...project.objects[1]!,
+    id: 'closed-follower',
+    kind: 'circle' as const,
+    pathTargetId: support.id,
+    pathProgress: 0,
+    pathDirection: 'normal' as 'normal' | 'reverse',
+    pathOrientation: 'fixed' as const,
+  };
+  project.objects = [support, follower];
+  const atProgress = (progress: number, direction: 'normal' | 'reverse' = 'normal') => {
+    follower.pathProgress = progress;
+    follower.pathDirection = direction;
+    return evaluateScene(project, 0).find((object) => object.id === follower.id)!;
+  };
+  const start = atProgress(0);
+  const oneTurn = atProgress(100);
+  const twoTurns = atProgress(200);
+  assert.deepEqual([oneTurn.x, oneTurn.y], [start.x, start.y]);
+  assert.deepEqual([twoTurns.x, twoTurns.y], [start.x, start.y]);
+  const reverseQuarter = atProgress(25, 'reverse');
+  const normalQuarter = atProgress(25);
+  assert.notDeepEqual([reverseQuarter.x, reverseQuarter.y], [normalQuarter.x, normalQuarter.y]);
+  const negativeQuarter = atProgress(-25);
+  assert.deepEqual([negativeQuarter.x, negativeQuarter.y], [reverseQuarter.x, reverseQuarter.y]);
+});
+
+test('group transforms are included in hidden path supports and follower pivots remain anchored', () => {
+  const project = createDemoProject();
+  const group = {
+    ...project.objects[0]!,
+    id: 'path-group',
+    kind: 'group' as const,
+    x: 300,
+    y: 200,
+    width: 100,
+    height: 100,
+    rotation: 90,
+    scaleX: 2,
+    scaleY: 2,
+  };
+  const support = {
+    ...project.objects[1]!,
+    id: 'group-support',
+    kind: 'line' as const,
+    parentId: group.id,
+    x: 0,
+    y: 0,
+    visible: false,
+    geometryPoints: [
+      { id: 'start', x: 0, y: 0 },
+      { id: 'end', x: 100, y: 0 },
+    ],
+  };
+  const follower = {
+    ...project.objects[2]!,
+    id: 'group-follower',
+    parentId: group.id,
+    kind: 'circle' as const,
+    pivotX: 25,
+    pivotY: 70,
+    pivotOffsetX: 12,
+    pivotOffsetY: -8,
+    pathTargetId: support.id,
+    pathProgress: 50,
+    pathDirection: 'normal' as const,
+    pathOrientation: 'tangent' as const,
+  };
+  project.objects = [group, support, follower];
+
+  const evaluated = evaluateScene(project, 0);
+  const evaluatedSupport = evaluated.find((object) => object.id === support.id)!;
+  const evaluatedFollower = evaluated.find((object) => object.id === follower.id)!;
+  const expected = sampleFollowPath(evaluatedSupport, 50, 'normal')!;
+  assert.ok(Math.abs(evaluatedFollower.x + evaluatedFollower.pivotOffsetX! - expected.x) < 1e-8);
+  assert.ok(Math.abs(evaluatedFollower.y + evaluatedFollower.pivotOffsetY! - expected.y) < 1e-8);
+  assert.equal(evaluatedFollower.rotation, 90, 'the support parent rotation affects tangent orientation');
+  assert.equal(evaluatedSupport.visible, false);
+  assert.equal(evaluatedFollower.visible, true);
 });
 
 test('z-index keyframes use deterministic step interpolation and alter render order only within siblings', () => {

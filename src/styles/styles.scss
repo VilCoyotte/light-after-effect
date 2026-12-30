@@ -678,6 +678,93 @@ lae-timeline-panel {
   padding: 0;
   accent-color: var(--accent);
 }
+.follow-path {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.follow-path-title {
+  cursor: pointer;
+  list-style: none;
+  color: #d3d0df;
+  font-size: 12px;
+  font-weight: 650;
+}
+.follow-path-title::-webkit-details-marker {
+  display: none;
+}
+.follow-path-title::before {
+  content: '▸';
+  display: inline-block;
+  width: 16px;
+  color: #a9a4bb;
+}
+.follow-path[open] > .follow-path-title::before {
+  content: '▾';
+}
+.follow-path-controls,
+.follow-path-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  min-width: 0;
+}
+.follow-path-controls p,
+.follow-path-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.follow-path select,
+.follow-path input {
+  min-width: 0;
+}
+.follow-path [role='status'] {
+  margin: 0;
+  display: grid;
+  gap: 6px;
+}
+.follow-path [role='status'] select {
+  width: 100%;
+}
+.follow-path-create {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  margin: 3px 0 0;
+  padding: 8px;
+  border: 1px solid #34313e;
+  border-radius: 6px;
+}
+.follow-path-create legend {
+  padding: 0 4px;
+  color: #d3d0df;
+  font-size: 11px;
+  font-weight: 600;
+}
+.follow-path-create > .wide {
+  border-color: #514677;
+  background: #302b4c;
+}
+.follow-path-create-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+  min-width: 0;
+}
+.follow-path-created {
+  padding: 7px 8px;
+  border-left: 2px solid var(--accent);
+  color: #bdb9cb;
+  font-size: 11px;
+}
+.track-action-row.path-disabled {
+  color: #777984;
+}
+.track-action-row.path-disabled .block,
+.track-action-row.path-disabled .timeline-keyframe {
+  opacity: 0.38;
+  filter: grayscale(1);
+}
 .property-section textarea {
   resize: vertical;
   min-height: 60px;

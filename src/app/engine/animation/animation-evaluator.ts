@@ -5,6 +5,7 @@ import type {
   SceneObject,
   TweenAnimationAction,
 } from '../../core/models/project.model';
+import { sampleFollowPath } from './path-geometry';
 
 /** Evaluates each action against the base object state so scrubbing is deterministic. */
 export function evaluateScene(project: Project, time: number): SceneObject[] {
@@ -30,6 +31,7 @@ export function evaluateScene(project: Project, time: number): SceneObject[] {
 
     for (const action of actions) {
       if (action.kind === 'point') continue;
+      if (action.kind === 'move' && object.pathTargetId) continue;
       const properties = propertiesFor(action.kind);
       if (time < action.start && properties.some((property) => claimedProperties.has(property))) continue;
       properties.forEach((property) => claimedProperties.add(property));
@@ -94,43 +96,64 @@ export function evaluateScene(project: Project, time: number): SceneObject[] {
   const worldById = new Map<string, SceneObject>();
 
   const evaluateWorld = (id: string, resolving = new Set<string>()): SceneObject | undefined => {
+    if (resolving.has(id)) return undefined;
     const cached = worldById.get(id);
     if (cached) return cached;
     const local = localById.get(id);
-    if (!local || resolving.has(id)) return undefined;
+    if (!local) return undefined;
+    resolving.add(id);
     if (!local.parentId) {
       worldById.set(id, local);
-      return local;
-    }
-    resolving.add(id);
-    const parent = evaluateWorld(local.parentId, resolving);
-    resolving.delete(id);
-    if (!parent || parent.kind !== 'group') return undefined;
+    } else {
+      const parent = evaluateWorld(local.parentId, resolving);
+      if (!parent || parent.kind !== 'group') {
+        resolving.delete(id);
+        return undefined;
+      }
 
-    const parentPivotX = parent.x + (parent.pivotOffsetX ?? 0);
-    const parentPivotY = parent.y + (parent.pivotOffsetY ?? 0);
-    const radians = (parent.rotation * Math.PI) / 180;
-    const parentPivotLocalX = (parent.width * (parent.pivotX ?? 50)) / 100 - parent.width / 2;
-    const parentPivotLocalY = (parent.height * (parent.pivotY ?? 50)) / 100 - parent.height / 2;
-    const localX = (local.x - parentPivotLocalX) * parent.scaleX;
-    const localY = (local.y - parentPivotLocalY) * parent.scaleY;
-    const worldPivotX = parentPivotX + localX * Math.cos(radians) - localY * Math.sin(radians);
-    const worldPivotY = parentPivotY + localX * Math.sin(radians) + localY * Math.cos(radians);
-    const offsetX = (local.pivotOffsetX ?? 0) * parent.scaleX;
-    const offsetY = (local.pivotOffsetY ?? 0) * parent.scaleY;
-    const state: SceneObject = {
-      ...local,
-      x: worldPivotX,
-      y: worldPivotY,
-      pivotOffsetX: offsetX * Math.cos(radians) - offsetY * Math.sin(radians),
-      pivotOffsetY: offsetX * Math.sin(radians) + offsetY * Math.cos(radians),
-      rotation: parent.rotation + local.rotation,
-      scaleX: parent.scaleX * local.scaleX,
-      scaleY: parent.scaleY * local.scaleY,
-      opacity: parent.opacity * local.opacity,
-      visible: parent.visible && local.visible,
-    };
-    worldById.set(id, state);
+      const parentPivotX = parent.x + (parent.pivotOffsetX ?? 0);
+      const parentPivotY = parent.y + (parent.pivotOffsetY ?? 0);
+      const radians = (parent.rotation * Math.PI) / 180;
+      const parentPivotLocalX = (parent.width * (parent.pivotX ?? 50)) / 100 - parent.width / 2;
+      const parentPivotLocalY = (parent.height * (parent.pivotY ?? 50)) / 100 - parent.height / 2;
+      const localX = (local.x - parentPivotLocalX) * parent.scaleX;
+      const localY = (local.y - parentPivotLocalY) * parent.scaleY;
+      const worldPivotX = parentPivotX + localX * Math.cos(radians) - localY * Math.sin(radians);
+      const worldPivotY = parentPivotY + localX * Math.sin(radians) + localY * Math.cos(radians);
+      const offsetX = (local.pivotOffsetX ?? 0) * parent.scaleX;
+      const offsetY = (local.pivotOffsetY ?? 0) * parent.scaleY;
+      worldById.set(id, {
+        ...local,
+        x: worldPivotX,
+        y: worldPivotY,
+        pivotOffsetX: offsetX * Math.cos(radians) - offsetY * Math.sin(radians),
+        pivotOffsetY: offsetX * Math.sin(radians) + offsetY * Math.cos(radians),
+        rotation: parent.rotation + local.rotation,
+        scaleX: parent.scaleX * local.scaleX,
+        scaleY: parent.scaleY * local.scaleY,
+        opacity: parent.opacity * local.opacity,
+        visible: parent.visible && local.visible,
+      });
+    }
+    const state = worldById.get(id)!;
+    if (local.pathTargetId) {
+      const support = evaluateWorld(local.pathTargetId, resolving);
+      const sample = support
+        ? sampleFollowPath(support, local.pathProgress ?? 0, local.pathDirection ?? 'normal')
+        : undefined;
+      if (sample) {
+        const desiredPivot = {
+          x: sample.x - (state.pivotOffsetX ?? 0),
+          y: sample.y - (state.pivotOffsetY ?? 0),
+        };
+        state.x = desiredPivot.x;
+        state.y = desiredPivot.y;
+        if (local.pathOrientation === 'tangent') {
+          state.rotation = (Math.atan2(sample.tangentY, sample.tangentX) * 180) / Math.PI + local.rotation;
+        }
+      }
+    }
+    resolving.delete(id);
     return state;
   };
 
@@ -230,6 +253,8 @@ function propertiesFor(kind: TweenAnimationAction['kind'] | 'move' | 'point'): s
       return ['opacity'];
     case 'stroke':
       return ['strokeProgress'];
+    case 'pathProgress':
+      return ['pathProgress'];
     case 'textProgress':
       return ['textProgress'];
     case 'bounce':
@@ -341,6 +366,9 @@ function applyAction(
       break;
     case 'stroke':
       state.strokeProgress = Math.max(0, Math.min(100, values[0] ?? state.strokeProgress ?? 100));
+      break;
+    case 'pathProgress':
+      state.pathProgress = values[0] ?? state.pathProgress ?? 0;
       break;
     case 'textProgress':
       state.textProgress = Math.max(0, Math.min(100, values[0] ?? state.textProgress ?? 100));

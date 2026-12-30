@@ -16,6 +16,7 @@ import { evaluateScene } from '../animation/animation-evaluator';
 import type { DrawingPoint, DrawingPreview } from './shape-drawing';
 import { localPointToWorld, pivotLocal, pivotWorld, worldPointToLocal } from './pivot-transform';
 import { visibleStrokePath } from './stroke-geometry';
+import { isClosedPathSupport, isPathSupport, pathPointsForObject } from '../animation/path-geometry';
 import { segmentTextUnits, textUnitProgress, textUnitRanks } from './text-unit-layout';
 import { DEFAULT_TEXT_ANIMATION_SETTINGS } from '../../core/models/project.model';
 import type { PerformanceFrameInput } from '../../core/services/performance-diagnostics';
@@ -60,6 +61,7 @@ export class PixiSceneRenderer {
   private readonly objectsLayer = new Container();
   private readonly compositionBackground = new Graphics();
   private readonly selectionOverlay = new Graphics();
+  private readonly pathSelectionOverlay = new Graphics();
   private readonly marqueeOverlay = new Graphics();
   private readonly drawingOverlay = new Graphics();
   private readonly gridOverlay = new Graphics();
@@ -82,6 +84,7 @@ export class PixiSceneRenderer {
   private smartGuideLines: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
   private manualGuides: readonly PrecisionGuide[] = [];
   private selectedManualGuideId: string | null = null;
+  private pathSelectionHoverId: string | null = null;
   private performanceRecorder?: (frame: PerformanceFrameInput, targetFps: number) => void;
   private performanceEnabled = false;
   private tickerCallbackCount = 0;
@@ -141,6 +144,7 @@ export class PixiSceneRenderer {
     this.root.addChild(this.compositionBackground, this.gridOverlay, this.objectsLayer);
     this.app.stage.addChild(
       this.root,
+      this.pathSelectionOverlay,
       this.selectionOverlay,
       this.marqueeOverlay,
       this.drawingOverlay,
@@ -220,6 +224,11 @@ export class PixiSceneRenderer {
 
   setSelectionMarquee(rectangle?: { left: number; top: number; right: number; bottom: number }): void {
     this.selectionMarquee = rectangle;
+  }
+
+  setPathSelectionHoverId(id: string | null): void {
+    this.pathSelectionHoverId = id;
+    this.pathSelectionOverlay.clear();
   }
 
   getObjectScreenBounds(object: SceneObject): { left: number; top: number; right: number; bottom: number } {
@@ -489,6 +498,8 @@ export class PixiSceneRenderer {
     );
     if (selected.length > 1 || selected[0]?.kind === 'group') this.drawCollectiveSelection(selected);
     else this.drawSelection(selected[0]?.visible ? selected[0] : undefined, selectedGeometryPointId);
+    const selectedPathId = selected.find((object) => object.pathTargetId)?.pathTargetId;
+    this.drawPathSelectionOverlay(this.pathSelectionHoverId ?? selectedPathId ?? null);
     this.drawSelectionMarquee();
     this.drawDrawingPreview();
     this.drawPrecisionGuides();
@@ -721,13 +732,20 @@ export class PixiSceneRenderer {
     };
   }
 
-  pickObject(project: Project, time: number, screenX: number, screenY: number): SceneObject | undefined {
+  pickObject(
+    project: Project,
+    time: number,
+    screenX: number,
+    screenY: number,
+    eligible?: (object: SceneObject) => boolean,
+  ): SceneObject | undefined {
     const pointX = (screenX - this.root.x) / this.zoom;
     const pointY = (screenY - this.root.y) / this.zoom;
 
     return evaluateScene(project, time)
       .reverse()
       .find((object) => {
+        if (eligible && !eligible(object)) return false;
         if (
           !object.visible ||
           object.kind === 'empty' ||
@@ -1308,6 +1326,34 @@ export class PixiSceneRenderer {
     }
     record.textUnits = undefined;
     record.textUnitCacheKey = undefined;
+  }
+
+  private drawPathSelectionOverlay(pathId: string | null): void {
+    this.pathSelectionOverlay.clear();
+    const object = this.currentScene.find((item) => item.id === pathId);
+    if (!object || !isPathSupport(object)) return;
+    const points = pathPointsForObject(object).map((point) => {
+      const world = localPointToWorld(object, point);
+      return { x: this.root.x + world.x * this.zoom, y: this.root.y + world.y * this.zoom };
+    });
+    if (points.length < 2) return;
+    if (isClosedPathSupport(object)) points.push(points[0]!);
+    this.pathSelectionOverlay.setStrokeStyle({ color: 0x45d6bd, alpha: 0.95, width: 3 });
+    for (let index = 1; index < points.length; index += 1) {
+      const start = points[index - 1]!;
+      const end = points[index]!;
+      const length = Math.hypot(end.x - start.x, end.y - start.y);
+      if (length <= 1e-8) continue;
+      for (let offset = 0; offset < length; offset += 12) {
+        const dashEnd = Math.min(length, offset + 7);
+        const firstRatio = offset / length;
+        const lastRatio = dashEnd / length;
+        this.pathSelectionOverlay
+          .moveTo(start.x + (end.x - start.x) * firstRatio, start.y + (end.y - start.y) * firstRatio)
+          .lineTo(start.x + (end.x - start.x) * lastRatio, start.y + (end.y - start.y) * lastRatio);
+      }
+    }
+    this.pathSelectionOverlay.stroke();
   }
 
   private drawSelection(object?: SceneObject, selectedGeometryPointId: string | null = null): void {

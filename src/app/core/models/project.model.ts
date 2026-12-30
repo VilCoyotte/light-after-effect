@@ -24,7 +24,8 @@ export type AnimationKind =
   | 'shake'
   | 'typewriter'
   | 'stroke'
-  | 'textProgress';
+  | 'textProgress'
+  | 'pathProgress';
 export type EasingKind = 'linear' | 'easeIn' | 'easeOut' | 'easeInOut';
 export type TextAnimationUnit = 'character' | 'word' | 'line';
 export type TextAnimationEffect = 'reveal' | 'opacity' | 'position' | 'scale' | 'rotation';
@@ -126,6 +127,12 @@ export interface SceneObject {
   strokeProgress?: number;
   /** Direction of trace reveal. The first path vertex remains the origin for closed shapes. */
   strokeDirection?: StrokeDirection;
+  /** Stable ID of the graphic used as a path support. */
+  pathTargetId?: string;
+  /** Unbounded for closed paths, bounded to [0, 100] for open paths. */
+  pathProgress?: number;
+  pathDirection?: StrokeDirection;
+  pathOrientation?: 'fixed' | 'tangent';
   opacity: number;
   color: string;
   text: string;
@@ -163,7 +170,7 @@ export interface TweenAnimationAction extends AnimationActionBase {
   from: number[];
   to: number[];
   ease: EasingKind;
-  /** Rotate, scale and fade actions use explicit timeline keyframes when this is present. */
+  /** Tween actions can store explicit timeline keyframes for properties edited in the timeline. */
   keyframes?: AnimationKeyframe<number[]>[];
 }
 
@@ -180,6 +187,10 @@ export type KeyframedAnimationAction =
     })
   | (TweenAnimationAction & {
       kind: 'textProgress';
+      keyframes: AnimationKeyframe<number[]>[];
+    })
+  | (TweenAnimationAction & {
+      kind: 'pathProgress';
       keyframes: AnimationKeyframe<number[]>[];
     });
 

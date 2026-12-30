@@ -43,6 +43,90 @@ test('older projects default missing object visibility to active', () => {
   assert.equal(project.objects[0]?.visible, true);
 });
 
+test('follow-path associations and progress tracks persist, including after detaching a path', () => {
+  const support = {
+    ...legacyTriangle(),
+    id: 'support',
+    kind: 'polyline',
+    geometryPoints: [
+      { id: 'p0', x: 0, y: 0 },
+      { id: 'p1', x: 100, y: 0 },
+    ],
+  };
+  const follower = {
+    ...legacyTriangle(),
+    id: 'follower',
+    pathTargetId: 'support',
+    pathProgress: 200,
+    pathDirection: 'reverse',
+    pathOrientation: 'tangent',
+  };
+  const pathTrack = {
+    id: 'path-track',
+    target: 'follower',
+    kind: 'pathProgress',
+    start: 0,
+    duration: 5,
+    from: [0],
+    to: [200],
+    ease: 'linear',
+    locked: false,
+    keyframes: [
+      { id: 'path-a', time: 0, value: [0] },
+      { id: 'path-b', time: 5, value: [200] },
+    ],
+  };
+  const project = parseProjectData({
+    ...baseProject,
+    version: 4,
+    objects: [support, follower],
+    actions: [pathTrack],
+  });
+  const reopened = parseProjectData(JSON.parse(JSON.stringify(project)) as unknown);
+  assert.equal(reopened.objects.find((object) => object.id === 'follower')?.pathTargetId, 'support');
+  assert.equal(reopened.objects.find((object) => object.id === 'follower')?.pathProgress, 200);
+  assert.equal(reopened.actions[0]?.kind, 'pathProgress');
+
+  const detached = { ...reopened.objects.find((object) => object.id === 'follower')! };
+  delete detached.pathTargetId;
+  const savedDetached = parseProjectData({ ...reopened, objects: [reopened.objects[0], detached] });
+  assert.equal(savedDetached.actions[0]?.kind, 'pathProgress');
+});
+
+test('follow-path project data rejects missing supports and dependency cycles', () => {
+  const support = {
+    ...legacyTriangle(),
+    id: 'support',
+    kind: 'polyline',
+    geometryPoints: [
+      { id: 'p0', x: 0, y: 0 },
+      { id: 'p1', x: 100, y: 0 },
+    ],
+  };
+  const follower = { ...legacyTriangle(), id: 'follower', pathTargetId: 'support' };
+  assert.throws(
+    () =>
+      parseProjectData({
+        ...baseProject,
+        version: 4,
+        objects: [{ ...follower, pathTargetId: 'missing' }, support],
+      }),
+    /invalid path support/,
+  );
+  assert.throws(
+    () =>
+      parseProjectData({
+        ...baseProject,
+        version: 4,
+        objects: [
+          { ...support, pathTargetId: 'follower' },
+          { ...follower, pathTargetId: 'support' },
+        ],
+      }),
+    /cyclic path dependency/,
+  );
+});
+
 test('legacy projects initialize sibling Z-index values to preserve their original render order', () => {
   const project = parseProjectData({
     ...baseProject,

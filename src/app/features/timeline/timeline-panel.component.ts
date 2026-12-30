@@ -563,6 +563,11 @@ export class TimelinePanelComponent implements OnDestroy, OnChanges {
     action: KeyframedAnimationAction,
     keyframe: AnimationKeyframe<readonly number[]>,
   ): void {
+    if (action.kind === 'move' && this.objectsById.get(action.target)?.pathTargetId) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
     (event.currentTarget as HTMLButtonElement).focus({ preventScroll: true });
@@ -657,7 +662,8 @@ export class TimelinePanelComponent implements OnDestroy, OnChanges {
         action.kind === 'scale' ||
         action.kind === 'fade' ||
         action.kind === 'stroke' ||
-        action.kind === 'textProgress') &&
+        action.kind === 'textProgress' ||
+        action.kind === 'pathProgress') &&
         Array.isArray(action.keyframes))
     );
   }
@@ -698,6 +704,7 @@ export class TimelinePanelComponent implements OnDestroy, OnChanges {
       point: 'object.pointAnimation',
       stroke: 'animation.strokeProgress',
       textProgress: 'animation.textProgress',
+      pathProgress: 'followPath.actionName',
     }[kind];
     return this.i18n.translate(key);
   }

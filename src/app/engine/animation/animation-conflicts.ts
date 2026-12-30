@@ -23,6 +23,7 @@ const animatedProperties: Record<AnimationKind, readonly string[]> = {
   typewriter: ['text'],
   stroke: ['strokeProgress'],
   textProgress: ['textProgress'],
+  pathProgress: ['pathProgress'],
 };
 
 function propertiesFor(action: AnimationAction | AnimationInterval): readonly string[] {

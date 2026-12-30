@@ -155,7 +155,11 @@
                 </div>
               </div>
             </div>
-            <div class="track-action-row" *ngFor="let action of actionsFor(object.id)">
+            <div
+              class="track-action-row"
+              *ngFor="let action of actionsFor(object.id)"
+              [class.path-disabled]="action.kind === 'move' && !!object.pathTargetId"
+            >
               <div
                 class="track-label track-action-label"
                 (click)="selectAction.emit({ objectId: object.id, actionId: action.id })"
@@ -190,7 +194,11 @@
                   [style.width.%]="(action.duration / durationScale) * 100"
                   [style.background]="animationBarBackground(object, action)"
                   [attr.data-action-id]="action.id"
-                  [title]="'animation.actionTooltip' | translate: { animation: actionLabel(action) }"
+                  [title]="
+                    action.kind === 'move' && object.pathTargetId
+                      ? ('followPath.positionDisabled' | translate)
+                      : ('animation.actionTooltip' | translate: { animation: actionLabel(action) })
+                  "
                   (pointerdown)="startActionEdit($event, action)"
                   (click)="
                     $event.stopPropagation(); selectAction.emit({ objectId: object.id, actionId: action.id })

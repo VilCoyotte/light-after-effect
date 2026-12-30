@@ -1,5 +1,6 @@
 import { CommonModule } from '@angular/common';
 import { Component, EventEmitter, Input, Output, inject } from '@angular/core';
+import type { OnChanges, SimpleChanges } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { I18nService } from '../../core/services/i18n.service';
 import { TranslatePipe } from '../../core/services/translate.pipe';
@@ -14,6 +15,7 @@ import type {
   StrokeStyle,
   TextAnimationSettings,
   TangentMode,
+  EasingKind,
 } from '../../core/models/project.model';
 import { DEFAULT_TEXT_ANIMATION_SETTINGS } from '../../core/models/project.model';
 
@@ -23,7 +25,7 @@ import { DEFAULT_TEXT_ANIMATION_SETTINGS } from '../../core/models/project.model
   imports: [CommonModule, FormsModule, TranslatePipe],
   templateUrl: './inspector-panel.component.html',
 })
-export class InspectorPanelComponent {
+export class InspectorPanelComponent implements OnChanges {
   private readonly i18n = inject(I18nService);
   @Input({ required: true }) project!: Project;
   @Input() selected: SceneObject | undefined;
@@ -60,6 +62,14 @@ export class InspectorPanelComponent {
   @Input() opacityValue = 1;
   @Input() currentStrokeProgress = 100;
   @Input() currentTextProgress = 100;
+  @Input() currentPathProgress = 0;
+  @Input() pathTargetName = '';
+  @Input() pathProgressLocked = false;
+  @Input() pathIsClosed = false;
+  @Input() pathAnimationExists = false;
+  @Input() pathAnimationDurationAvailable = 1;
+  @Input() pathSelectionActive = false;
+  @Input() compatiblePathObjects: SceneObject[] = [];
   @Input() pivotXValue = 50;
   @Input() pivotYValue = 50;
   @Input() pivotEditing = false;
@@ -87,6 +97,20 @@ export class InspectorPanelComponent {
   @Output() regenerateTextOrder = new EventEmitter<void>();
   @Output() beginTextProgressEdit = new EventEmitter<void>();
   @Output() endTextProgressEdit = new EventEmitter<void>();
+  @Output() pathProgressChanged = new EventEmitter<number>();
+  @Output() pathDirectionChanged = new EventEmitter<'normal' | 'reverse'>();
+  @Output() pathOrientationChanged = new EventEmitter<'fixed' | 'tangent'>();
+  @Output() createPathAnimation = new EventEmitter<{
+    turns: number;
+    duration: number;
+    start: number;
+    arrival: number;
+    ease: EasingKind;
+  }>();
+  @Output() choosePath = new EventEmitter<void>();
+  @Output() choosePathCandidate = new EventEmitter<string>();
+  @Output() clearPath = new EventEmitter<void>();
+  @Output() cancelPathSelection = new EventEmitter<void>();
   @Output() lifetimeStartChange = new EventEmitter<number>();
   @Output() lifetimeEndChange = new EventEmitter<number>();
   @Output() lifetimeEndLinkChange = new EventEmitter<boolean>();
@@ -120,6 +144,67 @@ export class InspectorPanelComponent {
   @Output() finishPointEditing = new EventEmitter<void>();
   @Output() selectGeometryPoint = new EventEmitter<string>();
   @Output() pointChanged = new EventEmitter<{ x?: number; y?: number }>();
+
+  pathAnimationTurns = 1;
+  pathAnimationDuration = 1;
+  pathAnimationStart = 0;
+  pathAnimationArrival = 100;
+  pathAnimationEase: EasingKind = 'linear';
+  private pathStartEdited = false;
+  private pathDurationEdited = false;
+  private pathFormIdentity = '';
+
+  ngOnChanges(changes: SimpleChanges): void {
+    const identity = `${this.selected?.id ?? ''}:${this.selected?.pathTargetId ?? ''}:${this.pathAnimationExists}`;
+    if (identity !== this.pathFormIdentity) {
+      this.pathFormIdentity = identity;
+      this.pathAnimationTurns = 1;
+      this.pathAnimationEase = 'linear';
+      this.pathStartEdited = false;
+      this.pathDurationEdited = false;
+      this.pathAnimationStart = this.currentTime;
+      this.pathAnimationDuration = this.pathAnimationDurationAvailable;
+      this.pathAnimationArrival = this.selected?.pathDirection === 'reverse' ? 0 : 100;
+    } else if (changes['currentTime'] && !this.pathStartEdited) {
+      this.pathAnimationStart = this.currentTime;
+      if (!this.pathDurationEdited) this.pathAnimationDuration = this.pathAnimationDurationAvailable;
+    } else if (changes['pathAnimationDurationAvailable'] && !this.pathDurationEdited) {
+      this.pathAnimationDuration = this.pathAnimationDurationAvailable;
+    }
+  }
+
+  updatePathAnimationStart(value: number): void {
+    this.pathAnimationStart = value;
+    this.pathStartEdited = true;
+    if (!this.pathDurationEdited) {
+      this.pathAnimationDuration = Math.max(
+        0,
+        this.pathAnimationDurationAvailable - (value - this.currentTime),
+      );
+    }
+  }
+
+  updatePathAnimationDuration(value: number): void {
+    this.pathAnimationDuration = value;
+    this.pathDurationEdited = true;
+  }
+
+  changeFollowPathDirection(direction: 'normal' | 'reverse'): void {
+    if (!this.pathIsClosed && !this.pathAnimationExists) {
+      this.pathAnimationArrival = direction === 'reverse' ? 0 : 100;
+    }
+    this.pathDirectionChanged.emit(direction);
+  }
+
+  submitPathAnimation(): void {
+    this.createPathAnimation.emit({
+      turns: this.pathAnimationTurns,
+      duration: this.pathAnimationDuration,
+      start: this.pathAnimationStart,
+      arrival: this.pathAnimationArrival,
+      ease: this.pathAnimationEase,
+    });
+  }
   @Output() tangentChanged = new EventEmitter<{
     handleId: string;
     property: 'incomingTangent' | 'outgoingTangent';
@@ -408,7 +493,8 @@ export class InspectorPanelComponent {
         action.kind === 'scale' ||
         action.kind === 'fade' ||
         action.kind === 'stroke' ||
-        action.kind === 'textProgress') &&
+        action.kind === 'textProgress' ||
+        action.kind === 'pathProgress') &&
         Array.isArray(action.keyframes))
     );
   }
@@ -423,6 +509,7 @@ export class InspectorPanelComponent {
 
   actionLabel(action: AnimationAction): string {
     if (action.kind === 'zIndex') return this.i18n.translate('stacking.zIndex');
+    if (action.kind === 'pathProgress') return this.i18n.translate('followPath.actionName');
     if (action.kind !== 'point') return action.kind;
     const object = this.project.objects.find((item) => item.id === action.target);
     const index = object?.geometryPoints?.findIndex((point) => point.id === action.pointId) ?? -1;

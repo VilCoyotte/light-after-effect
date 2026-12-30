@@ -36,6 +36,7 @@ const animationKinds = new Set<AnimationAction['kind']>([
   'typewriter',
   'stroke',
   'textProgress',
+  'pathProgress',
   'point',
 ]);
 
@@ -73,6 +74,7 @@ export function parseProjectData(value: unknown): Project {
     throw new Error('Project contains duplicate scene object identifiers.');
   }
   validateGroupHierarchy(parsedObjects);
+  validatePathReferences(parsedObjects);
   const objectIds = new Set(parsedObjects.map((object) => object.id));
   const parsedActions = actions as AnimationAction[];
   if (parsedActions.some((action) => !objectIds.has(action.target))) {
@@ -83,10 +85,12 @@ export function parseProjectData(value: unknown): Project {
     parsedActions.some(
       (action) =>
         objectsById.get(action.target)?.kind === 'group' &&
-        !['move', 'rotate', 'scale', 'fade', 'zIndex'].includes(action.kind),
+        !['move', 'rotate', 'scale', 'fade', 'zIndex', 'pathProgress'].includes(action.kind),
     )
   ) {
-    throw new Error('A group can only contain position, rotation, scale, and opacity animations.');
+    throw new Error(
+      'A group can only contain position, rotation, scale, opacity, Z-index, and path-progress animations.',
+    );
   }
   if (
     parsedActions.some((action) => {
@@ -284,6 +288,15 @@ function isSceneObject(value: unknown): value is SceneObject {
   )
     return false;
   if (
+    (value['pathTargetId'] !== undefined && typeof value['pathTargetId'] !== 'string') ||
+    (value['pathProgress'] !== undefined && !isFiniteNumber(value['pathProgress'])) ||
+    (value['pathDirection'] !== undefined &&
+      !['normal', 'reverse'].includes(value['pathDirection'] as string)) ||
+    (value['pathOrientation'] !== undefined &&
+      !['fixed', 'tangent'].includes(value['pathOrientation'] as string))
+  )
+    return false;
+  if (
     (value['strokeProgress'] !== undefined || value['strokeDirection'] !== undefined) &&
     !['line', 'arrow', 'polyline', 'bezier', 'rect', 'circle', 'triangle', 'polygon'].includes(
       value['kind'] as string,
@@ -338,6 +351,35 @@ function validateGroupHierarchy(objects: readonly SceneObject[]): void {
       ancestor = ancestor.parentId ? byId.get(ancestor.parentId) : undefined;
     }
   }
+}
+
+function validatePathReferences(objects: readonly SceneObject[]): void {
+  const byId = new Map(objects.map((object) => [object.id, object]));
+  for (const object of objects) {
+    if (!object.pathTargetId) continue;
+    const target = byId.get(object.pathTargetId);
+    if (
+      target?.id === object.id ||
+      !target ||
+      !['line', 'arrow', 'polyline', 'bezier', 'circle', 'rect', 'triangle', 'polygon'].includes(target.kind)
+    ) {
+      throw new Error(`Object « ${object.name} » refers to an invalid path support.`);
+    }
+  }
+  const complete = new Set<string>();
+  const visiting = new Set<string>();
+  const visit = (id: string): void => {
+    if (complete.has(id)) return;
+    if (visiting.has(id)) throw new Error('Project contains a cyclic path dependency.');
+    visiting.add(id);
+    const object = byId.get(id);
+    for (const dependency of [object?.parentId, object?.pathTargetId]) {
+      if (dependency && byId.has(dependency)) visit(dependency);
+    }
+    visiting.delete(id);
+    complete.add(id);
+  };
+  for (const object of objects) visit(object.id);
 }
 
 function isTextAnimationSettings(value: unknown): boolean {
@@ -563,7 +605,8 @@ function parseCurrentAction(value: unknown, projectDuration: number): AnimationA
     action.kind !== 'fade' &&
     action.kind !== 'stroke' &&
     action.kind !== 'textProgress' &&
-    action.kind !== 'zIndex'
+    action.kind !== 'zIndex' &&
+    action.kind !== 'pathProgress'
   ) {
     return {
       id: action.id,

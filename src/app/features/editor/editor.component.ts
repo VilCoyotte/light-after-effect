@@ -15,6 +15,7 @@ import type {
   AnimationAction,
   AnimationKeyframe,
   AnimationKind,
+  EasingKind,
   GeometryPoint,
   KeyframedAnimationAction,
   PointAnimationAction,
@@ -39,6 +40,11 @@ import {
   type VideoResolutionPreset,
 } from '../../core/services/video-export.service';
 import { evaluateScene } from '../../engine/animation/animation-evaluator';
+import {
+  isClosedPathSupport,
+  isPathSupport,
+  pathAssociationWouldCycle,
+} from '../../engine/animation/path-geometry';
 import {
   createAnimationKeyframe,
   createAnimationKeyframePair,
@@ -228,6 +234,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   pivotEditing = false;
   pointEditing = false;
   selectedGeometryPointId: string | null = null;
+  pathSelectionTargetId: string | null = null;
+  pathHoverTargetId: string | null = null;
   pivotConfirmationOpen = false;
   time = 0;
   playing = false;
@@ -989,6 +997,42 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   get selectedGeometryPoint() {
     return this.evaluatedSelected?.geometryPoints?.find((point) => point.id === this.selectedGeometryPointId);
   }
+  get compatiblePathObjects(): SceneObject[] {
+    const followerId = this.pathSelectionTargetId ?? this.selectedId;
+    if (!followerId) return [];
+    return this.project.objects.filter(
+      (object) =>
+        isPathSupport(object) && !pathAssociationWouldCycle(this.project.objects, followerId, object.id),
+    );
+  }
+  get pathTargetName(): string {
+    const targetId = this.selected?.pathTargetId;
+    return targetId ? (this.project.objects.find((object) => object.id === targetId)?.name ?? targetId) : '';
+  }
+  get pathIsClosed(): boolean {
+    const target = this.project.objects.find((object) => object.id === this.selected?.pathTargetId);
+    return target ? isClosedPathSupport(target) : false;
+  }
+  get pathProgressLocked(): boolean {
+    return !!this.pathProgressActionFor(this.selectedId ?? '')?.locked;
+  }
+  get pathAnimationExists(): boolean {
+    return (
+      !!this.selectedId &&
+      this.project.actions.some(
+        (action) => action.target === this.selectedId && action.kind === 'pathProgress',
+      )
+    );
+  }
+  get pathAnimationDurationAvailable(): number {
+    const object = this.selected;
+    if (!object) return 0;
+    const lifetimeEnd =
+      object.lifetimeEndLinked === false
+        ? Math.min(this.project.duration, object.lifetimeEnd ?? this.project.duration)
+        : this.project.duration;
+    return Math.max(0, lifetimeEnd - this.time);
+  }
   get evaluatedSelected(): SceneObject | undefined {
     return evaluateScene(this.project, this.time).find((object) => object.id === this.selectedId);
   }
@@ -1232,6 +1276,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           return;
         }
         if (this.pivotEditing) return;
+        if (event.key === 'Escape' && this.pathSelectionTargetId) {
+          event.preventDefault();
+          this.cancelPathSelection();
+          return;
+        }
         if (event.key === 'Escape' && this.pointContextMenu) {
           event.preventDefault();
           this.pointContextMenu = null;
@@ -1750,6 +1799,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       'pointerleave',
       () => {
         this.pointerOverWorkArea = false;
+        if (this.pathSelectionTargetId) {
+          this.pathHoverTargetId = null;
+          this.renderer.setPathSelectionHoverId(null);
+          this.render();
+        }
         if (this.interaction?.type !== 'pan') {
           this.canvasRef.nativeElement.style.cursor = this.drawingTool ? 'crosshair' : '';
         }
@@ -1832,6 +1886,14 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         const y = e.clientY - r.top;
         this.pointContextMenu = null;
         if (e.button === 2) return;
+        if (this.pathSelectionTargetId && e.button === 0) {
+          e.preventDefault();
+          const picked = this.renderer.pickObject(this.project, this.time, x, y, isPathSupport);
+          if (picked) this.zone.run(() => this.associateSelectedObjectToPath(picked.id));
+          else this.animationMessage = this.i18n.translate('errors.selectPathSupport');
+          this.changeDetector.detectChanges();
+          return;
+        }
         if (e.button === 1 || (e.button === 0 && this.spacePressed)) {
           e.preventDefault();
           this.interaction = {
@@ -2122,7 +2184,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
               return;
             }
             this.selectedActionId = activeAction?.id ?? positionAction?.id ?? null;
-            if (!hit.locked && !positionAction?.locked) {
+            if (!hit.locked && !positionAction?.locked && !hit.pathTargetId) {
               this.beginHistoryTransaction();
               const world = this.screenToComposition(x, y);
               const hitPivot = pivotWorld(hit);
@@ -2194,6 +2256,23 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         const r = el.getBoundingClientRect();
         const x = e.clientX - r.left;
         const y = e.clientY - r.top;
+        if (this.pathSelectionTargetId) {
+          const hit = this.renderer.pickObject(
+            this.project,
+            this.time,
+            x,
+            y,
+            (object) =>
+              isPathSupport(object) &&
+              !pathAssociationWouldCycle(this.project.objects, this.pathSelectionTargetId!, object.id),
+          );
+          if (this.pathHoverTargetId !== hit?.id) {
+            this.pathHoverTargetId = hit?.id ?? null;
+            this.renderer.setPathSelectionHoverId(this.pathHoverTargetId);
+            this.render();
+          }
+          return;
+        }
         if (this.manualGuideDrag) {
           this.zone.run(() => this.updateManualGuideDrag(x, y));
           return;
@@ -2588,6 +2667,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     };
     return (
       object.locked ||
+      (mode === 'move' && !!object.pathTargetId) ||
       this.project.actions.some(
         (action) =>
           action.target === object.id &&
@@ -3042,6 +3122,10 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
 
   selectObjectsFromLayer(request: { id: string; control: boolean; shift: boolean }): void {
     if (this.pivotEditing) return;
+    if (this.pathSelectionTargetId) {
+      this.associateSelectedObjectToPath(request.id);
+      return;
+    }
     const requestedObject = this.project.objects.find((object) => object.id === request.id);
     const ids = this.project.objects.map((object) => object.id);
     const current = new Set(this.selectedObjectIds);
@@ -3149,6 +3233,20 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       !this.project.actions.some((action) => action.target === target.id);
     if (!destinationNeutral || (source.parentId ?? null) !== (target.parentId ?? null)) {
       this.animationMessage = this.i18n.translate('errors.reparentWouldChange');
+      this.changeDetector.detectChanges();
+      return;
+    }
+    const projectedParentChange = this.project.objects.map((object) =>
+      object.id === source.id ? { ...object, parentId: target.id } : object,
+    );
+    if (
+      projectedParentChange.some(
+        (object) =>
+          object.pathTargetId &&
+          pathAssociationWouldCycle(projectedParentChange, object.id, object.pathTargetId),
+      )
+    ) {
+      this.animationMessage = this.i18n.translate('errors.pathCycle');
       this.changeDetector.detectChanges();
       return;
     }
@@ -4862,6 +4960,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       }
       return copy;
     });
+    for (const copy of objects) {
+      if (copy.pathTargetId && idMap.has(copy.pathTargetId)) {
+        copy.pathTargetId = idMap.get(copy.pathTargetId)!;
+      }
+    }
     const actions = sourceActions.flatMap((source): AnimationAction[] => {
       const target = idMap.get(source.target);
       if (!target) return [];
@@ -4931,6 +5034,24 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     if (ids.size === 0) return;
     if (!this.confirmGroupRemoval(ids)) return;
     this.beginHistoryTransaction();
+    const evaluated = new Map(evaluateScene(this.project, this.time).map((object) => [object.id, object]));
+    for (const object of this.project.objects) {
+      if (ids.has(object.id) || !object.pathTargetId || !ids.has(object.pathTargetId)) continue;
+      const current = evaluated.get(object.id);
+      const parent = object.parentId ? evaluated.get(object.parentId) : undefined;
+      const hasPositionAnimation = this.project.actions.some(
+        (action) => action.target === object.id && action.kind === 'move',
+      );
+      if (!hasPositionAnimation && current) {
+        const position = this.parentLocalPoint(
+          { x: current.x + (current.pivotOffsetX ?? 0), y: current.y + (current.pivotOffsetY ?? 0) },
+          parent,
+        );
+        object.x = position.x;
+        object.y = position.y;
+      }
+      delete object.pathTargetId;
+    }
     this.project.objects = this.project.objects.filter((object) => !ids.has(object.id));
     this.project.actions = this.project.actions.filter((action) => !ids.has(action.target));
     this.setObjectSelection([]);
@@ -4977,7 +5098,15 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   addAction(kind: AnimationKind): void {
     const object = this.selected;
     if (!object) return;
-    if (object.kind === 'group' && !['move', 'rotate', 'scale', 'fade', 'zIndex'].includes(kind)) {
+    if (kind === 'move' && object.pathTargetId) {
+      this.animationMessage = this.i18n.translate('errors.positionAnimationOnPath');
+      this.changeDetector.detectChanges();
+      return;
+    }
+    if (
+      object.kind === 'group' &&
+      !['move', 'rotate', 'scale', 'fade', 'zIndex', 'pathProgress'].includes(kind)
+    ) {
       this.animationMessage = this.i18n.translate('errors.groupAnimationKinds');
       this.changeDetector.detectChanges();
       return;
@@ -4988,6 +5117,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       return;
     }
     if (kind === 'textProgress' && object.kind !== 'text') return;
+    if (kind === 'pathProgress' && !object.pathTargetId) return;
     const duration = Math.min(1, this.project.duration);
     const start = Math.max(0, Math.min(this.time, this.project.duration - duration));
     const action = this.createAnimation(object.id, kind, start, duration);
@@ -5069,7 +5199,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
 
   updatePosition(value: { x?: number; y?: number }): void {
     const object = this.selected;
-    if (!object) return;
+    if (!object || object.pathTargetId) return;
     const current = this.evaluatedSelected ?? object;
     const worldPoint = { x: value.x ?? current.x, y: value.y ?? current.y };
     const parent = object.parentId
@@ -5092,6 +5222,228 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       object.y = y;
     }
     this.changed();
+  }
+
+  beginPathSelection(): void {
+    if (!this.selected || this.selected.locked) return;
+    this.pathSelectionTargetId = this.selected.id;
+    this.pathHoverTargetId = null;
+    this.animationMessage = null;
+    this.renderer.setPathSelectionHoverId(null);
+    this.changeDetector.detectChanges();
+  }
+
+  cancelPathSelection(): void {
+    this.pathSelectionTargetId = null;
+    this.pathHoverTargetId = null;
+    this.renderer.setPathSelectionHoverId(null);
+    this.changeDetector.detectChanges();
+  }
+
+  associateSelectedObjectToPath(targetId: string): boolean {
+    const followerId = this.pathSelectionTargetId;
+    const follower = followerId ? this.project.objects.find((object) => object.id === followerId) : undefined;
+    const target = this.project.objects.find((object) => object.id === targetId);
+    if (!follower || follower.locked || !target || !isPathSupport(target)) return false;
+    if (pathAssociationWouldCycle(this.project.objects, follower.id, target.id)) {
+      this.animationMessage = this.i18n.translate('errors.pathCycle');
+      this.changeDetector.detectChanges();
+      return false;
+    }
+    this.beginHistoryTransaction();
+    follower.pathTargetId = target.id;
+    follower.pathProgress ??= 0;
+    follower.pathDirection ??= 'normal';
+    follower.pathOrientation ??= 'fixed';
+    this.selectedId = follower.id;
+    this.selectedObjectIds = [follower.id];
+    this.layerSelectionAnchorId = follower.id;
+    this.pathSelectionTargetId = null;
+    this.pathHoverTargetId = null;
+    this.renderer.setPathSelectionHoverId(null);
+    this.changed();
+    this.endHistoryTransaction();
+    return true;
+  }
+
+  clearPathAssociation(): void {
+    const object = this.selected;
+    if (!object?.pathTargetId || object.locked) return;
+    const current = evaluateScene(this.project, this.time).find((item) => item.id === object.id);
+    const hasPositionAnimation = this.project.actions.some(
+      (action) => action.target === object.id && action.kind === 'move',
+    );
+    const parent = object.parentId
+      ? evaluateScene(this.project, this.time).find((item) => item.id === object.parentId)
+      : undefined;
+    this.beginHistoryTransaction();
+    if (!hasPositionAnimation && current) {
+      const position = this.parentLocalPoint(
+        { x: current.x + (current.pivotOffsetX ?? 0), y: current.y + (current.pivotOffsetY ?? 0) },
+        parent,
+      );
+      object.x = position.x;
+      object.y = position.y;
+    }
+    delete object.pathTargetId;
+    this.changed();
+    this.endHistoryTransaction();
+  }
+
+  changePathDirection(direction: 'normal' | 'reverse'): void {
+    if (!this.selected?.pathTargetId || this.selected.locked || this.selected.pathDirection === direction)
+      return;
+    this.selected.pathDirection = direction;
+    this.changed();
+  }
+
+  changePathOrientation(orientation: 'fixed' | 'tangent'): void {
+    if (!this.selected?.pathTargetId || this.selected.locked || this.selected.pathOrientation === orientation)
+      return;
+    this.selected.pathOrientation = orientation;
+    this.changed();
+  }
+
+  updatePathProgress(requestedProgress: number): void {
+    const object = this.selected;
+    if (!object?.pathTargetId || object.locked || !Number.isFinite(requestedProgress)) return;
+    const support = this.project.objects.find((item) => item.id === object.pathTargetId);
+    if (!support) return;
+    const progress = isClosedPathSupport(support)
+      ? requestedProgress
+      : Math.max(0, Math.min(100, requestedProgress));
+    const action = this.pathProgressActionFor(object.id);
+    if (action?.locked) return;
+    const current = evaluateScene(this.project, this.time).find((item) => item.id === object.id);
+    if (!action && current?.pathProgress === progress) return;
+    this.beginHistoryTransaction();
+    if (action) {
+      const start = Math.min(action.start, this.time);
+      const end = Math.max(action.start + action.duration, this.time);
+      if (!this.reportAnimationConflict({ ...action, start, duration: end - start })) {
+        const keyframe = this.writeTweenKeyframe(action, this.time, [progress]);
+        this.selectedActionId = action.id;
+        this.selectedKeyframeId = keyframe.id;
+        this.changed();
+      }
+    } else {
+      object.pathProgress = progress;
+      this.changed();
+    }
+    this.endHistoryTransaction();
+  }
+
+  createPathProgressAnimation(settings: {
+    turns: number;
+    duration: number;
+    start: number;
+    arrival: number;
+    ease: EasingKind;
+  }): void {
+    const object = this.selected;
+    const support = object?.pathTargetId
+      ? this.project.objects.find((item) => item.id === object.pathTargetId)
+      : undefined;
+    if (!object || object.locked || !support || !isPathSupport(support)) {
+      this.animationMessage = this.i18n.translate('followPath.errorIncompatible');
+      return;
+    }
+    if (this.pathAnimationExists) return;
+    const closed = isClosedPathSupport(support);
+    const lifetimeStart = object.lifetimeStart ?? 0;
+    const lifetimeEnd =
+      object.lifetimeEndLinked === false
+        ? Math.min(this.project.duration, object.lifetimeEnd ?? this.project.duration)
+        : this.project.duration;
+    if (
+      !Number.isFinite(settings.start) ||
+      !Number.isFinite(settings.duration) ||
+      settings.duration <= 0 ||
+      settings.start < lifetimeStart ||
+      settings.start >= lifetimeEnd ||
+      settings.start + settings.duration > lifetimeEnd ||
+      settings.start + settings.duration > this.project.duration
+    ) {
+      this.animationMessage = this.i18n.translate('followPath.errorTiming');
+      return;
+    }
+    if (
+      (closed && (!Number.isFinite(settings.turns) || settings.turns <= 0)) ||
+      (!closed && (!Number.isFinite(settings.arrival) || settings.arrival < 0 || settings.arrival > 100))
+    ) {
+      this.animationMessage = this.i18n.translate(
+        closed ? 'followPath.errorTurns' : 'followPath.errorArrival',
+      );
+      return;
+    }
+    if (!['linear', 'easeIn', 'easeOut', 'easeInOut'].includes(settings.ease)) {
+      this.animationMessage = this.i18n.translate('followPath.errorInterpolation');
+      return;
+    }
+
+    const initialProgress =
+      evaluateScene(this.project, settings.start).find((item) => item.id === object.id)?.pathProgress ??
+      object.pathProgress ??
+      0;
+    const finalProgress = closed ? initialProgress + settings.turns * 100 : settings.arrival;
+    const action: TweenAnimationAction = {
+      id: crypto.randomUUID(),
+      target: object.id,
+      kind: 'pathProgress',
+      start: settings.start,
+      duration: settings.duration,
+      from: [initialProgress],
+      to: [finalProgress],
+      ease: settings.ease,
+      locked: false,
+      keyframes: createAnimationKeyframePair(
+        settings.start,
+        settings.start + settings.duration,
+        [initialProgress],
+        [finalProgress],
+      ),
+    };
+    if (this.reportAnimationConflict(action)) return;
+    this.beginHistoryTransaction();
+    this.project.actions.push(action);
+    this.selectedActionId = action.id;
+    this.selectedKeyframeId = action.keyframes?.[0]?.id ?? null;
+    this.time = settings.start;
+    this.animationMessage = null;
+    this.changed();
+    this.endHistoryTransaction();
+  }
+
+  private pathProgressActionFor(
+    targetId: string,
+  ): (TweenAnimationAction & { kind: 'pathProgress'; keyframes: AnimationKeyframe<number[]>[] }) | undefined {
+    const selectedAction = this.project.actions.find((action) => action.id === this.selectedActionId);
+    if (selectedAction?.target === targetId && selectedAction.kind === 'pathProgress') {
+      return selectedAction.keyframes
+        ? (selectedAction as TweenAnimationAction & {
+            kind: 'pathProgress';
+            keyframes: AnimationKeyframe<number[]>[];
+          })
+        : undefined;
+    }
+    const candidates = this.project.actions.filter(
+      (action) => action.target === targetId && action.kind === 'pathProgress' && action.keyframes,
+    );
+    const active = candidates.filter(
+      (action) => this.time >= action.start && this.time <= action.start + action.duration,
+    );
+    const action =
+      active.sort((first, second) => second.start - first.start)[0] ??
+      candidates
+        .filter((item) => item.start <= this.time)
+        .sort((first, second) => second.start - first.start)[0] ??
+      (candidates.length === 1 ? candidates[0] : undefined);
+    return action?.kind === 'pathProgress' && action.keyframes
+      ? (action as TweenAnimationAction & {
+          kind: 'pathProgress';
+          keyframes: AnimationKeyframe<number[]>[];
+        })
+      : undefined;
   }
 
   updateAnimatedProperty(
@@ -5572,7 +5924,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       this.selectedKeyframeId = keyframe.id;
     } else {
       const values =
-        action.kind === 'zIndex' ? [state.zIndex ?? 0] : this.tweenValuesAtState(action.kind, state);
+        action.kind === 'zIndex'
+          ? [state.zIndex ?? 0]
+          : action.kind === 'pathProgress'
+            ? [state.pathProgress ?? 0]
+            : this.tweenValuesAtState(action.kind, state);
       const start = Math.min(action.start, this.time);
       const end = Math.max(action.start + action.duration, this.time);
       const candidate = { ...action, start, duration: end - start };
@@ -5630,6 +5986,13 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const index = this.project.actions.findIndex((item) => item.id === actionId);
     const existing = this.project.actions[index];
     if (!existing || existing.kind === kind || (existing.kind === 'move' && existing.locked)) return;
+    const actionTarget = this.project.objects.find((object) => object.id === existing.target);
+    if (kind === 'move' && actionTarget?.pathTargetId) {
+      this.animationMessage = this.i18n.translate('errors.positionAnimationOnPath');
+      this.changeDetector.detectChanges();
+      return;
+    }
+    if (kind === 'pathProgress' && !actionTarget?.pathTargetId) return;
     if (
       kind === 'typewriter' &&
       this.project.objects.find((object) => object.id === existing.target)?.kind !== 'text'
@@ -5692,6 +6055,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           object.scaleY = current.scaleY;
         } else if (action.kind === 'fade') object.opacity = current.opacity;
         else if (action.kind === 'stroke') object.strokeProgress = current.strokeProgress ?? 100;
+        else if (action.kind === 'pathProgress') object.pathProgress = current.pathProgress ?? 0;
       }
       this.project.actions = this.project.actions.filter((item) => item.id !== action.id);
     } else {
@@ -5780,7 +6144,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
 
   private writeTweenKeyframe(
     action: TweenAnimationAction & {
-      kind: 'rotate' | 'zIndex' | 'scale' | 'fade' | 'stroke' | 'textProgress';
+      kind: 'rotate' | 'zIndex' | 'scale' | 'fade' | 'stroke' | 'textProgress' | 'pathProgress';
       keyframes: AnimationKeyframe<number[]>[];
     },
     time: number,
@@ -5827,7 +6191,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         action.kind === 'scale' ||
         action.kind === 'fade' ||
         action.kind === 'stroke' ||
-        action.kind === 'textProgress') &&
+        action.kind === 'textProgress' ||
+        action.kind === 'pathProgress') &&
         Array.isArray(action.keyframes))
     );
   }
@@ -5922,6 +6287,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       point: 'animation.articlePoint',
       stroke: 'animation.articleStroke',
       textProgress: 'animation.articleTextProgress',
+      pathProgress: 'followPath.actionName',
     }[kind];
     return this.i18n.translate(key);
   }
@@ -5999,6 +6365,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       typewriter: { from: [0], to: [1] },
       stroke: { from: [object?.strokeProgress ?? 100], to: [object?.strokeProgress ?? 100] },
       textProgress: { from: [object?.textProgress ?? 100], to: [object?.textProgress ?? 100] },
+      pathProgress: { from: [object?.pathProgress ?? 0], to: [object?.pathProgress ?? 0] },
     };
     const action: TweenAnimationAction = {
       id: existing.id,
@@ -6016,7 +6383,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       kind === 'scale' ||
       kind === 'fade' ||
       kind === 'stroke' ||
-      kind === 'textProgress'
+      kind === 'textProgress' ||
+      kind === 'pathProgress'
     ) {
       action.keyframes = createAnimationKeyframePair(start, start + duration, action.from, action.to);
     }

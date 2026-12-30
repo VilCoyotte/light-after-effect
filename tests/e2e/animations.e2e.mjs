@@ -4708,7 +4708,7 @@ try {
     'the percentage field and slider remain synchronized',
   );
   await page.evaluate(
-    `(() => { const select = document.querySelector('lae-inspector-panel select[aria-label="Sens de progression du tracé"]'); select.value = 'reverse'; select.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+    `(() => { const select = document.querySelector('lae-inspector-panel select[aria-label="Sens du dessin"]'); select.value = 'reverse'; select.dispatchEvent(new Event('change', { bubbles: true })); })()`,
   );
   const reversePolygonFrame = await frameHash();
   assert.notEqual(
@@ -4717,7 +4717,7 @@ try {
     'reverse direction displays the requested partial outline',
   );
   await page.evaluate(
-    `(() => { const input = document.querySelector('lae-inspector-panel input[aria-label="Progression du tracé en pourcentage"]'); input.value = '100'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); const select = document.querySelector('lae-inspector-panel select[aria-label="Sens de progression du tracé"]'); select.value = 'normal'; select.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+    `(() => { const input = document.querySelector('lae-inspector-panel input[aria-label="Progression du tracé en pourcentage"]'); input.value = '100'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); const select = document.querySelector('lae-inspector-panel select[aria-label="Sens du dessin"]'); select.value = 'normal'; select.dispatchEvent(new Event('change', { bubbles: true })); })()`,
   );
   await page.evaluate(
     `document.querySelector('lae-inspector-panel button[aria-label="Ajouter une animation de progression du tracé"]')?.scrollIntoView({ block: 'center' })`,
@@ -4742,7 +4742,7 @@ try {
     await page.evaluate(
       `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.timelinePanel.actionLabel(app.project.actions.find(action => action.id === ${JSON.stringify(strokeAction.id)})); })()`,
     ),
-    'Progression du tracé 1',
+    'Dessin progressif du contour 1',
     'the timeline labels the property-specific animation',
   );
   await page.evaluate(
@@ -5789,8 +5789,311 @@ try {
     'reopening restores the complete Z-index animation',
   );
 
+  await click('.topbar button[title="Nouveau projet"]');
+  await page.evaluate(
+    `(() => { const input = document.querySelector('.duration-control input'); input.value = '10'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); input.dispatchEvent(new FocusEvent('blur')); })()`,
+  );
+  await waitForEditorState(
+    "window.ng.getComponent(document.querySelector('lae-root')).project.duration === 10",
+    'the interface sets the follow-path composition to ten seconds',
+  );
+  const orbit = await createByClicks('Ellipse', [
+    [300, 240],
+    [700, 640],
+  ]);
+  const planet = await createByClicks('Ellipse', [
+    [760, 300],
+    [820, 360],
+  ]);
+  await click('.topbar button[title="Mode sélection"]');
+  await click(`.layers [data-object-id="${planet.id}"] .layer-name`);
+  await click('lae-inspector-panel details.follow-path > summary');
+  await click('lae-inspector-panel .follow-path-controls button:first-of-type');
+  await clickAtPoint(await compositionPoint(500, 240));
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).project.objects.find(object => object.id === ${JSON.stringify(planet.id)})?.pathTargetId === ${JSON.stringify(orbit.id)}`,
+    'a real canvas click associates the selected planet with the ellipse path',
+  );
+  assert.equal(
+    await page.evaluate(
+      'document.querySelector(".follow-path-controls .follow-path-name")?.textContent.trim()',
+    ),
+    orbit.name,
+    'the inspector displays the associated path name',
+  );
+  await setSelect('[aria-label="Orientation"]', 'tangent');
+  const tangentRotation = await page.evaluate(
+    `window.ng.getComponent(document.querySelector('lae-root')).renderer.currentScene.find(item => item.id === ${JSON.stringify(planet.id)})?.rotation`,
+  );
+  assert.ok(
+    Math.abs(tangentRotation - 90) < 1,
+    'tangent orientation follows the ellipse direction at its origin',
+  );
+  await setSelect('[aria-label="Sens de déplacement"]', 'reverse');
+  const reverseTangentRotation = await page.evaluate(
+    `window.ng.getComponent(document.querySelector('lae-root')).renderer.currentScene.find(item => item.id === ${JSON.stringify(planet.id)})?.rotation`,
+  );
+  assert.ok(Math.abs(reverseTangentRotation + 90) < 1, 'reverse direction reverses the tangent orientation');
+  await setSelect('[aria-label="Sens de déplacement"]', 'normal');
+  const setPathCreationValue = async (label, value) => {
+    await page.evaluate(
+      `(() => { const input = document.querySelector('lae-inspector-panel input[aria-label=${JSON.stringify(label)}]'); input.value = ${JSON.stringify(String(value))}; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+    );
+  };
+  await setPathCreationValue('Nombre de tours', 2);
+  await setPathCreationValue('Durée (s)', 10);
+  await setSelect('[aria-label="Interpolation"]', 'linear');
+  await click('lae-inspector-panel .follow-path-create button');
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).project.actions.some(action => action.target === ${JSON.stringify(planet.id)} && action.kind === 'pathProgress' && action.duration === 10)`,
+    'the inspector creates a two-turn path-progress animation directly from the form',
+  );
+  const pathAction = await page.evaluate(
+    `(() => window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(action => action.target === ${JSON.stringify(planet.id)} && action.kind === 'pathProgress'))()`,
+  );
+  assert.equal(pathAction.locked, false, 'new path-progress animation is unlocked');
+  assert.equal(pathAction.ease, 'linear', 'the form applies constant-speed interpolation');
+  assert.deepEqual(
+    pathAction.keyframes.map((frame) => [frame.time, frame.value[0]]),
+    [
+      [0, 0],
+      [10, 200],
+    ],
+    'creation generates exactly the initial and final two-turn keyframes',
+  );
+  assert.equal(
+    await page.evaluate('document.querySelectorAll("lae-inspector-panel .follow-path-create").length'),
+    0,
+    'the creation form is replaced after the animation exists',
+  );
+  await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'z', code: 'KeyZ', modifiers: 2 });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'z', code: 'KeyZ', modifiers: 2 });
+  await waitForEditorState(
+    `!window.ng.getComponent(document.querySelector('lae-root')).project.actions.some(action => action.target === ${JSON.stringify(planet.id)} && action.kind === 'pathProgress')`,
+    'one Undo removes the newly created path animation',
+  );
+  await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'y', code: 'KeyY', modifiers: 2 });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'y', code: 'KeyY', modifiers: 2 });
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).project.actions.some(action => action.id === ${JSON.stringify(pathAction.id)})`,
+    'Redo restores the generated path animation',
+  );
+  const setPathProgressFromInspector = async (value) => {
+    await page.evaluate(
+      `(() => { const input = document.querySelector('lae-inspector-panel input[aria-label="Position sur la trajectoire (%)"]'); input.value = ${JSON.stringify(String(value))}; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+    );
+  };
+  await setTimeFromTimeline(0);
+  const pathKeyframes = await page.evaluate(
+    `(() => { const action = window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(item => item.id === ${JSON.stringify(pathAction.id)}); return action.keyframes.map(frame => ({ time: frame.time, value: frame.value[0] })); })()`,
+  );
+  assert.deepEqual(
+    pathKeyframes.map((frame) => [frame.time, frame.value]),
+    [
+      [0, 0],
+      [10, 200],
+    ],
+    'the generated two-turn action begins and ends at the expected progress',
+  );
+  const planetAnchorAt = async (time) => {
+    await setTimeFromTimeline(time);
+    return page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.renderer.currentScene.find(item => item.id === ${JSON.stringify(planet.id)}); return { x: object.x + (object.pivotOffsetX ?? 0), y: object.y + (object.pivotOffsetY ?? 0), visible: object.visible, progress: object.pathProgress }; })()`,
+    );
+  };
+  const orbitStart = await planetAnchorAt(0);
+  const orbitQuarter = await planetAnchorAt(2.5);
+  const orbitHalf = await planetAnchorAt(5);
+  const orbitThreeQuarter = await planetAnchorAt(7.5);
+  const orbitEnd = await planetAnchorAt(10);
+  assert.ok(orbitQuarter.progress > 45 && orbitQuarter.progress < 55);
+  assert.ok(orbitThreeQuarter.progress > 145 && orbitThreeQuarter.progress < 155);
+  assert.equal(
+    orbitEnd.progress,
+    200,
+    'the terminal project time evaluates the full cumulative two-turn value',
+  );
+  assert.ok(Math.hypot(orbitStart.x - orbitHalf.x, orbitStart.y - orbitHalf.y) < 1e-6);
+  assert.ok(Math.hypot(orbitQuarter.x - orbitThreeQuarter.x, orbitQuarter.y - orbitThreeQuarter.y) < 1e-6);
+  assert.ok(Math.hypot(orbitStart.x - orbitEnd.x, orbitStart.y - orbitEnd.y) < 1e-6);
+  await setTimeFromTimeline(0);
+  await click('.transport .play');
+  await delay(5000);
+  const liveHalfwayPathProgress = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { time: app.time, progress: app.renderer.currentScene.find(item => item.id === ${JSON.stringify(planet.id)})?.pathProgress }; })()`,
+  );
+  assert.ok(liveHalfwayPathProgress.time > 4 && liveHalfwayPathProgress.time < 6);
+  assert.ok(liveHalfwayPathProgress.progress > 80 && liveHalfwayPathProgress.progress < 120);
+  let liveCompletedPath;
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    const sample = await page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.renderer.currentScene.find(item => item.id === ${JSON.stringify(planet.id)}); return { time: app.time, progress: object?.pathProgress, x: object?.x, y: object?.y }; })()`,
+    );
+    if (sample.time > 9 && sample.progress > 180) {
+      liveCompletedPath = sample;
+      break;
+    }
+    await delay(100);
+  }
+  await click('.transport .play');
+  assert.ok(liveCompletedPath, 'live playback reaches the end of the two-turn animation');
+  assert.ok(liveCompletedPath.time > 9 && liveCompletedPath.progress > 180);
+  await setTimeFromTimeline(5);
+  await setPathProgressFromInspector(125);
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(item => item.id === ${JSON.stringify(pathAction.id)})?.keyframes.some(frame => frame.time === 5 && frame.value[0] === 125)`,
+    'a manually edited intermediate path key is added after creation',
+  );
+  await setTimeFromTimeline(0);
+  const renderedOrbitStart = await frameHash();
+  const renderedPlanetAtStart = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.renderer.currentScene.find(item => item.id === ${JSON.stringify(planet.id)}); const bounds = app.renderer.getObjectScreenBounds(object); const center = [(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2]; const canvas = app.renderer.app.renderer.extract.canvas({ target: app.renderer.app.stage }); const pixel = canvas.getContext('2d').getImageData(Math.round(center[0] + (bounds.right - bounds.left) * 0.25), Math.round(center[1]), 1, 1).data; return { center, pixel: [...pixel] }; })()`,
+  );
+  await setTimeFromTimeline(2.5);
+  const renderedOrbitQuarter = await frameHash();
+  await setTimeFromTimeline(9.966666666666667);
+  const renderedPlanetAtEnd = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.renderer.currentScene.find(item => item.id === ${JSON.stringify(planet.id)}); const bounds = app.renderer.getObjectScreenBounds(object); const center = [(bounds.left + bounds.right) / 2, (bounds.top + bounds.bottom) / 2]; const canvas = app.renderer.app.renderer.extract.canvas({ target: app.renderer.app.stage }); const pixel = canvas.getContext('2d').getImageData(Math.round(center[0] + (bounds.right - bounds.left) * 0.25), Math.round(center[1]), 1, 1).data; return { center, pixel: [...pixel] }; })()`,
+  );
+  assert.notEqual(
+    renderedOrbitQuarter,
+    renderedOrbitStart,
+    'the Pixi canvas visibly renders the moving planet',
+  );
+  assert.ok(
+    Math.hypot(
+      renderedPlanetAtEnd.center[0] - renderedPlanetAtStart.center[0],
+      renderedPlanetAtEnd.center[1] - renderedPlanetAtStart.center[1],
+    ) < 6,
+    'the last visible frame places the planet back at the orbit start after two revolutions',
+  );
+  assert.deepEqual(
+    renderedPlanetAtEnd.pixel,
+    renderedPlanetAtStart.pixel,
+    'the sampled pixel in the rendered planet matches after two revolutions',
+  );
+  const exportedPathMotionPixels = await page.evaluate(
+    `(async () => { const app = window.ng.getComponent(document.querySelector('lae-root')); const session = await app.renderer.createVideoFrameSession(app.project, app.project.width, app.project.height, null); try { const first = await session.render(0); const moving = await session.render(2.5); let changed = 0; for (let index = 0; index < first.length; index += 4) { const difference = Math.abs(first[index] - moving[index]) + Math.abs(first[index + 1] - moving[index + 1]) + Math.abs(first[index + 2] - moving[index + 2]) + Math.abs(first[index + 3] - moving[index + 3]); if (difference > 24) changed++; } return changed; } finally { session.destroy(); } })()`,
+  );
+  assert.ok(exportedPathMotionPixels > 100, 'an isolated export frame renders the animated path motion');
+  const pathMarkers = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const action = app.project.actions.find(item => item.id === ${JSON.stringify(pathAction.id)}); return action.keyframes.map(frame => { const marker = document.querySelector('[data-keyframe-id="' + frame.id + '"]'); const rect = marker?.getBoundingClientRect(); return Boolean(marker && rect.width > 0 && rect.height > 0 && getComputedStyle(marker).visibility === 'visible'); }); })()`,
+  );
+  assert.deepEqual(
+    pathMarkers,
+    [true, true, true],
+    'all path-progress keyframes are visible in the timeline',
+  );
+  await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'z', code: 'KeyZ', modifiers: 2 });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'z', code: 'KeyZ', modifiers: 2 });
+  await waitForEditorState(
+    `!window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(action => action.id === ${JSON.stringify(pathAction.id)})?.keyframes.some(frame => frame.time === 5)`,
+    'Undo removes the path-progress keyframe edit',
+  );
+  await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'y', code: 'KeyY', modifiers: 2 });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'y', code: 'KeyY', modifiers: 2 });
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(action => action.id === ${JSON.stringify(pathAction.id)})?.keyframes.some(frame => frame.time === 5 && frame.value[0] === 125)`,
+    'Redo restores the path-progress keyframe',
+  );
+  const pathTrackLock = `button.track-lock[data-action-id="${pathAction.id}"]`;
+  await click(pathTrackLock);
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(action => action.id === ${JSON.stringify(pathAction.id)})?.locked === true`,
+    'the path-progress animation can be locked individually',
+  );
+  assert.equal(
+    await page.evaluate(
+      'document.querySelector("lae-inspector-panel input[aria-label=\\"Position sur la trajectoire (%)\\"]").disabled',
+    ),
+    true,
+    'locking the path-progress track disables inspector edits',
+  );
+  await click(pathTrackLock);
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(action => action.id === ${JSON.stringify(pathAction.id)})?.locked === false`,
+    'the path-progress animation unlocks again',
+  );
+  const orbitQuarterAfterManualKey = await planetAnchorAt(2.5);
+  await click(`.layers [data-object-id="${orbit.id}"] .visibility-toggle`);
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).project.objects.find(object => object.id === ${JSON.stringify(orbit.id)})?.visible === false`,
+    'the orbit support is hidden using its ordinary layer visibility control',
+  );
+  const hiddenOrbitQuarter = await planetAnchorAt(2.5);
+  assert.ok(hiddenOrbitQuarter.visible, 'the follower remains visible after hiding its path support');
+  assert.ok(
+    Math.hypot(
+      hiddenOrbitQuarter.x - orbitQuarterAfterManualKey.x,
+      hiddenOrbitQuarter.y - orbitQuarterAfterManualKey.y,
+    ) < 1e-6,
+  );
+
+  await click(`.layers [data-object-id="${orbit.id}"] .visibility-toggle`);
+  await click(`.layers [data-object-id="${orbit.id}"] .layer-name`);
+  const pathBeforeEdit = await planetAnchorAt(2.5);
+  await page.evaluate(
+    `(() => { const label = [...document.querySelectorAll('lae-inspector-panel label')].find(item => item.textContent.includes('Position X')); const input = label.querySelector('input'); input.value = String(Number(input.value) + 60); input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  const pathAfterEdit = await planetAnchorAt(2.5);
+  assert.ok(
+    Math.hypot(pathBeforeEdit.x - pathAfterEdit.x, pathBeforeEdit.y - pathAfterEdit.y) > 40,
+    'editing the support position in the inspector updates the follower immediately',
+  );
+
+  await click(`.layers [data-object-id="${planet.id}"] .layer-name`);
+  await setSelect('[aria-label="Type de la nouvelle animation"]', 'zIndex');
+  await click('.anim-title button');
+  const pathZAction = await page.evaluate(
+    `(() => window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(action => action.target === ${JSON.stringify(planet.id)} && action.kind === 'zIndex'))()`,
+  );
+  assert.ok(pathZAction && !pathZAction.locked, 'Z-index animation remains available on a path follower');
+  await setTimeFromTimeline(5);
+  const anchorBeforeZEdit = await page.evaluate(
+    `(() => { const object = window.ng.getComponent(document.querySelector('lae-root')).renderer.currentScene.find(item => item.id === ${JSON.stringify(planet.id)}); return [object.x + (object.pivotOffsetX ?? 0), object.y + (object.pivotOffsetY ?? 0)]; })()`,
+  );
+  await page.evaluate(
+    `(() => { const input = document.querySelector('lae-inspector-panel input[aria-label="Z-index"]'); input.value = '42'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(action => action.id === ${JSON.stringify(pathZAction.id)})?.keyframes.some(frame => frame.time === 5 && frame.value[0] === 42)`,
+    'Z-index keyframing remains editable while path progress is evaluated',
+  );
+  const anchorAfterZEdit = await page.evaluate(
+    `(() => { const object = window.ng.getComponent(document.querySelector('lae-root')).renderer.currentScene.find(item => item.id === ${JSON.stringify(planet.id)}); return [object.x + (object.pivotOffsetX ?? 0), object.y + (object.pivotOffsetY ?? 0)]; })()`,
+  );
+  assert.deepEqual(
+    anchorAfterZEdit,
+    anchorBeforeZEdit,
+    'a Z-index keyframe does not alter the path-follow position',
+  );
+
+  await click('.topbar button[title="Enregistrer le projet"]');
+  let savedPathFile;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    for (const file of (await readdir(downloads)).filter((item) => item.endsWith('.json'))) {
+      const saved = JSON.parse(await readFile(join(downloads, file), 'utf8'));
+      if (saved.objects?.find((object) => object.id === planet.id)?.pathTargetId === orbit.id) {
+        savedPathFile = file;
+        break;
+      }
+    }
+    if (savedPathFile) break;
+    await delay(50);
+  }
+  assert.ok(savedPathFile, 'the UI saves the stable path association');
+  await page.command('Page.setInterceptFileChooserDialog', { enabled: true });
+  const pathProjectChooser = page.waitForEvent('Page.fileChooserOpened');
+  await click('.topbar button[title="Ouvrir un projet JSON"]');
+  await pathProjectChooser;
+  await setFileInputFiles('input[type="file"][accept=".json"]', [join(downloads, savedPathFile)]);
+  await waitForEditorState(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.project.objects.find(object => object.id === ${JSON.stringify(planet.id)})?.pathTargetId === ${JSON.stringify(orbit.id)} && app.project.actions.some(action => action.target === ${JSON.stringify(planet.id)} && action.kind === 'pathProgress'); })()`,
+    'reopening restores the association and its path-progress animation',
+  );
+
   console.log(
-    'E2E passed: permanent group creation, render-preserving grouping, Undo/Redo; lifetime inspector and timeline handles, grouped animation shifts and lock rejection; Z-index UI track creation, unlocked initial state, inspector and stacking command keyframes, visible timeline markers, stepped playback and rendering; selection stacking controls, current-time keyframe editing and Undo/Redo; timeline, rotation, pivot, vector, polyline, Bezier, polygon and canvas navigation; transparent MOV and opaque MP4 exports.',
+    'E2E passed: permanent group creation, render-preserving grouping, Undo/Redo; lifetime inspector and timeline handles, grouped animation shifts and lock rejection; Z-index UI track creation, unlocked initial state, inspector and stacking command keyframes, visible timeline markers, stepped playback and rendering; Follow Path association by canvas, 0 to 200 percent UI keyframes, rendered orbit positions, hidden support, live support edits, Z-index compatibility and project persistence; selection stacking controls, current-time keyframe editing and Undo/Redo; timeline, rotation, pivot, vector, polyline, Bezier, polygon and canvas navigation; transparent MOV and opaque MP4 exports.',
   );
 } finally {
   if (browser) {

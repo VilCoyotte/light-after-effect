@@ -436,7 +436,9 @@
           }}<input
             type="number"
             [ngModel]="positionX"
-            [disabled]="pivotEditing || positionLocked || propertyLocked('position')"
+            [disabled]="
+              pivotEditing || !!selected.pathTargetId || positionLocked || propertyLocked('position')
+            "
             (ngModelChange)="positionChanged.emit({ x: $event })"
         /></label>
         <label
@@ -444,7 +446,9 @@
           }}<input
             type="number"
             [ngModel]="positionY"
-            [disabled]="pivotEditing || positionLocked || propertyLocked('position')"
+            [disabled]="
+              pivotEditing || !!selected.pathTargetId || positionLocked || propertyLocked('position')
+            "
             (ngModelChange)="positionChanged.emit({ y: $event })"
         /></label>
         <label *ngIf="object.kind !== 'group'"
@@ -833,6 +837,163 @@
     </ng-template>
   </ng-container>
   <ng-container *ngIf="selectedObjects.length <= 1">
+    <details class="property-section follow-path" *ngIf="selected">
+      <summary class="follow-path-title">{{ 'followPath.section' | translate }}</summary>
+      <p *ngIf="pathSelectionActive" class="muted" role="status">
+        {{ 'followPath.selectHint' | translate }}
+        <button
+          type="button"
+          class="tiny"
+          [attr.aria-label]="'common.cancel' | translate"
+          [title]="'common.cancel' | translate"
+          (click)="cancelPathSelection.emit()"
+        >
+          {{ 'common.cancel' | translate }}
+        </button>
+        <select
+          aria-label="{{ 'followPath.chooseFromLayers' | translate }}"
+          [ngModel]="''"
+          (ngModelChange)="choosePathCandidate.emit($event)"
+        >
+          <option value="">{{ 'followPath.chooseFromLayers' | translate }}</option>
+          <option *ngFor="let candidate of compatiblePathObjects" [value]="candidate.id">
+            {{ candidate.name }}
+          </option>
+        </select>
+      </p>
+      <div class="follow-path-controls">
+        <span class="follow-path-name" *ngIf="selected.pathTargetId">
+          {{ pathTargetName || selected.pathTargetId }}
+        </span>
+        <button
+          type="button"
+          class="tiny"
+          [attr.aria-label]="(selected.pathTargetId ? 'followPath.replace' : 'followPath.choose') | translate"
+          [title]="(selected.pathTargetId ? 'followPath.replace' : 'followPath.choose') | translate"
+          (click)="choosePath.emit()"
+        >
+          {{ (selected.pathTargetId ? 'followPath.replace' : 'followPath.choose') | translate }}
+        </button>
+        <button
+          *ngIf="selected.pathTargetId"
+          type="button"
+          class="tiny"
+          [attr.aria-label]="'followPath.clear' | translate"
+          [title]="'followPath.clear' | translate"
+          (click)="clearPath.emit()"
+        >
+          {{ 'followPath.clear' | translate }}
+        </button>
+      </div>
+      <div *ngIf="selected.pathTargetId" class="follow-path-settings">
+        <label>
+          {{ 'followPath.position' | translate }}
+          <div class="grid2 compact">
+            <input
+              type="number"
+              [attr.min]="pathIsClosed ? null : 0"
+              [attr.max]="pathIsClosed ? null : 100"
+              step="any"
+              aria-label="{{ 'followPath.position' | translate }}"
+              [disabled]="pathProgressLocked || selected.locked"
+              [ngModel]="currentPathProgress"
+              (ngModelChange)="pathProgressChanged.emit($event)"
+            />
+            <span class="muted">%</span>
+          </div>
+        </label>
+        <label>
+          {{ 'followPath.direction' | translate }}
+          <select
+            aria-label="{{ 'followPath.direction' | translate }}"
+            [ngModel]="selected.pathDirection || 'normal'"
+            [disabled]="selected.locked"
+            (ngModelChange)="changeFollowPathDirection($event)"
+          >
+            <option value="normal">{{ 'common.normal' | translate }}</option>
+            <option value="reverse">{{ 'common.reverse' | translate }}</option>
+          </select>
+        </label>
+        <label>
+          {{ 'followPath.orientation' | translate }}
+          <select
+            aria-label="{{ 'followPath.orientation' | translate }}"
+            [ngModel]="selected.pathOrientation || 'fixed'"
+            [disabled]="selected.locked"
+            (ngModelChange)="pathOrientationChanged.emit($event)"
+          >
+            <option value="fixed">{{ 'followPath.fixed' | translate }}</option>
+            <option value="tangent">{{ 'followPath.tangent' | translate }}</option>
+          </select>
+        </label>
+        <div *ngIf="pathAnimationExists" class="follow-path-created" role="status">
+          {{ 'followPath.animationExists' | translate }}
+        </div>
+        <fieldset *ngIf="!pathAnimationExists" class="follow-path-create" [disabled]="selected.locked">
+          <legend>{{ 'followPath.createSection' | translate }}</legend>
+          <label *ngIf="pathIsClosed">
+            {{ 'followPath.turns' | translate }}
+            <input
+              type="number"
+              min="0.01"
+              step="any"
+              [attr.aria-label]="'followPath.turns' | translate"
+              [(ngModel)]="pathAnimationTurns"
+            />
+          </label>
+          <label *ngIf="!pathIsClosed">
+            {{ 'followPath.arrival' | translate }}
+            <input
+              type="number"
+              min="0"
+              max="100"
+              step="any"
+              [attr.aria-label]="'followPath.arrival' | translate"
+              [(ngModel)]="pathAnimationArrival"
+            />
+          </label>
+          <div class="follow-path-create-grid">
+            <label>
+              {{ 'followPath.start' | translate }}
+              <input
+                type="number"
+                min="0"
+                step="any"
+                [attr.aria-label]="'followPath.start' | translate"
+                [ngModel]="pathAnimationStart"
+                (ngModelChange)="updatePathAnimationStart($event)"
+              />
+            </label>
+            <label>
+              {{ 'followPath.duration' | translate }}
+              <input
+                type="number"
+                min="0"
+                step="any"
+                [attr.aria-label]="'followPath.duration' | translate"
+                [ngModel]="pathAnimationDuration"
+                (ngModelChange)="updatePathAnimationDuration($event)"
+              />
+            </label>
+          </div>
+          <label>
+            {{ 'followPath.interpolation' | translate }}
+            <select aria-label="{{ 'followPath.interpolation' | translate }}" [(ngModel)]="pathAnimationEase">
+              <option value="linear">{{ 'followPath.constantSpeed' | translate }}</option>
+              <option value="easeInOut">{{ 'followPath.easeInOut' | translate }}</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            class="wide primary"
+            [attr.aria-label]="'followPath.createAnimation' | translate"
+            (click)="submitPathAnimation()"
+          >
+            {{ 'followPath.createAnimation' | translate }}
+          </button>
+        </fieldset>
+      </div>
+    </details>
     <div class="property-section stroke-progress" *ngIf="selected && canAnimateStroke(selected)">
       <label for="stroke-progress-value">{{ 'animation.strokeProgress' | translate }}</label>
       <div class="grid2 compact">
@@ -863,7 +1024,7 @@
         (pointercancel)="endStrokeProgressEdit.emit()"
       />
       <label
-        >{{ 'animation.drawDirection' | translate }}
+        >{{ 'animation.strokeDirection' | translate }}
         <select
           aria-label="{{ 'animation.strokeDirection' | translate }}"
           [ngModel]="selected.strokeDirection || 'normal'"
@@ -1114,6 +1275,9 @@
           </option>
           <option *ngIf="selected && canAnimateStroke(selected)" value="stroke">
             {{ 'animation.strokeProgress' | translate }}
+          </option>
+          <option *ngIf="selected?.pathTargetId" value="pathProgress">
+            {{ 'followPath.actionName' | translate }}
           </option>
         </select>
         <span *ngIf="action.kind === 'point'" class="point-animation-name">{{ actionLabel(action) }}</span>
