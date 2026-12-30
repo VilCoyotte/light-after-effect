@@ -13,6 +13,7 @@ export interface AnimationInterval {
 
 const animatedProperties: Record<AnimationKind, readonly string[]> = {
   move: ['positionX', 'positionY'],
+  zIndex: ['zIndex'],
   rotate: ['rotation'],
   scale: ['scaleX', 'scaleY'],
   fade: ['opacity'],

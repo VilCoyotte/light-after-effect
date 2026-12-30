@@ -930,6 +930,19 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   get commonOpacity(): number | null {
     return this.commonNumber(this.selectedObjects.map((object) => object.opacity));
   }
+  get commonZIndex(): number | null {
+    const evaluated = evaluateScene(this.project, this.time);
+    return this.commonNumber(
+      this.selectedObjects.map(
+        (object) => evaluated.find((item) => item.id === object.id)?.zIndex ?? object.zIndex ?? 0,
+      ),
+    );
+  }
+  get canChangeStacking(): boolean {
+    return this.selectedObjects.some(
+      (object) => !object.locked && !this.zIndexActionForProperty(object.id)?.locked,
+    );
+  }
   get collectiveFillCompatible(): boolean {
     return (
       this.selectedObjects.length > 1 && this.selectedObjects.every((object) => this.isFillCapable(object))
@@ -3911,6 +3924,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   changed() {
+    this.initializeMissingStackingValues();
     this.dirty = true;
     if (!this.transactionSnapshot) {
       const current = this.serializeProject();
@@ -3933,6 +3947,25 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       this.changeDetector.detectChanges();
     }
     this.timelinePanel?.syncProjectState(this.project, this.time);
+  }
+
+  private initializeMissingStackingValues(): void {
+    const siblingsByParent = new Map<string, SceneObject[]>();
+    for (const object of this.project.objects) {
+      const key = object.parentId ?? '';
+      const siblings = siblingsByParent.get(key) ?? [];
+      siblings.push(object);
+      siblingsByParent.set(key, siblings);
+    }
+    for (const siblings of siblingsByParent.values()) {
+      let nextZ = siblings.reduce((maximum, object) => Math.max(maximum, object.zIndex ?? -1), -1) + 1;
+      let nextOrder =
+        siblings.reduce((maximum, object) => Math.max(maximum, object.stackOrder ?? -1), -1) + 1;
+      for (const object of siblings) {
+        if (object.zIndex === undefined) object.zIndex = nextZ++;
+        if (object.stackOrder === undefined) object.stackOrder = nextOrder++;
+      }
+    }
   }
 
   async openVideoExport(): Promise<void> {
@@ -4944,7 +4977,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   addAction(kind: AnimationKind): void {
     const object = this.selected;
     if (!object) return;
-    if (object.kind === 'group' && !['move', 'rotate', 'scale', 'fade'].includes(kind)) {
+    if (object.kind === 'group' && !['move', 'rotate', 'scale', 'fade', 'zIndex'].includes(kind)) {
       this.animationMessage = this.i18n.translate('errors.groupAnimationKinds');
       this.changeDetector.detectChanges();
       return;
@@ -5061,7 +5094,14 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.changed();
   }
 
-  updateAnimatedProperty(property: 'rotation' | 'scaleX' | 'scaleY' | 'opacity', value: number): void {
+  updateAnimatedProperty(
+    property: 'rotation' | 'scaleX' | 'scaleY' | 'opacity' | 'zIndex',
+    value: number,
+  ): void {
+    if (property === 'zIndex') {
+      this.setSelectedZIndex(value);
+      return;
+    }
     const object = this.selected;
     if (!object || !Number.isFinite(value)) return;
     const state = this.evaluatedSelected ?? object;
@@ -5083,6 +5123,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
               : value / parentOpacity;
     const kind = property === 'rotation' ? 'rotate' : property === 'opacity' ? 'fade' : 'scale';
     const action = this.keyframedActionForProperty(object.id, kind);
+    if (action?.kind === 'zIndex') return;
     if (action?.locked) return;
     const hasAction = this.project.actions.some((item) => item.target === object.id && item.kind === kind);
     const selectedAction = this.project.actions.find((item) => item.id === this.selectedActionId);
@@ -5119,6 +5160,176 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.selectedKeyframeId = keyframe.id;
     this.animationMessage = null;
     this.changed();
+  }
+
+  private setSelectedZIndex(requestedValue: number): void {
+    if (!Number.isFinite(requestedValue)) return;
+    const value = Math.round(requestedValue);
+    if (!Number.isSafeInteger(value)) return;
+    const targets = this.selectedObjects.filter((object) => !object.locked);
+    if (!targets.length) return;
+    let updated = false;
+    this.beginHistoryTransaction();
+    for (const object of targets) updated = this.writeZIndexAtTime(object, value) || updated;
+    if (updated) this.changed();
+    this.endHistoryTransaction();
+  }
+
+  private writeZIndexAtTime(object: SceneObject, value: number): boolean {
+    const state = evaluateScene(this.project, this.time).find((item) => item.id === object.id);
+    if (!state || state.zIndex === value) return false;
+    const action = this.zIndexActionForProperty(object.id);
+    if (action?.locked) return false;
+    if (!action) {
+      object.zIndex = value;
+      return true;
+    }
+    const start = Math.min(action.start, this.time);
+    const end = Math.max(action.start + action.duration, this.time);
+    if (this.reportAnimationConflict({ ...action, start, duration: end - start })) return false;
+    const keyframe = this.writeTweenKeyframe(action, this.time, [value]);
+    if (this.selectedObjects.length === 1 && this.selectedId === object.id) {
+      this.selectedActionId = action.id;
+      this.selectedKeyframeId = keyframe.id;
+    }
+    return true;
+  }
+
+  private zIndexActionForProperty(
+    targetId: string,
+  ): (TweenAnimationAction & { kind: 'zIndex'; keyframes: AnimationKeyframe<number[]>[] }) | undefined {
+    const selectedAction = this.project.actions.find((action) => action.id === this.selectedActionId);
+    if (selectedAction?.target === targetId) {
+      return selectedAction.kind === 'zIndex' && selectedAction.keyframes
+        ? (selectedAction as TweenAnimationAction & {
+            kind: 'zIndex';
+            keyframes: AnimationKeyframe<number[]>[];
+          })
+        : undefined;
+    }
+    const selectedKeyframe = this.findSelectedKeyframe();
+    if (selectedKeyframe?.action.target === targetId && selectedKeyframe.action.kind === 'zIndex') {
+      return selectedKeyframe.action as TweenAnimationAction & {
+        kind: 'zIndex';
+        keyframes: AnimationKeyframe<number[]>[];
+      };
+    }
+    const candidates = this.project.actions.filter(
+      (action) => action.target === targetId && action.kind === 'zIndex' && action.keyframes,
+    );
+    const active = candidates.filter(
+      (action) => this.time >= action.start && this.time <= action.start + action.duration,
+    );
+    const found =
+      active.sort((first, second) => second.start - first.start)[0] ??
+      candidates
+        .filter((action) => action.start <= this.time)
+        .sort((first, second) => second.start - first.start)[0] ??
+      (candidates.length === 1 ? candidates[0] : undefined);
+    return found?.kind === 'zIndex' && found.keyframes
+      ? (found as TweenAnimationAction & { kind: 'zIndex'; keyframes: AnimationKeyframe<number[]>[] })
+      : undefined;
+  }
+
+  changeStacking(direction: 'front' | 'up' | 'down' | 'back'): void {
+    const selectedIds = new Set(this.selectedObjectIds);
+    if (!selectedIds.size) return;
+    const evaluated = new Map(evaluateScene(this.project, this.time).map((object) => [object.id, object]));
+    const siblingsByParent = new Map<string, SceneObject[]>();
+    for (const object of this.project.objects) {
+      const key = object.parentId ?? '';
+      const siblings = siblingsByParent.get(key) ?? [];
+      siblings.push(object);
+      siblingsByParent.set(key, siblings);
+    }
+
+    const assignments = new Map<string, number>();
+    const stackOrderUpdates = new Map<string, number>();
+    let changedOrder = false;
+    for (const siblings of siblingsByParent.values()) {
+      const order = [...siblings].sort((first, second) => {
+        const firstState = evaluated.get(first.id);
+        const secondState = evaluated.get(second.id);
+        return (
+          (firstState?.zIndex ?? first.zIndex ?? 0) - (secondState?.zIndex ?? second.zIndex ?? 0) ||
+          (first.stackOrder ?? siblings.indexOf(first)) - (second.stackOrder ?? siblings.indexOf(second)) ||
+          siblings.indexOf(first) - siblings.indexOf(second)
+        );
+      });
+      const movable = new Set(
+        order
+          .filter(
+            (object) =>
+              selectedIds.has(object.id) &&
+              !object.locked &&
+              !this.zIndexActionForProperty(object.id)?.locked,
+          )
+          .map((object) => object.id),
+      );
+      if (!movable.size) continue;
+      const next = [...order];
+      if (direction === 'front') {
+        const moved = next.filter((object) => movable.has(object.id));
+        next.splice(0, next.length, ...next.filter((object) => !movable.has(object.id)), ...moved);
+      } else if (direction === 'back') {
+        const moved = next.filter((object) => movable.has(object.id));
+        next.splice(0, next.length, ...moved, ...next.filter((object) => !movable.has(object.id)));
+      } else if (direction === 'up') {
+        for (let index = next.length - 2; index >= 0; index--) {
+          if (movable.has(next[index]!.id) && !movable.has(next[index + 1]!.id)) {
+            [next[index], next[index + 1]] = [next[index + 1]!, next[index]!];
+          }
+        }
+      } else {
+        for (let index = 1; index < next.length; index++) {
+          if (movable.has(next[index]!.id) && !movable.has(next[index - 1]!.id)) {
+            [next[index - 1], next[index]] = [next[index]!, next[index - 1]!];
+          }
+        }
+      }
+      if (next.every((object, index) => object.id === order[index]?.id)) continue;
+      changedOrder = true;
+      next.forEach((object, index) => stackOrderUpdates.set(object.id, index));
+      const selectedInOrder = next.filter((object) => movable.has(object.id));
+      if (direction === 'front') {
+        const highest = Math.max(
+          ...order.map((object) => evaluated.get(object.id)?.zIndex ?? object.zIndex ?? 0),
+        );
+        selectedInOrder.forEach((object, index) => assignments.set(object.id, highest + index + 1));
+      } else if (direction === 'back') {
+        const lowest = Math.min(
+          ...order.map((object) => evaluated.get(object.id)?.zIndex ?? object.zIndex ?? 0),
+        );
+        selectedInOrder.forEach((object, index) =>
+          assignments.set(object.id, lowest - selectedInOrder.length + index),
+        );
+      } else {
+        for (const object of selectedInOrder) {
+          const index = next.findIndex((item) => item.id === object.id);
+          const step = direction === 'up' ? -1 : 1;
+          let neighborIndex = index + step;
+          while (neighborIndex >= 0 && neighborIndex < next.length && movable.has(next[neighborIndex]!.id)) {
+            neighborIndex += step;
+          }
+          const neighbor = next[neighborIndex];
+          if (neighbor)
+            assignments.set(object.id, evaluated.get(neighbor.id)?.zIndex ?? neighbor.zIndex ?? 0);
+        }
+      }
+    }
+    if (!changedOrder) return;
+
+    this.beginHistoryTransaction();
+    for (const [id, value] of assignments) {
+      const object = this.project.objects.find((item) => item.id === id);
+      if (object) this.writeZIndexAtTime(object, value);
+    }
+    for (const [id, value] of stackOrderUpdates) {
+      const object = this.project.objects.find((item) => item.id === id);
+      if (object) object.stackOrder = value;
+    }
+    this.changed();
+    this.endHistoryTransaction();
   }
 
   updateStrokeProgress(value: number): void {
@@ -5360,7 +5571,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       this.selectedActionId = action.id;
       this.selectedKeyframeId = keyframe.id;
     } else {
-      const values = this.tweenValuesAtState(action.kind, state);
+      const values =
+        action.kind === 'zIndex' ? [state.zIndex ?? 0] : this.tweenValuesAtState(action.kind, state);
       const start = Math.min(action.start, this.time);
       const end = Math.max(action.start + action.duration, this.time);
       const candidate = { ...action, start, duration: end - start };
@@ -5568,7 +5780,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
 
   private writeTweenKeyframe(
     action: TweenAnimationAction & {
-      kind: 'rotate' | 'scale' | 'fade' | 'stroke' | 'textProgress';
+      kind: 'rotate' | 'zIndex' | 'scale' | 'fade' | 'stroke' | 'textProgress';
       keyframes: AnimationKeyframe<number[]>[];
     },
     time: number,
@@ -5611,6 +5823,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       action.kind === 'move' ||
       action.kind === 'point' ||
       ((action.kind === 'rotate' ||
+        action.kind === 'zIndex' ||
         action.kind === 'scale' ||
         action.kind === 'fade' ||
         action.kind === 'stroke' ||
@@ -5621,10 +5834,13 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
 
   private keyframedActionForProperty(
     targetId: string,
-    kind: 'rotate' | 'scale' | 'fade',
+    kind: 'rotate' | 'zIndex' | 'scale' | 'fade',
     ignoreSelectedAction = false,
   ):
-    | (TweenAnimationAction & { kind: 'rotate' | 'scale' | 'fade'; keyframes: AnimationKeyframe<number[]>[] })
+    | (TweenAnimationAction & {
+        kind: 'rotate' | 'zIndex' | 'scale' | 'fade';
+        keyframes: AnimationKeyframe<number[]>[];
+      })
     | undefined {
     const explicitlySelected = ignoreSelectedAction
       ? undefined
@@ -5632,7 +5848,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     if (explicitlySelected?.target === targetId) {
       if (explicitlySelected.kind === kind && explicitlySelected.keyframes) {
         return explicitlySelected as typeof explicitlySelected & {
-          kind: 'rotate' | 'scale' | 'fade';
+          kind: 'rotate' | 'zIndex' | 'scale' | 'fade';
           keyframes: AnimationKeyframe<number[]>[];
         };
       }
@@ -5641,7 +5857,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const selectedKeyframe = this.findSelectedKeyframe();
     if (selectedKeyframe?.action.target === targetId && selectedKeyframe.action.kind === kind) {
       return selectedKeyframe.action as typeof selectedKeyframe.action & {
-        kind: 'rotate' | 'scale' | 'fade';
+        kind: 'rotate' | 'zIndex' | 'scale' | 'fade';
         keyframes: AnimationKeyframe<number[]>[];
       };
     }
@@ -5659,7 +5875,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         (candidates.length === 1 ? candidates[0] : undefined));
     if (!found || found.kind === 'move' || !found.keyframes) return undefined;
     return found as typeof found & {
-      kind: 'rotate' | 'scale' | 'fade';
+      kind: 'rotate' | 'zIndex' | 'scale' | 'fade';
       keyframes: AnimationKeyframe<number[]>[];
     };
   }
@@ -5696,6 +5912,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const key = {
       move: 'animation.articleMove',
       rotate: 'animation.articleRotate',
+      zIndex: 'stacking.zIndex',
       scale: 'animation.articleScale',
       fade: 'animation.articleFade',
       bounce: 'animation.articleBounce',
@@ -5770,6 +5987,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const object = evaluateScene(this.project, start).find((item) => item.id === existing.target);
     const values: Record<Exclude<AnimationKind, 'move'>, { from: number[]; to: number[] }> = {
       rotate: { from: [object?.rotation ?? 0], to: [object?.rotation ?? 0] },
+      zIndex: { from: [object?.zIndex ?? 0], to: [object?.zIndex ?? 0] },
       scale: {
         from: [object?.scaleX ?? 1, object?.scaleY ?? 1],
         to: [(object?.scaleX ?? 1) * 1.3, (object?.scaleY ?? 1) * 1.3],
@@ -5794,6 +6012,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     };
     if (
       kind === 'rotate' ||
+      kind === 'zIndex' ||
       kind === 'scale' ||
       kind === 'fade' ||
       kind === 'stroke' ||

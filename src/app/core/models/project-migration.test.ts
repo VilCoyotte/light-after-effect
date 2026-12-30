@@ -43,6 +43,60 @@ test('older projects default missing object visibility to active', () => {
   assert.equal(project.objects[0]?.visible, true);
 });
 
+test('legacy projects initialize sibling Z-index values to preserve their original render order', () => {
+  const project = parseProjectData({
+    ...baseProject,
+    objects: [
+      { ...legacyTriangle(), id: 'first' },
+      { ...legacyTriangle(), id: 'second' },
+      { ...legacyTriangle(), id: 'nested', parentId: 'group' },
+      { ...legacyTriangle(), id: 'group', kind: 'group' },
+    ],
+  });
+  assert.deepEqual(
+    project.objects.map((object) => [object.id, object.zIndex, object.stackOrder]),
+    [
+      ['first', 0, 0],
+      ['second', 1, 1],
+      ['nested', 0, 0],
+      ['group', 2, 2],
+    ],
+  );
+});
+
+test('explicit signed Z-index values and stepped animation keyframes survive save and reopen', () => {
+  const project = parseProjectData({
+    ...baseProject,
+    objects: [{ ...legacyTriangle(), zIndex: -12, stackOrder: 4 }],
+    actions: [
+      {
+        id: 'z-track',
+        target: 'legacy-triangle',
+        kind: 'zIndex',
+        start: 0,
+        duration: 2,
+        from: [-12],
+        to: [24],
+        ease: 'linear',
+        keyframes: [
+          { id: 'z-a', time: 0, value: [-12] },
+          { id: 'z-b', time: 2, value: [24] },
+        ],
+      },
+    ],
+  });
+  const reopened = parseProjectData(JSON.parse(JSON.stringify(project)) as unknown);
+  assert.equal(reopened.objects[0]?.zIndex, -12);
+  assert.equal(reopened.objects[0]?.stackOrder, 4);
+  assert.equal(reopened.actions[0]?.kind, 'zIndex');
+  if (reopened.actions[0]?.kind === 'zIndex') {
+    assert.deepEqual(
+      reopened.actions[0].keyframes.map((frame) => frame.value[0]),
+      [-12, 24],
+    );
+  }
+});
+
 test('legacy triangles migrate to three stable editable points without changing their shape data', () => {
   const project = parseProjectData({ ...baseProject, objects: [legacyTriangle()] });
   const triangle = project.objects[0]!;

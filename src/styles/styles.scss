@@ -540,6 +540,37 @@ lae-timeline-panel {
   border-top: 1px solid var(--line);
 }
 
+.stacking-commands {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.stacking-editor,
+.stacking-commands-wrap {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.stacking-editor {
+  grid-template-columns: minmax(0, 1fr) minmax(70px, 0.7fr);
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.stacking-editor .stacking-commands {
+  grid-column: 1 / -1;
+}
+
+.stacking-commands-wrap {
+  grid-column: 1 / -1;
+}
+
+.stacking-commands svg {
+  width: 22px;
+  height: 22px;
+}
+
 .precision-command-group button {
   display: grid;
   min-width: 0;

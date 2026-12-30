@@ -8,9 +8,15 @@ import type {
 
 /** Evaluates each action against the base object state so scrubbing is deterministic. */
 export function evaluateScene(project: Project, time: number): SceneObject[] {
+  const siblingIndexes = new Map<string, number>();
   const localStates = project.objects.map((object) => {
+    const parentKey = object.parentId ?? '';
+    const siblingIndex = siblingIndexes.get(parentKey) ?? 0;
+    siblingIndexes.set(parentKey, siblingIndex + 1);
     const state = {
       ...object,
+      zIndex: object.zIndex ?? siblingIndex,
+      stackOrder: object.stackOrder ?? siblingIndex,
       geometryPoints: object.geometryPoints?.map((point) => ({
         ...point,
         ...(point.incomingTangent ? { incomingTangent: { ...point.incomingTangent } } : {}),
@@ -38,7 +44,9 @@ export function evaluateScene(project: Project, time: number): SceneObject[] {
       }
       const progress = ease(action.ease, progressAt(action, time));
       const values = action.keyframes
-        ? interpolateTweenKeyframes(action.keyframes, time, action.ease)
+        ? action.kind === 'zIndex'
+          ? interpolateStepKeyframes(action.keyframes, time)
+          : interpolateTweenKeyframes(action.keyframes, time, action.ease)
         : action.from.map((start, index) => start + ((action.to[index] ?? start) - start) * progress);
       applyAction(state, object, action, values, progress, time);
     }
@@ -140,12 +148,36 @@ export function evaluateScene(project: Project, time: number): SceneObject[] {
     const state = evaluateWorld(object.id);
     if (state) result.push(state);
     if (object.kind === 'group') {
-      for (const child of childrenByParent.get(object.id) ?? []) appendBranch(child, visited);
+      for (const child of [...(childrenByParent.get(object.id) ?? [])].sort(compareStacking)) {
+        appendBranch(child, visited);
+      }
     }
   };
   const visited = new Set<string>();
-  for (const object of localStates) if (!object.parentId) appendBranch(object, visited);
+  for (const object of localStates.filter((candidate) => !candidate.parentId).sort(compareStacking)) {
+    appendBranch(object, visited);
+  }
   return result;
+}
+
+function compareStacking(first: SceneObject, second: SceneObject): number {
+  return (first.zIndex ?? 0) - (second.zIndex ?? 0) || (first.stackOrder ?? 0) - (second.stackOrder ?? 0);
+}
+
+/** Step interpolation switches to the right value exactly at its keyframe time. */
+function interpolateStepKeyframes(
+  keyframes: NonNullable<TweenAnimationAction['keyframes']>,
+  time: number,
+): number[] {
+  const ordered = [...keyframes].sort((first, second) => first.time - second.time);
+  const first = ordered[0];
+  if (!first) return [];
+  let value = first.value;
+  for (const keyframe of ordered.slice(1)) {
+    if (time < keyframe.time) break;
+    value = keyframe.value;
+  }
+  return [...value];
 }
 
 function enforceBezierTangentLinks(
@@ -189,6 +221,8 @@ function propertiesFor(kind: TweenAnimationAction['kind'] | 'move' | 'point'): s
       return ['geometryPoint'];
     case 'rotate':
       return ['rotation'];
+    case 'zIndex':
+      return ['zIndex'];
     case 'scale':
     case 'pulse':
       return ['scaleX', 'scaleY'];
@@ -292,6 +326,9 @@ function applyAction(
   time: number,
 ): void {
   switch (action.kind) {
+    case 'zIndex':
+      state.zIndex = Math.round(values[0] ?? state.zIndex ?? 0);
+      break;
     case 'rotate':
       state.rotation = values[0] ?? state.rotation;
       break;

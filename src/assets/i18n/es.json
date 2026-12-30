@@ -445,6 +445,14 @@
     "deleteConfirm": "¿Eliminar {{groups}} y sus {{count}} objetos?",
     "rename": "Nombre del grupo"
   },
+  "stacking": {
+    "section": "Superposición",
+    "zIndex": "Índice Z",
+    "front": "Traer la selección al frente",
+    "up": "Subir la selección un nivel",
+    "down": "Bajar la selección un nivel",
+    "back": "Enviar la selección al fondo"
+  },
   "drawing": {
     "cancelHint": "· Esc para cancelar",
     "insertPoint": "Insertar un punto aquí",
@@ -506,7 +514,7 @@
     "contiguousGrouping": "Para conservar el orden de renderizado, solo se pueden agrupar objetos contiguos.",
     "dissolveInherited": "No se pueden conservar exactamente las propiedades heredadas al disolver este grupo.",
     "dissolveDirectional": "Al disolver el grupo se giraría una animación unidireccional y no se podría conservar su trayectoria.",
-    "groupAnimationKinds": "Los grupos admiten animaciones de desplazamiento, rotación, escala y opacidad.",
+    "groupAnimationKinds": "Los grupos admiten animaciones de desplazamiento, rotación, escala, opacidad e índice Z.",
     "exportServiceUnavailable": "El servicio de vídeo local no está disponible.",
     "exportFailed": "Error al exportar el vídeo. Consulta el registro de la aplicación para ver detalles técnicos.",
     "imageUnreadable": "No se puede leer el archivo de imagen.",

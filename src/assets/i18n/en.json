@@ -445,6 +445,14 @@
     "deleteConfirm": "Delete {{groups}} and their {{count}} objects?",
     "rename": "Group name"
   },
+  "stacking": {
+    "section": "Stacking",
+    "zIndex": "Z-index",
+    "front": "Bring selection to front",
+    "up": "Raise selection one step",
+    "down": "Lower selection one step",
+    "back": "Send selection to back"
+  },
   "drawing": {
     "cancelHint": "· Esc to cancel",
     "insertPoint": "Insert a point here",
@@ -506,7 +514,7 @@
     "contiguousGrouping": "To preserve render order, only contiguous objects can be grouped.",
     "dissolveInherited": "Dissolving this group cannot preserve its inherited properties exactly.",
     "dissolveDirectional": "Dissolving this group would rotate a one-direction animation and cannot preserve its path.",
-    "groupAnimationKinds": "Groups support move, rotation, scale, and opacity animations.",
+    "groupAnimationKinds": "Groups support move, rotation, scale, opacity, and Z-index animations.",
     "exportServiceUnavailable": "The local video service is unavailable.",
     "exportFailed": "Video export failed. Check the application log for technical details.",
     "imageUnreadable": "The image file cannot be read.",

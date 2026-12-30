@@ -33,6 +33,9 @@ export class InspectorPanelComponent {
   @Input() groupRotation = 0;
   @Input() groupScale = 100;
   @Input() commonOpacity: number | null = null;
+  @Input() commonZIndex: number | null = null;
+  @Input() currentZIndex = 0;
+  @Input() canChangeStacking = true;
   @Input() commonFillColor: string | null = null;
   @Input() commonStrokeColor: string | null = null;
   @Input() commonStrokeWidth: number | null = null;
@@ -105,9 +108,10 @@ export class InspectorPanelComponent {
     duration: number;
   }>();
   @Output() updateProperty = new EventEmitter<{
-    property: 'rotation' | 'scaleX' | 'scaleY' | 'opacity';
+    property: 'rotation' | 'scaleX' | 'scaleY' | 'opacity' | 'zIndex';
     value: number;
   }>();
+  @Output() stackingRequested = new EventEmitter<'front' | 'up' | 'down' | 'back'>();
   @Output() strokeProgressChanged = new EventEmitter<number>();
   @Output() beginStrokeProgressEdit = new EventEmitter<void>();
   @Output() endStrokeProgressEdit = new EventEmitter<void>();
@@ -130,6 +134,10 @@ export class InspectorPanelComponent {
   }>();
   @Output() pivotChanged = new EventEmitter<{ x?: number; y?: number }>();
   newActionKind: AnimationKind = 'move';
+
+  get stackingValue(): number | null {
+    return this.selectedObjects.length > 1 ? this.commonZIndex : this.currentZIndex;
+  }
 
   lifetimeDuration(object: SceneObject): number {
     const end =
@@ -352,7 +360,7 @@ export class InspectorPanelComponent {
     return !!this.selectedActions.find((action) => action.id === this.selectedActionId)?.locked;
   }
 
-  propertyLocked(property: 'position' | 'rotation' | 'scale' | 'opacity'): boolean {
+  propertyLocked(property: 'position' | 'rotation' | 'scale' | 'opacity' | 'zIndex'): boolean {
     const action = this.selectedActions.find((item) => item.id === this.selectedActionId);
     if (!action?.locked) return false;
     const kinds: Record<typeof property, AnimationKind[]> = {
@@ -360,6 +368,7 @@ export class InspectorPanelComponent {
       rotation: ['rotate'],
       scale: ['scale', 'pulse'],
       opacity: ['fade'],
+      zIndex: ['zIndex'],
     };
     return action.kind !== 'point' && kinds[property].includes(action.kind);
   }
@@ -395,6 +404,7 @@ export class InspectorPanelComponent {
       action.kind === 'move' ||
       action.kind === 'point' ||
       ((action.kind === 'rotate' ||
+        action.kind === 'zIndex' ||
         action.kind === 'scale' ||
         action.kind === 'fade' ||
         action.kind === 'stroke' ||
@@ -412,6 +422,7 @@ export class InspectorPanelComponent {
   }
 
   actionLabel(action: AnimationAction): string {
+    if (action.kind === 'zIndex') return this.i18n.translate('stacking.zIndex');
     if (action.kind !== 'point') return action.kind;
     const object = this.project.objects.find((item) => item.id === action.target);
     const index = object?.geometryPoints?.findIndex((point) => point.id === action.pointId) ?? -1;

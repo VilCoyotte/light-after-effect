@@ -15,6 +15,7 @@ export type StrokeStyle = 'solid' | 'dashed' | 'dotted';
 export type StrokeDirection = 'normal' | 'reverse';
 export type AnimationKind =
   | 'move'
+  | 'zIndex'
   | 'rotate'
   | 'scale'
   | 'fade'
@@ -82,8 +83,12 @@ export interface SceneObject {
   id: string;
   name: string;
   kind: SceneObjectKind;
-  /** Group parent; sibling order is inherited from Project.objects order. */
+  /** Group parent; render stacking is evaluated within each sibling set. */
   parentId?: string | null;
+  /** Integer stacking level within the immediate parent's coordinate space. */
+  zIndex?: number;
+  /** Stable sibling tie-breaker used by stacking commands; independent of layer order. */
+  stackOrder?: number;
   x: number;
   y: number;
   width: number;
@@ -167,6 +172,10 @@ export type KeyframedAnimationAction =
   | PointAnimationAction
   | (TweenAnimationAction & {
       kind: 'rotate' | 'scale' | 'fade' | 'stroke';
+      keyframes: AnimationKeyframe<number[]>[];
+    })
+  | (TweenAnimationAction & {
+      kind: 'zIndex';
       keyframes: AnimationKeyframe<number[]>[];
     })
   | (TweenAnimationAction & {

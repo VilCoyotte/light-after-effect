@@ -5458,8 +5458,339 @@ try {
     'the inspector alignment command aligns selected object bounds on the same axis',
   );
 
+  await page.evaluate('window.confirm = () => true');
+  await page.command('Page.setInterceptFileChooserDialog', { enabled: true });
+  const zFileChooser = page.waitForEvent('Page.fileChooserOpened');
+  await click('.topbar button[title="Ouvrir un projet JSON"]');
+  await zFileChooser;
+  await setFileInputFiles('input[type="file"][accept=".json"]', [
+    join(root, 'tests/fixtures/z-index-alternating.json'),
+  ]);
+  await waitForEditorState(
+    "window.ng.getComponent(document.querySelector('lae-root')).project.name === 'Z-index alternating overlap'",
+    'the dedicated Z-index animation scene opens through the project file picker',
+  );
+  const zFrameColor = async (time) =>
+    page.evaluate(
+      '(async function() { const app = window.ng.getComponent(document.querySelector("lae-root")); const session = await app.renderer.createVideoFrameSession(app.project, app.project.width, app.project.height, null); try { const pixels = await session.render(' +
+        time +
+        '); const offset = (150 * app.project.width + 300) * 4; return [...pixels.slice(offset, offset + 4)]; } finally { session.destroy(); } })()',
+    );
+  assert.deepEqual(
+    await zFrameColor(0),
+    [0, 0, 255, 255],
+    'the higher blue Z-index renders in front at zero seconds',
+  );
+  assert.deepEqual(
+    await zFrameColor(4),
+    [255, 0, 0, 255],
+    'the stepped Z-index renders red in front at four seconds',
+  );
+
+  await clickAt('[data-object-id="red-square"]');
+  await waitForEditorState(
+    "window.ng.getComponent(document.querySelector('lae-root')).selectedObjectIds.includes('red-square')",
+    'the first object is selected from the layer list',
+  );
+  await clickAtPoint({ ...(await compositionPoint(40, 40)), control: true });
+  await waitForEditorState(
+    "window.ng.getComponent(document.querySelector('lae-root')).selectedObjectIds.includes('green-square')",
+    'the control-click adds the second object to the layer selection',
+  );
+  const zSelection = await page.evaluate(
+    "window.ng.getComponent(document.querySelector('lae-root')).selectedObjectIds",
+  );
+  assert.deepEqual(new Set(zSelection), new Set(['red-square', 'green-square']));
+  const beforeStackCommand = await page.evaluate(
+    "window.ng.getComponent(document.querySelector('lae-root')).project.objects.map(object => object.id)",
+  );
+  await clickAt('.collective-inspector .stacking-commands button[aria-label^="Monter"]');
+  const movedStack = await page.evaluate(
+    '(() => { const app = window.ng.getComponent(document.querySelector("lae-root")); return { order: app.renderer.currentScene?.map(object => object.id), layerOrder: app.project.objects.map(object => object.id), z: app.project.objects.map(object => [object.id, object.zIndex, object.stackOrder]) }; })()',
+  );
+  assert.deepEqual(movedStack.order, ['blue-square', 'red-square', 'yellow-square', 'green-square']);
+  assert.deepEqual(
+    movedStack.layerOrder,
+    beforeStackCommand,
+    'stacking commands leave layer and timeline object order intact',
+  );
+  assert.deepEqual(
+    await page.evaluate(
+      "window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(action => action.id === 'blue-z-index').keyframes.map(frame => frame.value[0])",
+    ),
+    [1, -1, 1],
+    'stacking selected siblings does not rewrite another object’s Z-index animation',
+  );
+  assert.deepEqual(
+    await zFrameColor(0),
+    [255, 0, 0, 255],
+    'the selected red object moves above blue without changing blue animation',
+  );
+  await clickAt('.collective-inspector .stacking-commands button[aria-label^="Descendre"]');
+  let stackingOrder = await page.evaluate(
+    "window.ng.getComponent(document.querySelector('lae-root')).renderer.currentScene.map(object => object.id)",
+  );
+  assert.deepEqual(stackingOrder, ['red-square', 'blue-square', 'green-square', 'yellow-square']);
+  await clickAt('.collective-inspector .stacking-commands button[aria-label$="premier plan"]');
+  stackingOrder = await page.evaluate(
+    "window.ng.getComponent(document.querySelector('lae-root')).renderer.currentScene.map(object => object.id)",
+  );
+  assert.deepEqual(stackingOrder, ['blue-square', 'yellow-square', 'red-square', 'green-square']);
+  await clickAt('.collective-inspector .stacking-commands button[aria-label$="arrière-plan"]');
+  stackingOrder = await page.evaluate(
+    "window.ng.getComponent(document.querySelector('lae-root')).renderer.currentScene.map(object => object.id)",
+  );
+  assert.deepEqual(stackingOrder, ['red-square', 'green-square', 'blue-square', 'yellow-square']);
+  assert.deepEqual(
+    await zFrameColor(4),
+    [0, 0, 255, 255],
+    'the back command preserves blue in front at the tied keyframe',
+  );
+
+  await clickAt('.layers .layer[data-object-id="blue-square"] .layer-name');
+  await waitForEditorState(
+    "window.ng.getComponent(document.querySelector('lae-root')).selectedObjectIds.length === 1 && window.ng.getComponent(document.querySelector('lae-root')).selectedId === 'blue-square'",
+    'the blue animation target is selected from its layer label',
+  );
+  await page.evaluate(
+    '(() => { const input = document.querySelector(".scrubber"); input.value = "4"; input.dispatchEvent(new Event("input", { bubbles: true })); input.dispatchEvent(new Event("change", { bubbles: true })); })()',
+  );
+  await waitForEditorState(
+    "Math.abs(window.ng.getComponent(document.querySelector('lae-root')).time - 4) < 1e-5",
+    'scrubbing reaches the Z-index keyframe time',
+  );
+  await page.evaluate(
+    '(() => { const input = document.querySelector(".inspector input[aria-label=\\"Z-index\\"]"); input.value = "-5"; input.dispatchEvent(new Event("input", { bubbles: true })); input.dispatchEvent(new Event("change", { bubbles: true })); })()',
+  );
+  await waitForEditorState(
+    "window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(action => action.id === 'blue-z-index').keyframes.find(frame => frame.time === 4).value[0] === -5",
+    'editing the inspector changes only the Z-index keyframe at the current time',
+  );
+  assert.deepEqual(
+    await zFrameColor(4),
+    [255, 0, 0, 255],
+    'the edited Z-index keyframe moves blue behind red in the exported frame',
+  );
+
+  await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'z', code: 'KeyZ', modifiers: 2 });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'z', code: 'KeyZ', modifiers: 2 });
+  await waitForEditorState(
+    "window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(action => action.id === 'blue-z-index').keyframes.find(frame => frame.time === 4).value[0] === -1",
+    'Undo restores the previous animated Z-index value',
+  );
+  await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'y', code: 'KeyY', modifiers: 2 });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'y', code: 'KeyY', modifiers: 2 });
+  await waitForEditorState(
+    "window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(action => action.id === 'blue-z-index').keyframes.find(frame => frame.time === 4).value[0] === -5",
+    'Redo reapplies the animated Z-index value',
+  );
+  await clickAt('.anim-card button[title="Verrouiller l’animation"]');
+  await waitForEditorState(
+    "window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(action => action.id === 'blue-z-index').locked === true",
+    'the Z-index animation can be locked individually',
+  );
+  assert.equal(
+    await page.evaluate('document.querySelector(".inspector input[aria-label=\\"Z-index\\"]")?.disabled'),
+    true,
+    'a locked Z-index animation disables editing at the current time',
+  );
+
+  await click('.topbar button[title="Nouveau projet"]');
+  await page.evaluate(
+    `(() => { const input = document.querySelector('[aria-label="Durée totale du projet en secondes"]'); input.value = '5'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new FocusEvent('blur')); })()`,
+  );
+  await waitForEditorState(
+    "window.ng.getComponent(document.querySelector('lae-root')).project.duration === 5",
+    'the interface sets the composition duration to five seconds',
+  );
+  const createdLowerEllipse = await createByClicks('Ellipse', [
+    [520, 180],
+    [680, 340],
+  ]);
+  const createdAnimatedEllipse = await createByClicks('Ellipse', [
+    [520, 180],
+    [680, 340],
+  ]);
+  await click(`.layers [data-object-id="${createdAnimatedEllipse.id}"]`);
+  await setSelect('[aria-label="Type de la nouvelle animation"]', 'zIndex');
+  await click('.anim-title button');
+  await waitForEditorState(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const action = app.project.actions.find(item => item.target === ${JSON.stringify(createdAnimatedEllipse.id)} && item.kind === 'zIndex'); return Boolean(action && !action.locked && action.keyframes.length === 2 && action.keyframes[0].value[0] === app.project.objects.find(object => object.id === ${JSON.stringify(createdAnimatedEllipse.id)}).zIndex); })()`,
+    'creating a Z-index animation makes an unlocked track with its actual initial Z value',
+  );
+  const createdZAction = await page.evaluate(
+    `(() => window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(item => item.target === ${JSON.stringify(createdAnimatedEllipse.id)} && item.kind === 'zIndex'))()`,
+  );
+  assert.equal(createdZAction.locked, false, 'new Z-index animations are editable');
+
+  const setTimeFromTimeline = async (time) => {
+    await page.evaluate(
+      `(() => { const input = document.querySelector('.scrubber'); input.value = ${JSON.stringify(String(time))}; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+    );
+    await waitForEditorState(
+      `Math.abs(window.ng.getComponent(document.querySelector('lae-root')).time - ${time}) < 1e-5`,
+      `timeline playhead moves to ${time} seconds`,
+    );
+  };
+  const setZIndexFromInspector = async (value) => {
+    await page.evaluate(
+      `(() => { const input = document.querySelector('lae-inspector-panel input[aria-label="Z-index"]'); input.value = ${JSON.stringify(String(value))}; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+    );
+  };
+  const renderStackAt = async (time) => {
+    await setTimeFromTimeline(time);
+    return page.evaluate(
+      `window.ng.getComponent(document.querySelector('lae-root')).renderer.currentScene.map(object => object.id)`,
+    );
+  };
+
+  const initialAIndex = createdAnimatedEllipse.zIndex ?? 1;
+  await setTimeFromTimeline(0);
+  await setZIndexFromInspector(initialAIndex);
+  await waitForEditorState(
+    `(() => { const action = window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(item => item.id === ${JSON.stringify(createdZAction.id)}); return action.keyframes.some(frame => frame.time === 0 && frame.value[0] === ${initialAIndex}); })()`,
+    'the initial front value remains represented at the first keyframe',
+  );
+  await setTimeFromTimeline(2);
+  const behindIndex = Math.min(createdLowerEllipse.zIndex ?? 0, initialAIndex) - 1;
+  await setZIndexFromInspector(behindIndex);
+  await waitForEditorState(
+    `(() => { const action = window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(item => item.id === ${JSON.stringify(createdZAction.id)}); return action.keyframes.some(frame => Math.abs(frame.time - 2) < 1e-8 && frame.value[0] === ${behindIndex}); })()`,
+    'editing the Z-index at two seconds creates a visible-time keyframe',
+  );
+  const keyAtTwoSeconds = await page.evaluate(
+    `(() => window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(item => item.id === ${JSON.stringify(createdZAction.id)}).keyframes.find(frame => Math.abs(frame.time - 2) < 1e-8).id)()`,
+  );
+  await setZIndexFromInspector(behindIndex - 1);
+  await waitForEditorState(
+    `(() => { const action = window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(item => item.id === ${JSON.stringify(createdZAction.id)}); const matching = action.keyframes.filter(frame => Math.abs(frame.time - 2) < 1e-8); return matching.length === 1 && matching[0].id === ${JSON.stringify(keyAtTwoSeconds)} && matching[0].value[0] === ${behindIndex - 1}; })()`,
+    'editing the same time updates its existing keyframe without duplicating it',
+  );
+  assert.equal((await renderStackAt(1)).at(-1), createdAnimatedEllipse.id);
+  assert.equal((await renderStackAt(2)).at(0), createdAnimatedEllipse.id);
+  assert.equal(
+    await page.evaluate(
+      'document.querySelector("lae-inspector-panel input[aria-label=\\"Z-index\\"]").value',
+    ),
+    String(behindIndex - 1),
+    'the inspector displays the evaluated Z-index at the two-second keyframe',
+  );
+  await setTimeFromTimeline(4);
+  await click('lae-inspector-panel .stacking-commands button[aria-label$="premier plan"]');
+  await waitForEditorState(
+    `(() => { const action = window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(item => item.id === ${JSON.stringify(createdZAction.id)}); return action.keyframes.some(frame => Math.abs(frame.time - 4) < 1e-8); })()`,
+    'the front command at four seconds creates a Z-index keyframe',
+  );
+  assert.equal((await renderStackAt(4)).at(-1), createdAnimatedEllipse.id);
+  assert.equal((await renderStackAt(2)).at(0), createdAnimatedEllipse.id);
+  assert.equal((await renderStackAt(0)).at(-1), createdAnimatedEllipse.id);
+  const createdKeyframes = await page.evaluate(
+    `(() => window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(item => item.id === ${JSON.stringify(createdZAction.id)}).keyframes.map(frame => ({ time: frame.time, value: frame.value[0] })))()`,
+  );
+  assert.ok(createdKeyframes.some((frame) => frame.time === 0));
+  assert.ok(createdKeyframes.some((frame) => Math.abs(frame.time - 2) < 1e-8));
+  assert.ok(createdKeyframes.some((frame) => Math.abs(frame.time - 4) < 1e-8));
+  const visibleKeyframes = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const action = app.project.actions.find(item => item.id === ${JSON.stringify(createdZAction.id)}); return action.keyframes.filter(frame => [0, 2, 4].some(time => Math.abs(frame.time - time) < 1e-8)).map(frame => { const marker = document.querySelector('[data-keyframe-id="' + frame.id + '"]'); const rect = marker?.getBoundingClientRect(); return { time: frame.time, exists: Boolean(marker), width: rect?.width ?? 0, height: rect?.height ?? 0, visibility: marker ? getComputedStyle(marker).visibility : 'missing', display: marker ? getComputedStyle(marker).display : 'missing', timelineText: marker?.parentElement?.textContent?.trim() ?? '' }; }); })()`,
+  );
+  for (const keyframe of visibleKeyframes) {
+    assert.ok(
+      keyframe.exists &&
+        keyframe.width > 0 &&
+        keyframe.height > 0 &&
+        keyframe.visibility === 'visible' &&
+        keyframe.display !== 'none',
+      `the ${keyframe.time}s Z-index keyframe is visible in the timeline (${JSON.stringify(visibleKeyframes)})`,
+    );
+  }
+  assert.deepEqual(
+    visibleKeyframes.map((keyframe) => Math.round(keyframe.time)),
+    [0, 2, 4],
+    'timeline markers exist at all three edited times',
+  );
+
+  await setTimeFromTimeline(0);
+  await page.evaluate("window.ng.getComponent(document.querySelector('lae-root')).loop = false");
+  await click('.play');
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    const time = await page.evaluate("window.ng.getComponent(document.querySelector('lae-root')).time");
+    if (time >= 4.9) break;
+    await delay(50);
+  }
+  await waitForEditorState(
+    "window.ng.getComponent(document.querySelector('lae-root')).time >= 4.9 && !window.ng.getComponent(document.querySelector('lae-root')).playing",
+    'playback reaches the final animated Z-index value',
+  );
+  assert.equal(
+    (
+      await page.evaluate(
+        "window.ng.getComponent(document.querySelector('lae-root')).renderer.currentScene.map(object => object.id)",
+      )
+    ).at(-1),
+    createdAnimatedEllipse.id,
+    'playback shows the animated ellipse in front after four seconds',
+  );
+
+  const zLockButton = `button.track-lock[data-action-id="${createdZAction.id}"]`;
+  await click(zLockButton);
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(item => item.id === ${JSON.stringify(createdZAction.id)}).locked === true`,
+    'the new Z-index track locks from its timeline row',
+  );
+  assert.equal(
+    await page.evaluate(
+      'document.querySelector("lae-inspector-panel input[aria-label=\\"Z-index\\"]").disabled',
+    ),
+    true,
+    'locking the Z-index track disables edits in the inspector',
+  );
+  await click(zLockButton);
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).project.actions.find(item => item.id === ${JSON.stringify(createdZAction.id)}).locked === false`,
+    'the Z-index track can be unlocked again',
+  );
+  assert.equal(
+    await page.evaluate(
+      'document.querySelector("lae-inspector-panel input[aria-label=\\"Z-index\\"]").disabled',
+    ),
+    false,
+    'unlocking restores inspector editing',
+  );
+
+  await click('.topbar button[title="Enregistrer le projet"]');
+  let savedZIndexFile;
+  let persistedZAction;
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    for (const file of (await readdir(downloads)).filter((item) => item.endsWith('.json'))) {
+      const saved = JSON.parse(await readFile(join(downloads, file), 'utf8'));
+      const action = saved.actions.find((item) => item.id === createdZAction.id);
+      if (action) {
+        savedZIndexFile = file;
+        persistedZAction = action;
+        break;
+      }
+    }
+    if (savedZIndexFile) break;
+    await delay(50);
+  }
+  assert.ok(savedZIndexFile, 'the UI saves the Z-index animation in the project JSON');
+  assert.deepEqual(
+    persistedZAction.keyframes.map((frame) => [frame.time, frame.value[0]]),
+    createdKeyframes.map((frame) => [frame.time, frame.value]),
+    'saving retains every Z-index keyframe and value',
+  );
+  await page.command('Page.setInterceptFileChooserDialog', { enabled: true });
+  const zAnimationChooser = page.waitForEvent('Page.fileChooserOpened');
+  await click('.topbar button[title="Ouvrir un projet JSON"]');
+  await zAnimationChooser;
+  await setFileInputFiles('input[type="file"][accept=".json"]', [join(downloads, savedZIndexFile)]);
+  await waitForEditorState(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.project.actions.find(item => item.id === ${JSON.stringify(createdZAction.id)})?.keyframes.length === ${createdKeyframes.length}; })()`,
+    'reopening restores the complete Z-index animation',
+  );
+
   console.log(
-    'E2E passed: permanent group creation, render-preserving grouping, Undo/Redo; lifetime inspector and timeline handles, grouped animation shifts and lock rejection; timeline, rotation, pivot, vector, polyline, Bezier, polygon and canvas navigation; transparent MOV and opaque MP4 exports.',
+    'E2E passed: permanent group creation, render-preserving grouping, Undo/Redo; lifetime inspector and timeline handles, grouped animation shifts and lock rejection; Z-index UI track creation, unlocked initial state, inspector and stacking command keyframes, visible timeline markers, stepped playback and rendering; selection stacking controls, current-time keyframe editing and Undo/Redo; timeline, rotation, pivot, vector, polyline, Bezier, polygon and canvas navigation; transparent MOV and opaque MP4 exports.',
   );
 } finally {
   if (browser) {

@@ -57,6 +57,7 @@ export interface PrecisionGuide {
 /** PixiJS adapter: evaluates domain data and updates reusable display objects. */
 export class PixiSceneRenderer {
   private readonly root = new Container();
+  private readonly objectsLayer = new Container();
   private readonly compositionBackground = new Graphics();
   private readonly selectionOverlay = new Graphics();
   private readonly marqueeOverlay = new Graphics();
@@ -137,6 +138,7 @@ export class PixiSceneRenderer {
       resolution: window.devicePixelRatio || 1,
     });
     if (this.performanceEnabled) this.app.ticker.add(this.countTickerCallback);
+    this.root.addChild(this.compositionBackground, this.gridOverlay, this.objectsLayer);
     this.app.stage.addChild(
       this.root,
       this.selectionOverlay,
@@ -434,13 +436,9 @@ export class PixiSceneRenderer {
       if (measure) destroyed++;
     }
 
-    const oldChildCount = measure ? this.root.children.length : 0;
-    this.root.removeChildren();
-    if (measure) hierarchyChanges += oldChildCount;
     this.updateCompositionBackground(project);
-    this.root.addChild(this.compositionBackground);
     this.drawGrid();
-    this.root.addChild(this.gridOverlay);
+    const renderedRecords: DisplayRecord[] = [];
     for (const object of evaluated) {
       if (!object.visible || object.kind === 'empty' || object.kind === 'group') continue;
       if (measure) visibleCount++;
@@ -463,6 +461,7 @@ export class PixiSceneRenderer {
         record,
         outsideEditingContext ? { ...object, opacity: object.opacity * 0.25 } : object,
       );
+      renderedRecords.push(record);
       if (measure) {
         const updateMs = performance.now() - updateStarted;
         // These include the renderer's property synchronization for each corresponding display kind.
@@ -472,8 +471,16 @@ export class PixiSceneRenderer {
         }
         if (record.text) textMs += updateMs;
       }
-      this.root.addChild(record.container);
-      if (measure) hierarchyChanges++;
+    }
+    // The evaluator supplies hierarchy-local stacking order; keep Pixi children stable until that order changes.
+    const orderChanged =
+      this.objectsLayer.children.length !== renderedRecords.length ||
+      this.objectsLayer.children.some((child, index) => child !== renderedRecords[index]?.container);
+    if (orderChanged) {
+      const previousCount = this.objectsLayer.children.length;
+      this.objectsLayer.removeChildren();
+      for (const record of renderedRecords) this.objectsLayer.addChild(record.container);
+      if (measure) hierarchyChanges += previousCount + renderedRecords.length;
     }
     const overlayStarted = measure ? performance.now() : 0;
     const selectedSet = new Set(this.selectedIds);

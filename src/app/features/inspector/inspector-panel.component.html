@@ -9,6 +9,60 @@
     }}
   </div>
   <section class="property-section collective-inspector" *ngIf="selectedObjects.length > 1">
+    <div class="stacking-editor">
+      <label>{{ 'stacking.section' | translate }}</label>
+      <input
+        type="number"
+        step="1"
+        [placeholder]="'common.mixed' | translate"
+        [attr.aria-label]="'stacking.zIndex' | translate"
+        [ngModel]="commonZIndex"
+        [disabled]="!canChangeStacking"
+        (ngModelChange)="updateProperty.emit({ property: 'zIndex', value: $event })"
+      />
+      <div
+        class="precision-command-group stacking-commands"
+        role="group"
+        [attr.aria-label]="'stacking.section' | translate"
+      >
+        <button
+          type="button"
+          title="{{ 'stacking.front' | translate }}"
+          [attr.aria-label]="'stacking.front' | translate"
+          [disabled]="!canChangeStacking"
+          (click)="stackingRequested.emit('front')"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-6 6 6-6 6 6M4 20h16" /></svg>
+        </button>
+        <button
+          type="button"
+          title="{{ 'stacking.up' | translate }}"
+          [attr.aria-label]="'stacking.up' | translate"
+          [disabled]="!canChangeStacking"
+          (click)="stackingRequested.emit('up')"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V7m-5 5 5-5 5 5M5 19h14" /></svg>
+        </button>
+        <button
+          type="button"
+          title="{{ 'stacking.down' | translate }}"
+          [attr.aria-label]="'stacking.down' | translate"
+          [disabled]="!canChangeStacking"
+          (click)="stackingRequested.emit('down')"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v12m-5-5 5 5 5-5M5 5h14" /></svg>
+        </button>
+        <button
+          type="button"
+          title="{{ 'stacking.back' | translate }}"
+          [attr.aria-label]="'stacking.back' | translate"
+          [disabled]="!canChangeStacking"
+          (click)="stackingRequested.emit('back')"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-6-6 6 6 6-6M4 4h16" /></svg>
+        </button>
+      </div>
+    </div>
     <label>{{ 'object.collective' | translate }}</label>
     <p *ngIf="animationMessage" class="animation-message" role="alert">{{ animationMessage }}</p>
     <div class="grid2 compact">
@@ -321,6 +375,62 @@
         </div>
       </div>
       <div class="property-section grid2">
+        <label class="z-index-field">
+          {{ 'stacking.zIndex' | translate }}
+          <input
+            type="number"
+            step="1"
+            [attr.aria-label]="'stacking.zIndex' | translate"
+            [disabled]="!canChangeStacking"
+            [ngModel]="stackingValue"
+            (ngModelChange)="updateProperty.emit({ property: 'zIndex', value: $event })"
+          />
+        </label>
+        <div class="stacking-commands-wrap">
+          <span>{{ 'stacking.section' | translate }}</span>
+          <div
+            class="precision-command-group stacking-commands"
+            role="group"
+            [attr.aria-label]="'stacking.section' | translate"
+          >
+            <button
+              type="button"
+              title="{{ 'stacking.front' | translate }}"
+              [attr.aria-label]="'stacking.front' | translate"
+              [disabled]="!canChangeStacking"
+              (click)="stackingRequested.emit('front')"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20V4m-6 6 6-6 6 6M4 20h16" /></svg>
+            </button>
+            <button
+              type="button"
+              title="{{ 'stacking.up' | translate }}"
+              [attr.aria-label]="'stacking.up' | translate"
+              [disabled]="!canChangeStacking"
+              (click)="stackingRequested.emit('up')"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V7m-5 5 5-5 5 5M5 19h14" /></svg>
+            </button>
+            <button
+              type="button"
+              title="{{ 'stacking.down' | translate }}"
+              [attr.aria-label]="'stacking.down' | translate"
+              [disabled]="!canChangeStacking"
+              (click)="stackingRequested.emit('down')"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v12m-5-5 5 5 5-5M5 5h14" /></svg>
+            </button>
+            <button
+              type="button"
+              title="{{ 'stacking.back' | translate }}"
+              [attr.aria-label]="'stacking.back' | translate"
+              [disabled]="!canChangeStacking"
+              (click)="stackingRequested.emit('back')"
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-6-6 6 6 6-6M4 4h16" /></svg>
+            </button>
+          </div>
+        </div>
         <label
           >{{ 'object.x' | translate
           }}<input
@@ -942,6 +1052,7 @@
       {{ 'animation.section' | translate }}
       <select aria-label="{{ 'animation.newType' | translate }}" [(ngModel)]="newActionKind">
         <option value="move">{{ 'animation.move' | translate }}</option>
+        <option value="zIndex">{{ 'stacking.zIndex' | translate }}</option>
         <option value="rotate">{{ 'object.rotation' | translate }}</option>
         <option value="scale">{{ 'common.scale' | translate }}</option>
         <option value="fade">{{ 'animation.fade' | translate }}</option>
@@ -990,6 +1101,7 @@
           (ngModelChange)="configureAction(action, $event)"
         >
           <option value="move">{{ 'animation.move' | translate }}</option>
+          <option value="zIndex">{{ 'stacking.zIndex' | translate }}</option>
           <option value="rotate">{{ 'object.rotation' | translate }}</option>
           <option value="scale">{{ 'common.scale' | translate }}</option>
           <option value="fade">{{ 'animation.fade' | translate }}</option>

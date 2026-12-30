@@ -104,7 +104,8 @@ try {
   await page.command('Runtime.enable');
   await page.command('Page.enable');
   await page.command('Page.addScriptToEvaluateOnNewDocument', {
-    source: "localStorage.setItem('lae.languagePreference', 'en')",
+    source:
+      "localStorage.setItem('lae.languagePreference', 'en'); localStorage.setItem('lae.tutorialWelcomeEnabled', 'false'); localStorage.setItem('lae.loadShowcaseAtStartup', 'true')",
   });
   await page.command('Page.navigate', { url: `http://127.0.0.1:${serverPort}` });
   let ready = false;

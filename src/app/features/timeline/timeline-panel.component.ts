@@ -653,6 +653,7 @@ export class TimelinePanelComponent implements OnDestroy, OnChanges {
       action.kind === 'move' ||
       action.kind === 'point' ||
       ((action.kind === 'rotate' ||
+        action.kind === 'zIndex' ||
         action.kind === 'scale' ||
         action.kind === 'fade' ||
         action.kind === 'stroke' ||
@@ -686,6 +687,7 @@ export class TimelinePanelComponent implements OnDestroy, OnChanges {
   actionName(kind: AnimationAction['kind']): string {
     const key = {
       move: 'animation.moveAction',
+      zIndex: 'stacking.zIndex',
       rotate: 'animation.rotate',
       scale: 'animation.scale',
       fade: 'animation.fade',

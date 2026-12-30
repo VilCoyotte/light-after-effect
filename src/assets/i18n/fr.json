@@ -445,6 +445,14 @@
     "deleteConfirm": "Supprimer {{groups}} et leurs {{count}} objets ?",
     "rename": "Nom du groupe"
   },
+  "stacking": {
+    "section": "Superposition",
+    "zIndex": "Z-index",
+    "front": "Placer la sélection au premier plan",
+    "up": "Monter la sélection d'un cran",
+    "down": "Descendre la sélection d'un cran",
+    "back": "Placer la sélection à l'arrière-plan"
+  },
   "drawing": {
     "cancelHint": "· Échap pour annuler",
     "insertPoint": "Insérer un point ici",
@@ -506,7 +514,7 @@
     "contiguousGrouping": "Pour préserver l’ordre de rendu, seuls des objets contigus peuvent être regroupés.",
     "dissolveInherited": "La dissociation ne peut pas préserver exactement les propriétés héritées du groupe.",
     "dissolveDirectional": "La dissociation ferait pivoter une animation unidirectionnelle et ne peut pas préserver sa trajectoire.",
-    "groupAnimationKinds": "Les groupes prennent en charge le déplacement, la rotation, l’échelle et l’opacité.",
+    "groupAnimationKinds": "Les groupes prennent en charge le déplacement, la rotation, l’échelle, l’opacité et le Z-index.",
     "exportServiceUnavailable": "Le service vidéo local est indisponible.",
     "exportFailed": "L’export vidéo a échoué. Consultez le journal de l’application pour les détails techniques.",
     "imageUnreadable": "Le fichier image est illisible.",

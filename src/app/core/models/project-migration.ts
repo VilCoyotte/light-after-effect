@@ -26,6 +26,7 @@ const objectKinds = new Set<SceneObjectKind>([
 ]);
 const animationKinds = new Set<AnimationAction['kind']>([
   'move',
+  'zIndex',
   'rotate',
   'scale',
   'fade',
@@ -60,7 +61,9 @@ export function parseProjectData(value: unknown): Project {
     throw new Error('Project contains an invalid animation action.');
   }
   const projectDuration = value['duration'] as number;
-  const parsedObjects = objectValues.map(migrateGeometryPoints).map(migrateStrokeProperties);
+  const parsedObjects = initializeLegacyStacking(
+    objectValues.map(migrateGeometryPoints).map(migrateStrokeProperties),
+  );
   const actions =
     value['version'] === 1
       ? migrateLegacyActions(value['actions'], projectDuration)
@@ -80,7 +83,7 @@ export function parseProjectData(value: unknown): Project {
     parsedActions.some(
       (action) =>
         objectsById.get(action.target)?.kind === 'group' &&
-        !['move', 'rotate', 'scale', 'fade'].includes(action.kind),
+        !['move', 'rotate', 'scale', 'fade', 'zIndex'].includes(action.kind),
     )
   ) {
     throw new Error('A group can only contain position, rotation, scale, and opacity animations.');
@@ -195,6 +198,12 @@ function isSceneObject(value: unknown): value is SceneObject {
     ].every(isFiniteNumber)
   )
     return false;
+  if (
+    (value['zIndex'] !== undefined &&
+      (!Number.isSafeInteger(value['zIndex']) || !isFiniteNumber(value['zIndex']))) ||
+    (value['stackOrder'] !== undefined && !isFiniteNumber(value['stackOrder']))
+  )
+    return false;
   if (value['kind'] === 'group' && Math.abs((value['scaleX'] as number) - (value['scaleY'] as number)) > 1e-8)
     return false;
   const allowsZeroBounds =
@@ -296,6 +305,21 @@ function isSceneObject(value: unknown): value is SceneObject {
     return false;
   if (value['kind'] === 'image' && typeof value['src'] !== 'string') return false;
   return value['src'] === undefined || typeof value['src'] === 'string';
+}
+
+/** Old projects rendered siblings in Project.objects order; seed their stacking values from that order. */
+function initializeLegacyStacking(objects: SceneObject[]): SceneObject[] {
+  const siblingIndexes = new Map<string, number>();
+  return objects.map((object) => {
+    const parentKey = object.parentId ?? '';
+    const siblingIndex = siblingIndexes.get(parentKey) ?? 0;
+    siblingIndexes.set(parentKey, siblingIndex + 1);
+    return {
+      ...object,
+      zIndex: object.zIndex ?? siblingIndex,
+      stackOrder: object.stackOrder ?? siblingIndex,
+    };
+  });
 }
 
 function validateGroupHierarchy(objects: readonly SceneObject[]): void {
@@ -538,7 +562,8 @@ function parseCurrentAction(value: unknown, projectDuration: number): AnimationA
     action.kind !== 'scale' &&
     action.kind !== 'fade' &&
     action.kind !== 'stroke' &&
-    action.kind !== 'textProgress'
+    action.kind !== 'textProgress' &&
+    action.kind !== 'zIndex'
   ) {
     return {
       id: action.id,
@@ -574,6 +599,7 @@ function parseCurrentAction(value: unknown, projectDuration: number): AnimationA
       (keyframe) =>
         keyframe.time > projectDuration ||
         keyframe.value.length !== action.from.length ||
+        (action.kind === 'zIndex' && !Number.isSafeInteger(keyframe.value[0])) ||
         ((action.kind === 'stroke' || action.kind === 'textProgress') &&
           (keyframe.value[0]! < 0 || keyframe.value[0]! > 100)),
     ) ||

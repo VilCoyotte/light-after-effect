@@ -13,6 +13,53 @@ test('evaluation at the same time is deterministic and leaves base data unchange
   assert.deepEqual(project.objects, original);
 });
 
+test('z-index keyframes use deterministic step interpolation and alter render order only within siblings', () => {
+  const project = createDemoProject();
+  const first = { ...project.objects[0]!, id: 'back', zIndex: -4, stackOrder: 0 };
+  const second = { ...project.objects[1]!, id: 'animated', zIndex: 2, stackOrder: 1 };
+  const third = { ...project.objects[2]!, id: 'front', zIndex: 9, stackOrder: 2 };
+  project.objects = [first, second, third];
+  project.actions = [
+    {
+      id: 'animated-z',
+      target: 'animated',
+      kind: 'zIndex',
+      start: 0,
+      duration: 8,
+      from: [2],
+      to: [-4],
+      ease: 'linear',
+      locked: false,
+      keyframes: [
+        { id: 'z0', time: 0, value: [2] },
+        { id: 'z4', time: 4, value: [-5] },
+        { id: 'z8', time: 8, value: [10] },
+      ],
+    },
+  ];
+
+  const orderAt = (time: number) => evaluateScene(project, time).map((object) => object.id);
+  assert.deepEqual(orderAt(0), ['back', 'animated', 'front']);
+  assert.deepEqual(orderAt(3.999), ['back', 'animated', 'front']);
+  assert.deepEqual(orderAt(4), ['animated', 'back', 'front']);
+  assert.deepEqual(orderAt(7.999), ['animated', 'back', 'front']);
+  assert.deepEqual(orderAt(8), ['back', 'front', 'animated']);
+  assert.deepEqual(orderAt(4), orderAt(4), 'scrubbing direction does not influence evaluated stacking');
+});
+
+test('group stacking is relative to each parent and cannot be bypassed by a child Z-index', () => {
+  const project = createDemoProject();
+  const groupA = { ...project.objects[0]!, id: 'group-a', kind: 'group' as const, zIndex: 0, stackOrder: 0 };
+  const child = { ...project.objects[1]!, id: 'child', parentId: 'group-a', zIndex: 1000, stackOrder: 0 };
+  const groupB = { ...project.objects[2]!, id: 'group-b', kind: 'group' as const, zIndex: 1, stackOrder: 1 };
+  project.objects = [groupA, child, groupB];
+
+  assert.deepEqual(
+    evaluateScene(project, 0).map((object) => object.id),
+    ['group-a', 'child', 'group-b'],
+  );
+});
+
 test('nested groups compose transforms, opacity, visibility, and lifetime without mutating local values', () => {
   const project = createDemoProject();
   const leaf = { ...project.objects[0]!, id: 'group-leaf', x: 20, y: 0, opacity: 0.8, parentId: 'inner' };
@@ -491,6 +538,8 @@ test('Bezier tangent identities and animation metadata survive project JSON roun
   const expected = structuredClone(project);
   expected.objects[0]!.strokeProgress = 100;
   expected.objects[0]!.strokeDirection = 'normal';
+  expected.objects[0]!.zIndex = 0;
+  expected.objects[0]!.stackOrder = 0;
   assert.deepEqual(restored, expected);
 });
 
