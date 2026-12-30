@@ -863,6 +863,27 @@ try {
       modifiers: (shift ? 8 : 0) | (control ? 2 : 0),
     });
   };
+  const doubleClickAt = async ({ x, y }) => {
+    for (const clickCount of [1, 2]) {
+      await page.command('Input.dispatchMouseEvent', {
+        type: 'mousePressed',
+        x,
+        y,
+        button: 'left',
+        buttons: 1,
+        clickCount,
+      });
+      await page.command('Input.dispatchMouseEvent', {
+        type: 'mouseReleased',
+        x,
+        y,
+        button: 'left',
+        buttons: 0,
+        clickCount,
+      });
+      if (clickCount === 1) await delay(80);
+    }
+  };
   const rightClickAtPoint = async ({ x, y }) => {
     await page.command('Input.dispatchMouseEvent', {
       type: 'mousePressed',
@@ -6407,6 +6428,340 @@ try {
   assert.ok(
     orbitLivePlayback.offset > 80 && orbitLivePlayback.offset < 120,
     'live playback evaluates the one-turn midpoint',
+  );
+
+  await click('.topbar .toolbar button[title="Mode sélection"]');
+  await setTimeFromTimeline(0);
+  const pathTextPoint = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const bounds = app.renderer.textPathScreenBounds(${JSON.stringify(orbitText.id)}); const canvas = document.querySelector('canvas').getBoundingClientRect(); const size = app.renderer.canvasLogicalSize(); return { x: canvas.left + (bounds.left + bounds.right) / 2 * canvas.width / size.width, y: canvas.top + (bounds.top + bounds.bottom) / 2 * canvas.height / size.height }; })()`,
+  );
+  const beforePathTextEdit = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.project.objects.find(item => item.id === ${JSON.stringify(orbitText.id)}); return { text: object.text, target: object.textPathTargetId, offset: object.textPathOffset, actions: app.project.actions.filter(action => action.target === object.id).length }; })()`,
+  );
+  await doubleClickAt(pathTextPoint);
+  await waitForEditorState(
+    `Boolean(document.querySelector('.inline-text-editor'))`,
+    'double-clicking rendered Text on Path opens a straight inline field near its glyphs',
+  );
+  const pathEditingState = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.project.objects.find(item => item.id === ${JSON.stringify(orbitText.id)}); const record = app.renderer.displayObjects.get(object.id); const field = document.querySelector('.inline-text-editor').getBoundingClientRect(); return { selected: app.selectedId === object.id, pathText: Boolean(object.textPathTargetId), visibleGlyphs: record.textPathGlyphs.filter(glyph => glyph.container.visible).length, field: [field.width, field.height] }; })()`,
+  );
+  assert.equal(pathEditingState.selected, true, 'Text on Path remains the selected object while editing');
+  assert.equal(pathEditingState.pathText, true, 'inline text editing retains its path association');
+  assert.ok(
+    pathEditingState.visibleGlyphs > 0,
+    'Text on Path continues rendering on its curve during editing',
+  );
+  assert.ok(
+    pathEditingState.field[0] > 0 && pathEditingState.field[1] > 0,
+    'the straight Text on Path field is visible',
+  );
+  await page.command('Input.insertText', { text: ' edited' });
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).project.objects.find(item => item.id === ${JSON.stringify(orbitText.id)})?.text === ${JSON.stringify(`${beforePathTextEdit.text} edited`)}`,
+    'typing refreshes curved text while the straight field is active',
+  );
+  await clickAt('.project-name');
+  await waitForEditorState(
+    `!document.querySelector('.inline-text-editor')`,
+    'Text on Path edit commits and removes the temporary field',
+  );
+  const afterPathTextEdit = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.project.objects.find(item => item.id === ${JSON.stringify(orbitText.id)}); return { text: object.text, target: object.textPathTargetId, offset: object.textPathOffset, actions: app.project.actions.filter(action => action.target === object.id).length }; })()`,
+  );
+  assert.equal(
+    afterPathTextEdit.target,
+    beforePathTextEdit.target,
+    'Text on Path keeps its associated curve',
+  );
+  assert.equal(afterPathTextEdit.offset, beforePathTextEdit.offset, 'Text on Path parameters are unchanged');
+  assert.equal(
+    afterPathTextEdit.actions,
+    beforePathTextEdit.actions,
+    'Text on Path animations are unchanged',
+  );
+
+  await click('.topbar button[title="Nouveau projet"]');
+  const textToolbarIndex = await page.evaluate(
+    `([...document.querySelectorAll('.topbar .toolbar button')].findIndex(button => button.textContent.trim().startsWith('T ')))`,
+  );
+  assert.ok(textToolbarIndex >= 0, 'text creation is available from the toolbar');
+  await clickAt(`.topbar .toolbar button:nth-child(${textToolbarIndex + 1})`);
+  await page.evaluate(
+    `(() => { const input = document.querySelector('lae-inspector-panel textarea'); input.value = 'Le Haricot'; input.dispatchEvent(new Event('input', { bubbles: true })); input.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+  );
+  await click('.topbar .toolbar button[title="Mode sélection"]');
+  const transformedTextSetup = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); app.selected.rotation = 27; app.selected.scaleX = 1.25; app.selected.scaleY = 0.82; app.selected.textProgress = 40; app.changed(); const zoom = document.querySelector('.canvas-zoom-controls input'); zoom.value = '130'; zoom.dispatchEvent(new Event('input', { bubbles: true })); return { rotation: app.selected.rotation, scaleX: app.selected.scaleX, scaleY: app.selected.scaleY, textProgress: app.selected.textProgress, zoom: app.zoom, offset: { ...app.renderer.viewOffset } }; })()`,
+  );
+  const inlinePanStart = await page.evaluate(
+    `(() => { const rect = document.querySelector('canvas').getBoundingClientRect(); return { x: rect.left + 35, y: rect.top + 35 }; })()`,
+  );
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: inlinePanStart.x,
+    y: inlinePanStart.y,
+    button: 'middle',
+    buttons: 4,
+    clickCount: 1,
+  });
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: inlinePanStart.x + 23,
+    y: inlinePanStart.y + 17,
+    button: 'middle',
+    buttons: 4,
+  });
+  await page.command('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: inlinePanStart.x + 23,
+    y: inlinePanStart.y + 17,
+    button: 'middle',
+    buttons: 0,
+    clickCount: 1,
+  });
+  const inlineTextId = await page.evaluate(
+    `window.ng.getComponent(document.querySelector('lae-root')).selected.id`,
+  );
+  const inlinePoint = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.selected; const bounds = app.renderer.getObjectScreenBounds(app.evaluatedSelected); const canvas = document.querySelector('canvas').getBoundingClientRect(); const size = app.renderer.canvasLogicalSize(); return { x: canvas.left + (bounds.left + bounds.right) / 2 * canvas.width / size.width, y: canvas.top + (bounds.top + bounds.bottom) / 2 * canvas.height / size.height }; })()`,
+  );
+  await doubleClickAt(inlinePoint);
+  await waitForEditorState(
+    `Boolean(document.querySelector('.inline-text-editor'))`,
+    'double-clicking canvas text opens its native inline editor',
+  );
+  const inlineInitialHistory = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const record = app.renderer.displayObjects.get(${JSON.stringify(inlineTextId)}); const field = document.querySelector('.inline-text-editor').getBoundingClientRect(); return { undo: app.undoHistory.length, hiddenPixiText: !record.text.visible, field: [field.width, field.height], model: app.selected.text, inputText: document.querySelector('.inline-text-editor').value, baseProgress: app.selected.textProgress, displayedUnitCount: record.textUnits?.filter(unit => unit.container.visible).length ?? 0 }; })()`,
+  );
+  assert.equal(
+    inlineInitialHistory.hiddenPixiText,
+    true,
+    'classic Pixi text is hidden only while its HTML editor is active',
+  );
+  assert.equal(
+    inlineInitialHistory.inputText,
+    'Le Haricot',
+    'the entire text remains editable during partial reveal',
+  );
+  assert.equal(inlineInitialHistory.baseProgress, 40, 'inline editing does not change the text reveal value');
+  assert.ok(
+    inlineInitialHistory.field[0] > 0 && inlineInitialHistory.field[1] > 0,
+    'the inline field is visibly laid over the canvas',
+  );
+  const inlineTransformAlignment = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const objectBounds = app.renderer.getObjectScreenBounds(app.evaluatedSelected); const canvas = document.querySelector('canvas').getBoundingClientRect(); const size = app.renderer.canvasLogicalSize(); const field = document.querySelector('.inline-text-editor').getBoundingClientRect(); const expected = { left: canvas.left + objectBounds.left * canvas.width / size.width, right: canvas.left + objectBounds.right * canvas.width / size.width, top: canvas.top + objectBounds.top * canvas.height / size.height, bottom: canvas.top + objectBounds.bottom * canvas.height / size.height }; return { errors: [Math.abs(field.left - expected.left), Math.abs(field.right - expected.right), Math.abs(field.top - expected.top), Math.abs(field.bottom - expected.bottom)], zoom: app.zoom, viewOffset: app.renderer.viewOffset, rotation: app.selected.rotation, scaleX: app.selected.scaleX, scaleY: app.selected.scaleY }; })()`,
+  );
+  assert.ok(inlineTransformAlignment.zoom > 1.2, 'the inline editor remains synchronized at high zoom');
+  assert.notDeepEqual(
+    [inlineTransformAlignment.viewOffset.x, inlineTransformAlignment.viewOffset.y],
+    [transformedTextSetup.offset.x, transformedTextSetup.offset.y],
+    'the inline editor remains synchronized after panning the work area',
+  );
+  assert.ok(
+    Math.max(...inlineTransformAlignment.errors) < 3,
+    `the editor follows the rotated and scaled Pixi object bounds: ${JSON.stringify(inlineTransformAlignment.errors)}`,
+  );
+  await page.command('Input.insertText', { text: ' Spatial' });
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).selected.text === 'Le Haricot Spatial'`,
+    'typing updates the model and inspector source immediately',
+  );
+  assert.equal(
+    await page.evaluate(`document.querySelector('lae-inspector-panel textarea')?.value`),
+    'Le Haricot Spatial',
+    'the inspector textarea reflects the live inline edit',
+  );
+  await clickAt('.project-name');
+  await waitForEditorState(
+    `!document.querySelector('.inline-text-editor')`,
+    'clicking outside commits and removes the temporary field',
+  );
+  assert.equal(
+    await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).selected.text`),
+    'Le Haricot Spatial',
+  );
+  const revealAfterInlineEdit = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const record = app.renderer.displayObjects.get(app.selected.id); return { progress: app.evaluatedSelected.textProgress, visibleUnits: record.textUnits.filter(unit => unit.container.visible).length }; })()`,
+  );
+  assert.equal(
+    revealAfterInlineEdit.progress,
+    40,
+    'the current reveal state is restored after inline editing',
+  );
+  assert.ok(
+    revealAfterInlineEdit.visibleUnits > 0,
+    'Pixi resumes the partial text render at the current time',
+  );
+  assert.equal(
+    await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).undoHistory.length`),
+    inlineInitialHistory.undo + 1,
+    'one complete inline edit creates exactly one global undo item',
+  );
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'Control',
+    code: 'ControlLeft',
+    modifiers: 2,
+  });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'z', code: 'KeyZ', modifiers: 2 });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'z', code: 'KeyZ', modifiers: 2 });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Control', code: 'ControlLeft' });
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).selected.text === 'Le Haricot'`,
+    'global Undo restores a committed inline edit',
+  );
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'Control',
+    code: 'ControlLeft',
+    modifiers: 2,
+  });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'y', code: 'KeyY', modifiers: 2 });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'y', code: 'KeyY', modifiers: 2 });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Control', code: 'ControlLeft' });
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).selected.text === 'Le Haricot Spatial'`,
+    'global Redo restores the committed inline edit',
+  );
+
+  const beforeCanceledEdit = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { text: app.selected.text, undo: app.undoHistory.length, x: app.selected.x, y: app.selected.y, rotation: app.selected.rotation, scaleX: app.selected.scaleX, scaleY: app.selected.scaleY, count: app.project.objects.length }; })()`,
+  );
+  const currentInlinePoint = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const bounds = app.renderer.getObjectScreenBounds(app.evaluatedSelected); const canvas = document.querySelector('canvas').getBoundingClientRect(); const size = app.renderer.canvasLogicalSize(); return { x: canvas.left + (bounds.left + bounds.right) / 2 * canvas.width / size.width, y: canvas.top + (bounds.top + bounds.bottom) / 2 * canvas.height / size.height }; })()`,
+  );
+  await doubleClickAt(currentInlinePoint);
+  await waitForEditorState(
+    `Boolean(document.querySelector('.inline-text-editor'))`,
+    'a second text double-click opens editing',
+  );
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'Control',
+    code: 'ControlLeft',
+    modifiers: 2,
+    windowsVirtualKeyCode: 17,
+    nativeVirtualKeyCode: 17,
+  });
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'a',
+    code: 'KeyA',
+    modifiers: 2,
+    windowsVirtualKeyCode: 65,
+    nativeVirtualKeyCode: 65,
+  });
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'a',
+    code: 'KeyA',
+    modifiers: 2,
+    windowsVirtualKeyCode: 65,
+    nativeVirtualKeyCode: 65,
+  });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Control', code: 'ControlLeft' });
+  assert.deepEqual(
+    await page.evaluate(
+      `(() => { const input = document.querySelector('.inline-text-editor'); return [document.activeElement === input, input.selectionStart, input.selectionEnd, input.value.length]; })()`,
+    ),
+    [true, 0, beforeCanceledEdit.text.length, beforeCanceledEdit.text.length],
+    'Ctrl+A selects all characters inside the native editor',
+  );
+  await page.command('Input.insertText', { text: 'Discard me' });
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'Control',
+    code: 'ControlLeft',
+    modifiers: 2,
+    windowsVirtualKeyCode: 17,
+    nativeVirtualKeyCode: 17,
+  });
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'z',
+    code: 'KeyZ',
+    modifiers: 2,
+    windowsVirtualKeyCode: 90,
+    nativeVirtualKeyCode: 90,
+  });
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'z',
+    code: 'KeyZ',
+    modifiers: 2,
+    windowsVirtualKeyCode: 90,
+    nativeVirtualKeyCode: 90,
+  });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Control', code: 'ControlLeft' });
+  assert.equal(
+    await page.evaluate(`document.querySelector('.inline-text-editor')?.value`),
+    beforeCanceledEdit.text,
+    'Ctrl+Z uses the textarea local editing history while an edit is active',
+  );
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'Control',
+    code: 'ControlLeft',
+    modifiers: 2,
+    windowsVirtualKeyCode: 17,
+    nativeVirtualKeyCode: 17,
+  });
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'y',
+    code: 'KeyY',
+    modifiers: 2,
+    windowsVirtualKeyCode: 89,
+    nativeVirtualKeyCode: 89,
+  });
+  await page.command('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'y',
+    code: 'KeyY',
+    modifiers: 2,
+    windowsVirtualKeyCode: 89,
+    nativeVirtualKeyCode: 89,
+  });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Control', code: 'ControlLeft' });
+  assert.equal(
+    await page.evaluate(`document.querySelector('.inline-text-editor')?.value`),
+    'Discard me',
+    'Ctrl+Y restores the local text edit without invoking global Redo',
+  );
+  await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: ' ', code: 'Space' });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: ' ', code: 'Space' });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'ArrowRight', code: 'ArrowRight' });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'ArrowRight', code: 'ArrowRight' });
+  const duringCanceledEdit = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { playing: app.playing, count: app.project.objects.length, x: app.selected.x, y: app.selected.y, rotation: app.selected.rotation, scaleX: app.selected.scaleX, scaleY: app.selected.scaleY }; })()`,
+  );
+  assert.equal(duringCanceledEdit.playing, false, 'Space remains text input and does not start playback');
+  assert.equal(
+    duringCanceledEdit.count,
+    beforeCanceledEdit.count,
+    'text input shortcuts do not delete objects',
+  );
+  assert.deepEqual(
+    [duringCanceledEdit.x, duringCanceledEdit.y],
+    [beforeCanceledEdit.x, beforeCanceledEdit.y],
+    'arrow input does not move the object',
+  );
+  assert.deepEqual(
+    [duringCanceledEdit.rotation, duringCanceledEdit.scaleX, duringCanceledEdit.scaleY],
+    [beforeCanceledEdit.rotation, beforeCanceledEdit.scaleX, beforeCanceledEdit.scaleY],
+    'inline text editing shortcuts do not change rotation or scale',
+  );
+  await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape' });
+  await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape' });
+  await waitForEditorState(
+    `!document.querySelector('.inline-text-editor') && window.ng.getComponent(document.querySelector('lae-root')).selected.text === ${JSON.stringify(beforeCanceledEdit.text)}`,
+    'Escape restores the exact content and removes the inline editor',
+  );
+  assert.equal(
+    await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).undoHistory.length`),
+    beforeCanceledEdit.undo,
+    'canceling an inline edit creates no history entry',
   );
 
   console.log(

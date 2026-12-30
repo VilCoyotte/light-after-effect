@@ -693,6 +693,11 @@
     "unavailable": "indisponible",
     "close": "Fermer le diagnostic des performances"
   },
+  "textEditing": {
+    "label": "Modifier le texte",
+    "canvasHint": "Double-cliquez sur un texte pour le modifier directement",
+    "pathMultiline": "Le texte sur trajectoire est monoligne ; les retours à la ligne sont conservés et affichés avec le rendu multiligne actuel."
+  },
   "textPath": {
     "section": "Texte sur une trajectoire",
     "selectHint": "Cliquez sur un tracé dans la scène ou choisissez-le dans les calques.",

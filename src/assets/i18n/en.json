@@ -693,6 +693,11 @@
     "unavailable": "unavailable",
     "close": "Close performance diagnostics"
   },
+  "textEditing": {
+    "label": "Edit text",
+    "canvasHint": "Double-click text to edit it directly",
+    "pathMultiline": "Text on Path is single-line; line breaks are preserved and shown using the current multiline fallback."
+  },
   "textPath": {
     "section": "Text on Path",
     "selectHint": "Click a path in the canvas or choose one from the layers.",

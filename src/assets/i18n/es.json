@@ -693,6 +693,11 @@
     "unavailable": "no disponible",
     "close": "Cerrar el diagnóstico de rendimiento"
   },
+  "textEditing": {
+    "label": "Editar texto",
+    "canvasHint": "Haz doble clic en el texto para editarlo directamente",
+    "pathMultiline": "El texto sobre trazado es de una sola línea; los saltos se conservan y se muestran con el comportamiento multilínea actual."
+  },
   "textPath": {
     "section": "Texto en una trayectoria",
     "selectHint": "Haz clic en un trazado del lienzo o elígelo en las capas.",

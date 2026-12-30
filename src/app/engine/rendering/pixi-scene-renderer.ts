@@ -93,6 +93,7 @@ export class PixiSceneRenderer {
   private selectionMarquee?: { left: number; top: number; right: number; bottom: number };
   private pivotEditing = false;
   private pointEditing = false;
+  private textEditingObjectId: string | null = null;
   private drawingPreview?: DrawingPreview;
   private currentScene: readonly SceneObject[] = [];
   private editingGroupId: string | null = null;
@@ -270,6 +271,58 @@ export class PixiSceneRenderer {
       top: Math.min(...corners.map((point) => point.y)),
       right: Math.max(...corners.map((point) => point.x)),
       bottom: Math.max(...corners.map((point) => point.y)),
+    };
+  }
+
+  setTextEditingObjectId(id: string | null): void {
+    this.textEditingObjectId = id;
+  }
+
+  textEditingTransform(
+    id: string,
+  ): { a: number; b: number; c: number; d: number; tx: number; ty: number } | undefined {
+    const record = this.displayObjects.get(id);
+    if (!record) return undefined;
+    const matrix = record.container.worldTransform;
+    return { a: matrix.a, b: matrix.b, c: matrix.c, d: matrix.d, tx: matrix.tx, ty: matrix.ty };
+  }
+
+  canvasLogicalSize(): { width: number; height: number } {
+    const screen = this.app?.renderer.screen;
+    return { width: screen?.width ?? 0, height: screen?.height ?? 0 };
+  }
+
+  textObjectAt(project: Project, time: number, x: number, y: number): SceneObject | undefined {
+    return evaluateScene(project, time)
+      .reverse()
+      .find((object) => {
+        if (object.kind !== 'text' || !object.visible || object.opacity <= 0) return false;
+        if (object.textPathTargetId) {
+          const bounds = this.textPathScreenBounds(object.id);
+          return (
+            !!bounds &&
+            x >= bounds.left - 8 &&
+            x <= bounds.right + 8 &&
+            y >= bounds.top - 8 &&
+            y <= bounds.bottom + 8
+          );
+        }
+        const bounds = this.getObjectScreenBounds(object);
+        return x >= bounds.left && x <= bounds.right && y >= bounds.top && y <= bounds.bottom;
+      });
+  }
+
+  textPathScreenBounds(id: string): { left: number; top: number; right: number; bottom: number } | undefined {
+    const glyphs = this.displayObjects.get(id)?.textPathGlyphs ?? [];
+    const visibleBounds = glyphs
+      .filter((glyph) => glyph.container.visible)
+      .map((glyph) => glyph.container.getBounds());
+    if (visibleBounds.length === 0) return undefined;
+    return {
+      left: Math.min(...visibleBounds.map((bounds) => bounds.x)),
+      top: Math.min(...visibleBounds.map((bounds) => bounds.y)),
+      right: Math.max(...visibleBounds.map((bounds) => bounds.x + bounds.width)),
+      bottom: Math.max(...visibleBounds.map((bounds) => bounds.y + bounds.height)),
     };
   }
 
@@ -483,9 +536,13 @@ export class PixiSceneRenderer {
         object.id !== this.editingGroupId &&
         !this.isDescendantOf(object, this.editingGroupId);
       const updateStarted = measure ? performance.now() : 0;
+      const displayedObject =
+        object.id === this.textEditingObjectId ? { ...object, textProgress: 100 } : object;
       this.updateDisplayObject(
         record,
-        outsideEditingContext ? { ...object, opacity: object.opacity * 0.25 } : object,
+        outsideEditingContext
+          ? { ...displayedObject, opacity: displayedObject.opacity * 0.25 }
+          : displayedObject,
       );
       renderedRecords.push(record);
       if (measure) {
@@ -513,7 +570,8 @@ export class PixiSceneRenderer {
     const selected = evaluated.filter(
       (object) => selectedSet.has(object.id) && !this.hasSelectedAncestor(object, selectedSet),
     );
-    if (selected.length > 1 || selected[0]?.kind === 'group') this.drawCollectiveSelection(selected);
+    if (this.textEditingObjectId) this.drawSelection(undefined, null);
+    else if (selected.length > 1 || selected[0]?.kind === 'group') this.drawCollectiveSelection(selected);
     else this.drawSelection(selected[0]?.visible ? selected[0] : undefined, selectedGeometryPointId);
     const selectedPathId =
       selected.find((object) => object.pathTargetId)?.pathTargetId ??
@@ -969,6 +1027,7 @@ export class PixiSceneRenderer {
       }
       this.clearTextPathGlyphs(record);
       this.updateTextUnits(record, object);
+      if (object.id === this.textEditingObjectId) record.text.visible = false;
     } else if (record.sprite) {
       record.sprite.width = object.width;
       record.sprite.height = object.height;

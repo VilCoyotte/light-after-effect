@@ -305,6 +305,15 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private last = 0;
   private interaction: CanvasInteraction | null = null;
   private readonly renderer = new PixiSceneRenderer();
+  private textEditSession?: {
+    objectId: string;
+    initialText: string;
+    isTextPath: boolean;
+    composing: boolean;
+  };
+  private textEditElement?: HTMLTextAreaElement;
+  private textEditStatus?: HTMLDivElement;
+  private textEditListeners?: AbortController;
   private readonly projectFiles = inject(ProjectFileService);
   readonly i18n = inject(I18nService);
   private readonly visibleObjectCountFormatters = new Map<string, Intl.NumberFormat>();
@@ -1234,6 +1243,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.loopFrame();
   }
   ngOnDestroy() {
+    this.finishTextEditing(false);
     cancelAnimationFrame(this.raf);
     this.listenerController.abort();
     this.nativeMenuActionCleanup?.();
@@ -1243,6 +1253,16 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.renderer.destroy();
   }
   private bindShortcuts(): void {
+    document.addEventListener(
+      'pointerdown',
+      (event) => {
+        const target = event.target;
+        if (this.textEditSession && !(target instanceof Node && this.textEditElement?.contains(target))) {
+          this.finishTextEditing(true);
+        }
+      },
+      { capture: true, signal: this.listenerController.signal },
+    );
     window.addEventListener(
       'resize',
       () => {
@@ -1294,6 +1314,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     document.addEventListener(
       'keydown',
       (event) => {
+        if (this.textEditSession) return;
         if (event.key === 'Escape' && (this.helpMenuOpen || this.viewMenuOpen)) {
           event.preventDefault();
           this.helpMenuOpen = false;
@@ -1485,6 +1506,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     document.addEventListener(
       'keyup',
       (event) => {
+        if (this.textEditSession) return;
         if (event.code === this.keyboardNudgeCode) this.finishKeyboardNudge();
         if (event.code !== 'Space') return;
         this.spacePressed = false;
@@ -1696,7 +1718,171 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       this.selectedManualGuideId,
     );
     this.renderer.render(this.project, this.time, this.selectedGeometryPointId, playbackIntervalMs);
+    this.updateTextEditingPosition();
   }
+
+  private beginTextEditing(objectId: string): void {
+    const object = this.project.objects.find((item) => item.id === objectId);
+    if (!object || object.kind !== 'text') return;
+    this.finishTextEditing(true);
+    this.setObjectSelection([objectId], objectId);
+    this.selectedActionId = null;
+    this.selectedKeyframeId = null;
+    this.beginHistoryTransaction();
+    const session = {
+      objectId,
+      initialText: object.text,
+      isTextPath: !!object.textPathTargetId,
+      composing: false,
+    };
+    this.textEditSession = session;
+    this.renderer.setTextEditingObjectId(objectId);
+    const listeners = new AbortController();
+    this.textEditListeners = listeners;
+    const input = document.createElement('textarea');
+    input.className = 'inline-text-editor';
+    input.value = object.text;
+    input.spellcheck = false;
+    input.wrap = 'soft';
+    input.setAttribute('aria-label', this.i18n.translate('textEditing.label'));
+    input.style.fontFamily = object.fontFamily || 'Arial';
+    input.style.fontSize = `${Math.max(18, object.height * 0.58)}px`;
+    input.style.fontWeight = '700';
+    input.style.color = object.color;
+    input.style.textAlign = 'center';
+    input.style.lineHeight = '1.2';
+    input.style.width = `${Math.max(1, object.width)}px`;
+    input.style.height = `${Math.max(1, object.height, input.scrollHeight)}px`;
+    input.style.whiteSpace = 'pre-wrap';
+    input.style.overflow = 'hidden';
+    this.textEditElement = input;
+    this.stageHolderRef.nativeElement.append(input);
+    if (session.isTextPath) {
+      const status = document.createElement('div');
+      status.className = 'inline-text-edit-status';
+      status.setAttribute('aria-live', 'polite');
+      this.textEditStatus = status;
+      this.stageHolderRef.nativeElement.append(status);
+    }
+    input.addEventListener('compositionstart', () => (session.composing = true), {
+      signal: listeners.signal,
+    });
+    input.addEventListener(
+      'compositionend',
+      () => {
+        session.composing = false;
+        this.updateTextEditValue();
+      },
+      { signal: listeners.signal },
+    );
+    input.addEventListener('input', () => this.updateTextEditValue(), { signal: listeners.signal });
+    input.addEventListener(
+      'keydown',
+      (event) => {
+        event.stopPropagation();
+        if (session.composing || event.isComposing) return;
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          this.finishTextEditing(false);
+        } else if (event.key === 'Enter' && (session.isTextPath || event.ctrlKey || event.metaKey)) {
+          event.preventDefault();
+          this.finishTextEditing(true);
+        }
+      },
+      { signal: listeners.signal },
+    );
+    input.addEventListener('keyup', (event) => event.stopPropagation(), { signal: listeners.signal });
+    input.addEventListener('blur', () => this.finishTextEditing(true), { signal: listeners.signal });
+    this.render();
+    this.changeDetector.detectChanges();
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(input.value.length, input.value.length);
+  }
+
+  private updateTextEditValue(): void {
+    const session = this.textEditSession;
+    const input = this.textEditElement;
+    if (!session || !input || session.composing) return;
+    const object = this.project.objects.find((item) => item.id === session.objectId);
+    if (!object || object.kind !== 'text') {
+      this.finishTextEditing(false);
+      return;
+    }
+    object.text = input.value;
+    if (this.textEditStatus) {
+      this.textEditStatus.textContent = /[\r\n]/u.test(input.value)
+        ? this.i18n.translate('textEditing.pathMultiline')
+        : '';
+    }
+    this.render();
+    this.changeDetector.detectChanges();
+  }
+
+  private finishTextEditing(commit: boolean): void {
+    const session = this.textEditSession;
+    if (!session) return;
+    const object = this.project.objects.find((item) => item.id === session.objectId);
+    if (!commit && object?.kind === 'text') object.text = session.initialText;
+    const changed = commit && object?.kind === 'text' && object.text !== session.initialText;
+    this.textEditSession = undefined;
+    this.textEditListeners?.abort();
+    this.textEditListeners = undefined;
+    this.textEditElement?.remove();
+    this.textEditElement = undefined;
+    this.textEditStatus?.remove();
+    this.textEditStatus = undefined;
+    this.renderer.setTextEditingObjectId(null);
+    if (changed) this.changed();
+    else this.render();
+    this.endHistoryTransaction();
+    this.changeDetector.detectChanges();
+  }
+
+  private updateTextEditingPosition(): void {
+    const session = this.textEditSession;
+    const input = this.textEditElement;
+    if (!session || !input) return;
+    const object = this.project.objects.find((item) => item.id === session.objectId);
+    if (!object || object.kind !== 'text') {
+      this.finishTextEditing(false);
+      return;
+    }
+    const canvasRect = this.canvasRef.nativeElement.getBoundingClientRect();
+    const holderRect = this.stageHolderRef.nativeElement.getBoundingClientRect();
+    const logical = this.renderer.canvasLogicalSize();
+    if (logical.width <= 0 || logical.height <= 0) return;
+    const scaleX = canvasRect.width / logical.width;
+    const scaleY = canvasRect.height / logical.height;
+    if (session.isTextPath) {
+      const bounds = this.renderer.textPathScreenBounds(session.objectId);
+      if (!bounds) return;
+      const left = canvasRect.left - holderRect.left + bounds.left * scaleX;
+      const top = canvasRect.top - holderRect.top + bounds.top * scaleY;
+      const availableWidth = Math.max(1, this.stageHolderRef.nativeElement.clientWidth - Math.max(0, left));
+      const width = Math.min(availableWidth, Math.max(bounds.right - bounds.left, input.scrollWidth));
+      input.style.position = 'absolute';
+      input.style.left = `${Math.max(0, Math.min(left, this.stageHolderRef.nativeElement.clientWidth - width))}px`;
+      input.style.top = `${Math.max(0, top - input.offsetHeight)}px`;
+      input.style.width = `${Math.max(1, width)}px`;
+      input.style.height = `${Math.max(input.scrollHeight, Math.max(1, bounds.bottom - bounds.top) * scaleY)}px`;
+      input.style.transform = 'none';
+      if (this.textEditStatus) {
+        this.textEditStatus.style.left = input.style.left;
+        this.textEditStatus.style.top = `${Number.parseFloat(input.style.top) + input.offsetHeight}px`;
+      }
+      return;
+    }
+    const matrix = this.renderer.textEditingTransform(session.objectId);
+    if (!matrix) return;
+    input.style.position = 'absolute';
+    input.style.left = '0';
+    input.style.top = '0';
+    input.style.width = `${Math.max(1, object.width)}px`;
+    input.style.height = `${Math.max(1, object.height, input.scrollHeight)}px`;
+    input.style.transformOrigin = '0 0';
+    input.style.transform = `matrix(${matrix.a * scaleX},${matrix.b * scaleY},${matrix.c * scaleX},${matrix.d * scaleY},${canvasRect.left - holderRect.left + matrix.tx * scaleX},${canvasRect.top - holderRect.top + matrix.ty * scaleY})`;
+  }
+
   private loopFrame() {
     this.raf = this.zone.runOutsideAngular(() =>
       requestAnimationFrame((now) => {
@@ -1921,6 +2107,37 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           this.pointEditMessage = '';
           this.changeDetector.detectChanges();
         });
+      },
+      { signal: this.listenerController.signal },
+    );
+    workArea.addEventListener(
+      'click',
+      (event) => {
+        if (
+          event.detail < 2 ||
+          this.textEditSession ||
+          this.shapeDrawing.tool ||
+          this.pointEditing ||
+          this.pivotEditing
+        )
+          return;
+        const rect = el.getBoundingClientRect();
+        if (
+          event.clientX < rect.left ||
+          event.clientX > rect.right ||
+          event.clientY < rect.top ||
+          event.clientY > rect.bottom
+        )
+          return;
+        const x = event.clientX - rect.left;
+        const y = event.clientY - rect.top;
+        const text =
+          this.renderer.textObjectAt(this.project, this.time, x, y) ??
+          this.renderer.pickObject(this.project, this.time, x, y, (object) => object.kind === 'text');
+        if (!text) return;
+        window.setTimeout(() => {
+          if (!this.textEditSession) this.zone.run(() => this.beginTextEditing(text.id));
+        }, 0);
       },
       { signal: this.listenerController.signal },
     );
@@ -4104,6 +4321,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   togglePlayback(): void {
+    this.finishTextEditing(true);
     if (this.pivotEditing) return;
     this.playing = !this.playing;
     this.timelinePanel?.syncPlaybackState(this.time, this.playing, this.selectedKeyframeId);
@@ -4155,6 +4373,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   async openVideoExport(): Promise<void> {
+    this.finishTextEditing(true);
     this.videoExportOpen = true;
     this.videoFileName = this.project.name;
     this.videoExportStatus = 'configuring';
@@ -4243,6 +4462,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   async exportVideo(): Promise<void> {
+    this.finishTextEditing(true);
     if (this.videoExportStatus === 'rendering' || this.videoExportStatus === 'finalizing') return;
     this.videoExportError = '';
     this.videoResult = null;
@@ -4671,6 +4891,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.imageAssignmentTarget = null;
   }
   remove(id: string) {
+    if (
+      this.textEditSession &&
+      (id === this.textEditSession.objectId || this.descendantIds(id).includes(this.textEditSession.objectId))
+    ) {
+      this.finishTextEditing(true);
+    }
     const removedIds = new Set([id, ...this.descendantIds(id)]);
     if (!this.confirmGroupRemoval(removedIds)) return;
     this.beginHistoryTransaction();
@@ -5123,6 +5349,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const roots = this.selectedHierarchyRoots(this.selectedObjectIds);
     const ids = new Set(this.hierarchyClosure(roots).map((object) => object.id));
     if (ids.size === 0) return;
+    if (this.textEditSession && ids.has(this.textEditSession.objectId)) this.finishTextEditing(true);
     if (!this.confirmGroupRemoval(ids)) return;
     this.beginHistoryTransaction();
     const evaluated = new Map(evaluateScene(this.project, this.time).map((object) => [object.id, object]));
@@ -6739,6 +6966,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   newProject(): boolean {
+    this.finishTextEditing(true);
     if (this.tutorial.active()) this.exitTutorial();
     if (this.dirty && !confirm(this.i18n.translate('project.unsaved'))) return false;
     this.setPointEditing(false);
@@ -6757,6 +6985,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     return true;
   }
   async open(): Promise<boolean> {
+    this.finishTextEditing(true);
     if (this.tutorial.active()) this.exitTutorial();
     if (this.dirty && !confirm(this.i18n.translate('project.unsaved'))) return false;
     try {
@@ -6789,6 +7018,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     }
   }
   async save() {
+    this.finishTextEditing(true);
     try {
       if (await this.projectFiles.saveProject(this.project)) {
         this.dirty = false;
@@ -6872,6 +7102,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     }
   }
   async exportPng() {
+    this.finishTextEditing(true);
     const was = this.playing;
     this.playing = false;
     this.render();

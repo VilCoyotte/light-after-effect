@@ -330,7 +330,7 @@
           title="{{ 'precision.createVerticalGuide' | translate }}"
         ></div>
         <div class="checker">
-          <canvas #canvas></canvas>
+          <canvas #canvas [attr.title]="'textEditing.canvasHint' | translate"></canvas>
           <div class="empty-hint" *ngIf="!hasRenderableObjects">
             {{ 'project.noObjects' | translate }}
           </div>

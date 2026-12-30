@@ -490,6 +490,33 @@ lae-timeline-panel {
   object-fit: contain;
   display: block;
 }
+.inline-text-editor {
+  z-index: 4;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border: 1px solid rgb(139 117 255 / 90%);
+  border-radius: 2px;
+  outline: 1px solid rgb(20 20 24 / 60%);
+  background: rgb(25 24 31 / 14%);
+  caret-color: #fff;
+  resize: none;
+  overflow: hidden;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  z-index: 4;
+}
+.inline-text-edit-status {
+  position: absolute;
+  z-index: 5;
+  max-width: min(420px, 100%);
+  padding: 4px 7px;
+  border-radius: 4px;
+  background: #2a2520;
+  color: #ffd39e;
+  font-size: 11px;
+  pointer-events: none;
+}
 .empty-hint {
   position: absolute;
   color: #8f90a0;
