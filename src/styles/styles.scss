@@ -525,14 +525,77 @@ lae-timeline-panel {
 
 .precision-align-buttons {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 4px;
+  gap: 6px;
 }
 
-.precision-align-buttons button {
-  min-width: 0;
-  padding: 5px 3px;
+.precision-command-group {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
 }
+
+.distribution-commands {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.precision-command-group button {
+  display: grid;
+  min-width: 0;
+  min-height: 36px;
+  padding: 3px;
+  place-items: center;
+}
+
+.precision-command-group svg {
+  display: block;
+  width: 22px;
+  height: 22px;
+  overflow: visible;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.precision-command-group .alignment-guide {
+  stroke: #f0ad55;
+  stroke-width: 2.6;
+  stroke-dasharray: 2.5 2;
+}
+
+.precision-command-group .distribution-guide {
+  stroke: #78d9cd;
+  stroke-width: 1.8;
+}
+
+.distribution-commands button {
+  border-color: #347b78;
+}
+
+.precision-command-group button:focus-visible {
+  outline: 2px solid #78d9cd;
+  outline-offset: 1px;
+}
+
+.precision-command-group button:disabled {
+  opacity: 0.4;
+}
+
+.precision-command-group button:disabled svg {
+  stroke: currentColor;
+}
+
+.precision-command-group button:disabled .alignment-guide {
+  stroke: #f0ad55;
+}
+
+.precision-command-group button:disabled .distribution-guide {
+  stroke: #78d9cd;
+}
+
 .vector-style .style-toggle {
   display: flex;
   align-items: center;

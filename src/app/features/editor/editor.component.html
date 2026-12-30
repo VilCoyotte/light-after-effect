@@ -118,16 +118,44 @@
       <span class="active-language">{{
         i18n.translate('settings.currentLanguage', { language: i18n.languageDisplayName(i18n.language()) })
       }}</span>
-      <div class="help-menu-control">
+    </div>
+    <nav class="app-menu-bar" [attr.aria-label]="'menu.application' | translate">
+      <div class="app-menu-control">
+        <button
+          type="button"
+          data-view-menu-button
+          [attr.aria-expanded]="viewMenuOpen"
+          aria-haspopup="menu"
+          (click)="viewMenuOpen = !viewMenuOpen; helpMenuOpen = false"
+        >
+          {{ 'menu.view' | translate }}
+        </button>
+        <div class="app-menu" *ngIf="viewMenuOpen" role="menu" [attr.aria-label]="'menu.view' | translate">
+          <button type="button" role="menuitem" data-view-action="fit" (click)="viewMenuOpen = false; fit()">
+            {{ 'tools.fit' | translate }}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-view-action="resetZoom"
+            (click)="viewMenuOpen = false; resetCanvasZoom()"
+          >
+            {{ 'tools.show100' | translate }}
+          </button>
+        </div>
+      </div>
+      <div class="app-menu-control">
         <button
           type="button"
           data-tutorial-target="help"
+          data-help-menu-button
           [attr.aria-expanded]="helpMenuOpen"
-          (click)="helpMenuOpen = !helpMenuOpen"
+          aria-haspopup="menu"
+          (click)="helpMenuOpen = !helpMenuOpen; viewMenuOpen = false"
         >
           {{ 'menu.help' | translate }}
         </button>
-        <div class="help-menu" *ngIf="helpMenuOpen" role="menu">
+        <div class="app-menu" *ngIf="helpMenuOpen" role="menu" [attr.aria-label]="'menu.help' | translate">
           <button
             type="button"
             data-help-action="tutorial"
@@ -144,17 +172,35 @@
           >
             {{ 'tutorial.menu.demo' | translate }}
           </button>
+          <button
+            type="button"
+            data-help-action="performance"
+            role="menuitem"
+            (click)="helpMenuOpen = false; togglePerformancePanel()"
+          >
+            {{ (performancePanelOpen ? 'performance.close' : 'performance.open') | translate }}
+          </button>
           <label
             ><input
+              data-startup-preference="tutorial-welcome"
               type="checkbox"
               [checked]="tutorial.welcomeEnabled()"
               (change)="setTutorialWelcomePreference($event)"
             />
             {{ 'tutorial.welcome.showAtStartup' | translate }}</label
           >
+          <label
+            ><input
+              data-startup-preference="showcase"
+              type="checkbox"
+              [checked]="loadShowcaseAtStartup"
+              (change)="setShowcaseStartupPreference($event)"
+            />
+            {{ 'settings.loadShowcaseAtStartup' | translate }}</label
+          >
         </div>
       </div>
-    </div>
+    </nav>
   </header>
   <main class="workspace">
     <lae-layers-panel
@@ -392,7 +438,7 @@
       (lifetimeEndLinkChange)="setSelectedLifetimeEndLinked($event)"
       (positionChanged)="updatePosition($event)"
       (removeObject)="remove($event)"
-      (loadDemo)="loadDemo()"
+      (loadDemo)="openShowcase()"
       (addAction)="addAction($event)"
       (addKeyframe)="addAnimationKeyframe($event)"
       (changeActionKind)="changeActionKind($event.actionId, $event.kind)"
@@ -435,7 +481,6 @@
   <lae-timeline-panel
     data-tutorial-target="timeline"
     [project]="project"
-    [time]="time"
     [playing]="playing"
     [pivotEditing]="pivotEditing"
     [loop]="loop"
@@ -830,10 +875,112 @@
     (startTutorial)="startTutorial()"
     (exploreDemo)="exploreDemoFromWelcome()"
     (exitTutorial)="exitTutorial()"
-    (keepDemo)="keepTutorialDemo()"
     (restartTutorial)="restartTutorial()"
-    (newProject)="newProjectFromTutorial()"
-    (openProject)="openProjectFromTutorial()"
-    (saveAsProject)="saveTutorialDemoAs()"
   />
+  <section *ngIf="performancePanelOpen" class="performance-panel" aria-live="off">
+    <header>
+      <strong>{{ 'performance.title' | translate }}</strong>
+      <button type="button" (click)="togglePerformancePanel()" [attr.aria-label]="'common.close' | translate">
+        ×
+      </button>
+    </header>
+    <div
+      class="performance-status"
+      [class.warning]="performanceSnapshot && performanceSnapshot.fps < performanceSnapshot.targetFps * 0.9"
+    >
+      {{
+        performanceSnapshot?.running
+          ? ('performance.measuring' | translate)
+          : ('performance.stopped' | translate)
+      }}
+    </div>
+    <div class="performance-grid" *ngIf="performanceSnapshot as stats">
+      <span
+        >{{ 'performance.fps' | translate }}
+        <b>{{ stats.fps | number: '1.1-1' }} / {{ stats.targetFps }}</b></span
+      >
+      <span
+        >{{ 'performance.interval' | translate }} <b>{{ stats.meanIntervalMs | number: '1.1-1' }} ms</b></span
+      >
+      <span
+        >{{ 'performance.p95' | translate }} <b>{{ stats.p95IntervalMs | number: '1.1-1' }} ms</b></span
+      >
+      <span
+        >{{ 'performance.maximum' | translate }} <b>{{ stats.maxIntervalMs | number: '1.1-1' }} ms</b></span
+      >
+      <span
+        >{{ 'performance.overBudget' | translate }} <b>{{ stats.overBudget }}</b></span
+      >
+      <span
+        >{{ 'performance.skippedEstimate' | translate }} <b>{{ stats.estimatedSkippedFrames }}</b></span
+      >
+      <span
+        >{{ 'performance.objects' | translate }}
+        <b>{{ formatVisibleObjectCount(stats.visibleCount) }} / {{ stats.objectCount }}</b></span
+      >
+      <span
+        >{{ 'performance.animatedGroups' | translate }}
+        <b>{{ stats.animatedCount }} / {{ stats.groupCount }}</b></span
+      >
+      <span
+        >{{ 'performance.evaluation' | translate }}
+        <b>{{ stats.meanEvaluationMs | number: '1.2-2' }} ms</b></span
+      >
+      <span
+        >{{ 'performance.sync' | translate }}
+        <b>{{ stats.meanSynchronizationMs | number: '1.2-2' }} ms</b></span
+      >
+      <span
+        >{{ 'performance.geometry' | translate }} <b>{{ stats.meanGeometryMs | number: '1.2-2' }} ms</b></span
+      >
+      <span
+        >{{ 'performance.text' | translate }} <b>{{ stats.meanTextMs | number: '1.2-2' }} ms</b></span
+      >
+      <span
+        >{{ 'performance.renderCpu' | translate }}
+        <b>{{ stats.meanRenderCpuMs | number: '1.2-2' }} ms</b></span
+      >
+      <span
+        >{{ 'performance.overlays' | translate }} <b>{{ stats.meanOverlayMs | number: '1.2-2' }} ms</b></span
+      >
+      <span
+        >{{ 'performance.angularTimeline' | translate }}
+        <b>{{ stats.meanAngularTimelineMs | number: '1.2-2' }} ms</b></span
+      >
+      <span
+        >{{ 'performance.geometryRedraws' | translate }}
+        <b>{{ stats.geometryRebuildsPerFrame | number: '1.1-1' }} / frame</b></span
+      >
+      <span
+        >{{ 'performance.createdDestroyed' | translate }}
+        <b
+          >{{ stats.createdPerFrame | number: '1.1-1' }} / {{ stats.destroyedPerFrame | number: '1.1-1' }}</b
+        ></span
+      >
+      <span
+        >{{ 'performance.memory' | translate }}
+        <b>{{
+          stats.memoryUsedMb === null
+            ? ('performance.unavailable' | translate)
+            : (stats.memoryUsedMb | number: '1.1-1') +
+              ' MB (' +
+              (stats.memoryChangeMb | number: '1.1-1') +
+              ')'
+        }}</b></span
+      >
+    </div>
+    <small>{{ 'performance.phaseNote' | translate }}</small>
+    <footer>
+      <button *ngIf="!performanceSnapshot?.running" type="button" (click)="startPerformanceMeasurement()">
+        {{ 'performance.start' | translate }}
+      </button>
+      <button *ngIf="performanceSnapshot?.running" type="button" (click)="stopPerformanceMeasurement()">
+        {{ 'performance.stop' | translate }}
+      </button>
+      <button type="button" (click)="resetPerformanceMeasurement()">
+        {{ 'performance.reset' | translate }}
+      </button>
+      <button type="button" (click)="copyPerformanceReport()">{{ 'performance.copy' | translate }}</button>
+    </footer>
+  </section>
 </div>

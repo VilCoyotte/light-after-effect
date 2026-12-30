@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('lae', {
   getSystemLanguages: () => ipcRenderer.invoke('app:system-languages'),
+  getPerformanceInfo: () => ipcRenderer.invoke('app:performance-info'),
   setLanguagePreference: (preference) => ipcRenderer.invoke('app:set-language-preference', preference),
   onMenuAction: (listener) => {
     const handler = (_event, action) => listener(action);

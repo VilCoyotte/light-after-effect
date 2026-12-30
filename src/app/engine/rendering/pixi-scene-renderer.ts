@@ -5,6 +5,7 @@ import {
   Container,
   Graphics,
   Rectangle,
+  RendererType,
   Sprite,
   Text as PixiText,
   TextStyle,
@@ -17,6 +18,7 @@ import { localPointToWorld, pivotLocal, pivotWorld, worldPointToLocal } from './
 import { visibleStrokePath } from './stroke-geometry';
 import { segmentTextUnits, textUnitProgress, textUnitRanks } from './text-unit-layout';
 import { DEFAULT_TEXT_ANIMATION_SETTINGS } from '../../core/models/project.model';
+import type { PerformanceFrameInput } from '../../core/services/performance-diagnostics';
 
 type DisplayRecord = {
   kind: SceneObject['kind'];
@@ -79,6 +81,51 @@ export class PixiSceneRenderer {
   private smartGuideLines: Array<{ x1: number; y1: number; x2: number; y2: number }> = [];
   private manualGuides: readonly PrecisionGuide[] = [];
   private selectedManualGuideId: string | null = null;
+  private performanceRecorder?: (frame: PerformanceFrameInput, targetFps: number) => void;
+  private performanceEnabled = false;
+  private tickerCallbackCount = 0;
+  private readonly countTickerCallback = (): void => {
+    this.tickerCallbackCount++;
+  };
+
+  setPerformanceRecorder(
+    recorder: ((frame: PerformanceFrameInput, targetFps: number) => void) | undefined,
+    enabled: boolean,
+  ): void {
+    this.performanceRecorder = recorder;
+    const ticker = this.app?.ticker;
+    if (enabled && !this.performanceEnabled) ticker?.add(this.countTickerCallback);
+    if (!enabled && this.performanceEnabled) ticker?.remove(this.countTickerCallback);
+    this.performanceEnabled = enabled;
+  }
+
+  resetPerformanceCounters(): void {
+    this.tickerCallbackCount = 0;
+  }
+
+  get pixiTickerCallbackCount(): number {
+    return this.tickerCallbackCount;
+  }
+
+  get version(): string {
+    return '8.23.0';
+  }
+
+  get backend(): string {
+    const type = this.app?.renderer.type;
+    return type === RendererType.WEBGL
+      ? 'WebGL'
+      : type === RendererType.WEBGPU
+        ? 'WebGPU'
+        : type === RendererType.CANVAS
+          ? 'Canvas'
+          : 'unavailable';
+  }
+
+  get bufferSize(): string {
+    const view = this.app?.canvas;
+    return view ? `${view.width}x${view.height}` : 'unavailable';
+  }
 
   async initialize(canvas: HTMLCanvasElement): Promise<void> {
     this.app = new Application();
@@ -89,6 +136,7 @@ export class PixiSceneRenderer {
       autoDensity: true,
       resolution: window.devicePixelRatio || 1,
     });
+    if (this.performanceEnabled) this.app.ticker.add(this.countTickerCallback);
     this.app.stage.addChild(
       this.root,
       this.selectionOverlay,
@@ -355,9 +403,25 @@ export class PixiSceneRenderer {
     this.drawingPreview = preview;
   }
 
-  render(project: Project, time: number, selectedGeometryPointId: string | null = null): void {
+  render(
+    project: Project,
+    time: number,
+    selectedGeometryPointId: string | null = null,
+    playbackIntervalMs = 0,
+  ): void {
     if (!this.app) return;
+    const measure = this.performanceEnabled && playbackIntervalMs > 0;
+    let evaluationMs = 0;
+    let geometryMs = 0;
+    let textMs = 0;
+    let created = 0;
+    let destroyed = 0;
+    let hierarchyChanges = 0;
+    let visibleCount = 0;
+    let geometryRebuilds = 0;
+    const evaluatedAt = measure ? performance.now() : 0;
     const evaluated = evaluateScene(project, time);
+    if (measure) evaluationMs = performance.now() - evaluatedAt;
     this.currentScene = evaluated;
     const activeIds = new Set(
       project.objects.filter((object) => object.kind !== 'empty').map((object) => object.id),
@@ -367,27 +431,51 @@ export class PixiSceneRenderer {
       if (activeIds.has(id)) continue;
       record.container.destroy({ children: true });
       this.displayObjects.delete(id);
+      if (measure) destroyed++;
     }
 
+    const oldChildCount = measure ? this.root.children.length : 0;
     this.root.removeChildren();
+    if (measure) hierarchyChanges += oldChildCount;
     this.updateCompositionBackground(project);
     this.root.addChild(this.compositionBackground);
     this.drawGrid();
     this.root.addChild(this.gridOverlay);
     for (const object of evaluated) {
       if (!object.visible || object.kind === 'empty' || object.kind === 'group') continue;
+      if (measure) visibleCount++;
+      const previousRecord = measure ? this.displayObjects.get(object.id) : undefined;
+      const recordNeedsReplacement =
+        measure &&
+        previousRecord !== undefined &&
+        (previousRecord.kind !== object.kind ||
+          (object.kind === 'image' && previousRecord.imageSrc !== object.src));
       const record = this.getRecord(object);
       if (!record) continue;
+      if (measure && (!previousRecord || recordNeedsReplacement)) created++;
+      if (measure && recordNeedsReplacement) destroyed++;
       const outsideEditingContext =
         this.editingGroupId !== null &&
         object.id !== this.editingGroupId &&
         !this.isDescendantOf(object, this.editingGroupId);
+      const updateStarted = measure ? performance.now() : 0;
       this.updateDisplayObject(
         record,
         outsideEditingContext ? { ...object, opacity: object.opacity * 0.25 } : object,
       );
+      if (measure) {
+        const updateMs = performance.now() - updateStarted;
+        // These include the renderer's property synchronization for each corresponding display kind.
+        if (record.graphic) {
+          geometryMs += updateMs;
+          geometryRebuilds++;
+        }
+        if (record.text) textMs += updateMs;
+      }
       this.root.addChild(record.container);
+      if (measure) hierarchyChanges++;
     }
+    const overlayStarted = measure ? performance.now() : 0;
     const selectedSet = new Set(this.selectedIds);
     const selected = evaluated.filter(
       (object) => selectedSet.has(object.id) && !this.hasSelectedAncestor(object, selectedSet),
@@ -397,7 +485,43 @@ export class PixiSceneRenderer {
     this.drawSelectionMarquee();
     this.drawDrawingPreview();
     this.drawPrecisionGuides();
+    const overlayMs = measure ? performance.now() - overlayStarted : 0;
+    const renderStarted = measure ? performance.now() : 0;
     this.app.renderer.render(this.app.stage);
+    if (measure && this.performanceRecorder) {
+      const renderCpuMs = performance.now() - renderStarted;
+      let objectCount = 0;
+      let groupCount = 0;
+      let animatedCount = 0;
+      for (const object of project.objects) {
+        if (object.kind === 'empty') continue;
+        objectCount++;
+        if (object.kind === 'group') groupCount++;
+        if (project.actions.some((action) => action.target === object.id)) animatedCount++;
+      }
+      this.performanceRecorder(
+        {
+          intervalMs: playbackIntervalMs,
+          evaluationMs,
+          synchronizationMs: Math.max(0, renderStarted - evaluatedAt - evaluationMs - overlayMs),
+          geometryMs,
+          textMs,
+          renderCpuMs,
+          overlayMs,
+          angularTimelineMs: 0,
+          objectCount,
+          visibleCount,
+          animatedCount,
+          groupCount,
+          created,
+          destroyed,
+          geometryRebuilds,
+          hierarchyChanges,
+          compositionTime: time,
+        },
+        project.fps,
+      );
+    }
   }
 
   private drawGrid(): void {
@@ -710,6 +834,9 @@ export class PixiSceneRenderer {
   }
 
   destroy(): void {
+    if (this.performanceEnabled) this.app?.ticker?.remove(this.countTickerCallback);
+    this.performanceEnabled = false;
+    this.performanceRecorder = undefined;
     this.pointLabels.forEach((label) => label.destroy());
     this.pointLabels.clear();
     this.app?.destroy(true);

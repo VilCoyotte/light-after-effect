@@ -96,6 +96,10 @@ function updateApplicationMenu(window) {
           label: textFor(currentLanguage, 'tutorial.menu.demo'),
           click: () => window.webContents.send('menu:action', 'demo'),
         },
+        {
+          label: textFor(currentLanguage, 'performance.open'),
+          click: () => window.webContents.send('menu:action', 'performanceDiagnostics'),
+        },
       ],
     },
     {

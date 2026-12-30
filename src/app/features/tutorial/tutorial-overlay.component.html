@@ -49,7 +49,6 @@
       <div class="progress-track"><span [style.width.%]="tutorial.progress() * 100"></span></div>
       <h2 id="tutorial-step-title">{{ step.titleKey | translate }}</h2>
       <p>{{ step.bodyKey | translate }}</p>
-      <p class="validated" *ngIf="tutorial.actionValidated()">{{ 'tutorial.actionComplete' | translate }}</p>
       <div class="tutorial-actions step-actions">
         <button
           type="button"
@@ -59,33 +58,8 @@
         >
           {{ 'tutorial.previous' | translate }}
         </button>
-        <button
-          class="primary"
-          type="button"
-          data-tutorial-action="next"
-          *ngIf="step.kind !== 'guided' || tutorial.actionValidated()"
-          (click)="next()"
-        >
+        <button class="primary" type="button" data-tutorial-action="next" (click)="next()">
           {{ 'tutorial.next' | translate }}
-        </button>
-        <button
-          type="button"
-          data-tutorial-action="retry"
-          *ngIf="step.kind === 'guided' && !tutorial.actionValidated()"
-          (click)="retry()"
-        >
-          {{ 'tutorial.retry' | translate }}
-        </button>
-        <button
-          type="button"
-          data-tutorial-action="replay"
-          *ngIf="step.kind === 'demonstration'"
-          (click)="replay()"
-        >
-          {{ 'tutorial.replay' | translate }}
-        </button>
-        <button type="button" data-tutorial-action="skip" (click)="tutorial.skipStep()">
-          {{ 'tutorial.skip' | translate }}
         </button>
         <button type="button" data-tutorial-action="quit" (click)="exitTutorial.emit()">
           {{ 'tutorial.quit' | translate }}
@@ -104,22 +78,12 @@
     <h2>{{ 'tutorial.conclusion.title' | translate }}</h2>
     <p>{{ 'tutorial.conclusion.body' | translate }}</p>
     <div class="tutorial-actions">
-      <button class="primary" type="button" (click)="keepDemo.emit()">
-        {{ 'tutorial.conclusion.explore' | translate }}
-      </button>
       <button type="button" (click)="restartTutorial.emit()">
         {{ 'tutorial.conclusion.restart' | translate }}
       </button>
-      <button type="button" (click)="newProject.emit()">
-        {{ 'tutorial.conclusion.newProject' | translate }}
+      <button class="primary" type="button" data-tutorial-action="finish" (click)="exitTutorial.emit()">
+        {{ 'tutorial.conclusion.finish' | translate }}
       </button>
-      <button type="button" (click)="openProject.emit()">
-        {{ 'tutorial.conclusion.openProject' | translate }}
-      </button>
-      <button type="button" (click)="saveAsProject.emit()">
-        {{ 'tutorial.conclusion.saveAs' | translate }}
-      </button>
-      <button type="button" (click)="exitTutorial.emit()">{{ 'tutorial.quit' | translate }}</button>
     </div>
     <label class="preference"
       ><input

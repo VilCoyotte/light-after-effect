@@ -1,4 +1,4 @@
-const { ipcMain, dialog } = require('electron');
+const { app, ipcMain, dialog } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
@@ -10,6 +10,27 @@ function registerDesktopIpc(window, languageApi) {
     if (!['auto', 'en', 'fr', 'es'].includes(preference)) return false;
     languageApi.setLanguagePreference(preference);
     return true;
+  });
+  ipcMain.handle('app:performance-info', async () => {
+    try {
+      const [featureStatus, basicInfo] = await Promise.all([
+        app.getGPUFeatureStatus(),
+        app.getGPUInfo('basic'),
+      ]);
+      const safeInfo = basicInfo && typeof basicInfo === 'object' ? basicInfo : {};
+      const devices = Array.isArray(safeInfo.gpuDevice)
+        ? safeInfo.gpuDevice.map((device) => ({
+            vendorId: typeof device.vendorId === 'number' ? device.vendorId : undefined,
+            deviceId: typeof device.deviceId === 'number' ? device.deviceId : undefined,
+            vendorString: typeof device.vendorString === 'string' ? device.vendorString : undefined,
+            deviceString: typeof device.deviceString === 'string' ? device.deviceString : undefined,
+            driverVersion: typeof device.driverVersion === 'string' ? device.driverVersion : undefined,
+          }))
+        : [];
+      return { electronVersion: process.versions.electron, featureStatus, devices };
+    } catch {
+      return { electronVersion: process.versions.electron, unavailable: true };
+    }
   });
   const videoExport = new VideoExportService();
   ipcMain.handle('project:open', async () => {

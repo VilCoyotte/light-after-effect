@@ -28,11 +28,7 @@ export class TutorialOverlayComponent implements OnDestroy {
   @Output() readonly startTutorial = new EventEmitter<void>();
   @Output() readonly exploreDemo = new EventEmitter<void>();
   @Output() readonly exitTutorial = new EventEmitter<void>();
-  @Output() readonly keepDemo = new EventEmitter<void>();
   @Output() readonly restartTutorial = new EventEmitter<void>();
-  @Output() readonly newProject = new EventEmitter<void>();
-  @Output() readonly openProject = new EventEmitter<void>();
-  @Output() readonly saveAsProject = new EventEmitter<void>();
   popupStyle: Record<string, string> = {};
   focusStyle: Record<string, string> = {};
   dontShowAgain = false;
@@ -137,13 +133,6 @@ export class TutorialOverlayComponent implements OnDestroy {
     this.tutorial.previous();
     this.updatePosition();
   }
-  retry(): void {
-    this.tutorial.retry();
-  }
-  replay(): void {
-    this.tutorial.replay();
-  }
-
   get chapterProgress(): string {
     const step = this.tutorial.step();
     if (!step) return '';

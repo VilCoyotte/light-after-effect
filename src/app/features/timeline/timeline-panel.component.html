@@ -4,7 +4,7 @@
     <button title="{{ 'animation.previous' | translate }}" (click)="seekTime.emit(time - 1 / project.fps)">
       ◂
     </button>
-    <button class="play" (click)="togglePlayback.emit()">{{ playing ? 'Ⅱ' : '▶' }}</button>
+    <button #playButton class="play" (click)="togglePlayback.emit()">{{ playing ? 'Ⅱ' : '▶' }}</button>
     <button title="{{ 'animation.next' | translate }}" (click)="seekTime.emit(time + 1 / project.fps)">
       ▸
     </button>
@@ -13,7 +13,7 @@
       ><input type="checkbox" [ngModel]="loop" (ngModelChange)="loopChange.emit($event)" />
       {{ 'animation.loop' | translate }}</label
     >
-    <span class="timecode">{{ time.toFixed(2) }} s</span
+    <span #currentTime class="timecode">{{ time.toFixed(2) }} s</span
     ><span class="muted">/ {{ formatTick(project.duration) }} s</span>
     <label class="duration-control"
       >{{ 'common.duration' | translate }}
@@ -72,6 +72,7 @@
         <div class="scrubber-label-spacer"></div>
         <div class="scrubber-axis">
           <input
+            #scrubber
             class="scrubber"
             type="range"
             min="0"

@@ -1,5 +1,5 @@
 import { CommonModule } from '@angular/common';
-import type { ElementRef, OnDestroy } from '@angular/core';
+import type { ElementRef, OnChanges, OnDestroy, SimpleChanges } from '@angular/core';
 import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
@@ -28,12 +28,15 @@ import type {
   templateUrl: './timeline-panel.component.html',
   changeDetection: ChangeDetectionStrategy.OnPush,
 })
-export class TimelinePanelComponent implements OnDestroy {
+export class TimelinePanelComponent implements OnDestroy, OnChanges {
   @ViewChild('durationInput', { static: true }) durationInputRef!: ElementRef<HTMLInputElement>;
   @ViewChild('timelineScroll', { static: true }) timelineScrollRef!: ElementRef<HTMLDivElement>;
   @ViewChild('timelineAxis', { static: true }) timelineAxisRef!: ElementRef<HTMLDivElement>;
+  @ViewChild('currentTime') currentTimeRef!: ElementRef<HTMLSpanElement>;
+  @ViewChild('scrubber') scrubberRef!: ElementRef<HTMLInputElement>;
+  @ViewChild('playButton') playButtonRef!: ElementRef<HTMLButtonElement>;
   @Input({ required: true }) project!: Project;
-  @Input() time = 0;
+  time = 0;
   @Input() playing = false;
   @Input() pivotEditing = false;
   @Input() loop = true;
@@ -71,12 +74,22 @@ export class TimelinePanelComponent implements OnDestroy {
   durationDraft: number | null | undefined;
   durationError: string | null = null;
   zoomPercent = 100;
+  timelineContentWidth = 0;
+  durationScale = 0.001;
+  ticks: number[] = [0];
+  visibleObjects: { object: SceneObject; depth: number; hasChildren: boolean }[] = [];
   private readonly changeDetector = inject(ChangeDetectorRef);
   private timelineResizeObserver?: ResizeObserver;
   private timelineViewportWidth = 0;
   private timelineLabelWidth = 0;
   private timelineHorizontalPadding = 0;
   private readonly i18n = inject(I18nService);
+  private readonly actionsByObject = new Map<string, AnimationAction[]>();
+  private readonly objectsById = new Map<string, SceneObject>();
+  private readonly formattedTickCache = new Map<number, string>();
+  private tickFormatterLanguage = '';
+  private tickFormatter = new Intl.NumberFormat('en-US', { maximumFractionDigits: 6, useGrouping: false });
+  private lastRenderedPlaying: boolean | undefined;
   private actionEdit: {
     action: AnimationAction;
     startX: number;
@@ -104,7 +117,7 @@ export class TimelinePanelComponent implements OnDestroy {
   } | null = null;
   private lifetimeEditController?: AbortController;
 
-  get visibleObjects(): { object: SceneObject; depth: number; hasChildren: boolean }[] {
+  private buildVisibleObjects(): { object: SceneObject; depth: number; hasChildren: boolean }[] {
     const children = new Map<string, SceneObject[]>();
     for (const object of this.project.objects) {
       if (!object.parentId) continue;
@@ -136,13 +149,13 @@ export class TimelinePanelComponent implements OnDestroy {
     this.enterGroupRequested.emit(object.id);
   }
 
-  get timelineContentWidth(): number {
+  private calculateTimelineContentWidth(): number {
     const viewportWidth = this.timelineViewportWidth;
     const fittedAxisWidth = Math.max(
       0,
       viewportWidth - this.timelineLabelWidth - this.timelineHorizontalPadding,
     );
-    const timeExtent = this.timelineTimeExtent;
+    const timeExtent = this.durationScale;
     return Math.max(
       viewportWidth,
       this.timelineLabelWidth +
@@ -155,10 +168,14 @@ export class TimelinePanelComponent implements OnDestroy {
     return this.timelineAxisRef?.nativeElement.clientWidth ?? 0;
   }
 
-  get ticks(): number[] {
+  private calculateTicks(): number[] {
     const duration = Math.max(0, this.project.duration);
     if (duration === 0) return [0];
-    const interval = this.tickInterval(duration);
+    const axisWidth = Math.max(
+      0,
+      this.timelineContentWidth - this.timelineLabelWidth - this.timelineHorizontalPadding,
+    );
+    const interval = this.tickInterval(duration, axisWidth);
     const ticks = Array.from(
       { length: Math.floor(duration / interval) + 1 },
       (_value, index) => index * interval,
@@ -171,11 +188,7 @@ export class TimelinePanelComponent implements OnDestroy {
     return ticks;
   }
 
-  get durationScale(): number {
-    return Math.max(0.001, this.timelineTimeExtent);
-  }
-
-  private get timelineTimeExtent(): number {
+  private calculateTimeExtent(): number {
     let timeExtent = this.project.duration;
     for (const object of this.project.objects) {
       timeExtent = Math.max(timeExtent, object.lifetimeStart ?? 0);
@@ -192,8 +205,12 @@ export class TimelinePanelComponent implements OnDestroy {
   syncPlaybackState(time: number, playing: boolean, selectedKeyframeId: string | null): void {
     this.time = time;
     this.playing = playing;
-    this.selectedKeyframeId = selectedKeyframeId;
-    this.changeDetector.detectChanges();
+    this.updatePlaybackDom(selectedKeyframeId);
+  }
+
+  syncTimelineTime(time: number, selectedKeyframeId: string | null): void {
+    this.time = time;
+    this.updatePlaybackDom(selectedKeyframeId);
   }
 
   syncProjectState(project: Project, time: number): void {
@@ -201,7 +218,52 @@ export class TimelinePanelComponent implements OnDestroy {
     this.time = time;
     this.durationDraft = undefined;
     this.durationError = null;
+    this.rebuildTimelineData();
+    this.updatePlaybackDom(this.selectedKeyframeId);
     this.changeDetector.detectChanges();
+  }
+
+  private updatePlaybackDom(selectedKeyframeId: string | null): void {
+    const timecode = `${this.time.toFixed(2)} s`;
+    if (this.currentTimeRef && this.currentTimeRef.nativeElement.textContent !== timecode)
+      this.currentTimeRef.nativeElement.textContent = timecode;
+    if (this.scrubberRef) this.scrubberRef.nativeElement.value = String(this.time);
+    if (this.playButtonRef && this.lastRenderedPlaying !== this.playing) {
+      this.playButtonRef.nativeElement.textContent = this.playing ? 'Ⅱ' : '▶';
+      this.lastRenderedPlaying = this.playing;
+    }
+    if (this.selectedKeyframeId === selectedKeyframeId) return;
+    this.timelineScrollRef.nativeElement
+      .querySelector('.timeline-keyframe.selected')
+      ?.classList.remove('selected');
+    if (selectedKeyframeId) {
+      this.timelineScrollRef.nativeElement
+        .querySelector(`[data-keyframe-id="${CSS.escape(selectedKeyframeId)}"]`)
+        ?.classList.add('selected');
+    }
+    this.selectedKeyframeId = selectedKeyframeId;
+  }
+
+  private rebuildTimelineData(): void {
+    this.ensureTickFormatter();
+    this.durationScale = Math.max(0.001, this.calculateTimeExtent());
+    this.timelineContentWidth = this.calculateTimelineContentWidth();
+    this.ticks = this.calculateTicks();
+    this.visibleObjects = this.buildVisibleObjects();
+    this.objectsById.clear();
+    this.actionsByObject.clear();
+    for (const object of this.project.objects) this.objectsById.set(object.id, object);
+    for (const action of this.project.actions) {
+      const actions = this.actionsByObject.get(action.target) ?? [];
+      actions.push(action);
+      this.actionsByObject.set(action.target, actions);
+    }
+    this.formattedTickCache.clear();
+    for (const tick of this.ticks) this.formattedTickCache.set(tick, this.tickFormatter.format(tick));
+  }
+
+  ngOnChanges(changes: SimpleChanges): void {
+    if (changes['project'] || changes['expandedGroupIds']) this.rebuildTimelineData();
   }
 
   updateDurationDraft(event: Event): void {
@@ -216,6 +278,7 @@ export class TimelinePanelComponent implements OnDestroy {
     this.timelineHorizontalPadding =
       Number.parseFloat(layout.getPropertyValue('--timeline-horizontal-padding')) * 2;
     this.timelineViewportWidth = scroll.clientWidth;
+    this.rebuildTimelineData();
     this.timelineResizeObserver = new ResizeObserver(() => this.resizeTimeline());
     this.timelineResizeObserver.observe(this.timelineScrollRef.nativeElement);
     this.changeDetector.detectChanges();
@@ -260,6 +323,7 @@ export class TimelinePanelComponent implements OnDestroy {
     const oldAxisWidth = this.timeAxisWidth;
     const playheadPosition = (this.time / this.durationScale) * oldAxisWidth - scroll.scrollLeft;
     this.zoomPercent = nextZoom;
+    this.rebuildTimelineData();
     this.changeDetector.detectChanges();
     scroll.scrollLeft =
       nextZoom === 100 ? 0 : (this.time / this.durationScale) * this.timeAxisWidth - playheadPosition;
@@ -271,13 +335,28 @@ export class TimelinePanelComponent implements OnDestroy {
 
   fitTimeline(): void {
     this.zoomPercent = 100;
+    this.rebuildTimelineData();
     this.changeDetector.detectChanges();
     this.timelineScrollRef.nativeElement.scrollLeft = 0;
   }
 
   formatTick(time: number): string {
-    const locale = { en: 'en-US', fr: 'fr-FR', es: 'es-ES' }[this.i18n.language()];
-    return new Intl.NumberFormat(locale, { maximumFractionDigits: 6, useGrouping: false }).format(time);
+    this.ensureTickFormatter();
+    let formatted = this.formattedTickCache.get(time);
+    if (formatted === undefined) {
+      formatted = this.tickFormatter.format(time);
+      this.formattedTickCache.set(time, formatted);
+    }
+    return formatted;
+  }
+
+  private ensureTickFormatter(): void {
+    const language = this.i18n.language();
+    if (language === this.tickFormatterLanguage) return;
+    this.tickFormatterLanguage = language;
+    const locale = { en: 'en-US', fr: 'fr-FR', es: 'es-ES' }[language];
+    this.tickFormatter = new Intl.NumberFormat(locale, { maximumFractionDigits: 6, useGrouping: false });
+    this.formattedTickCache.clear();
   }
 
   lifetimeStart(object: SceneObject): number {
@@ -426,9 +505,9 @@ export class TimelinePanelComponent implements OnDestroy {
     this.endActionEdit.emit();
   };
 
-  private tickInterval(duration: number): number {
+  private tickInterval(duration: number, axisWidth: number): number {
     const minimumSpacing = 72;
-    const compositionAxisWidth = this.timeAxisWidth * (duration / this.durationScale);
+    const compositionAxisWidth = axisWidth * (duration / this.durationScale);
     const targetInterval = (duration * minimumSpacing) / Math.max(1, compositionAxisWidth);
     const magnitude = 10 ** Math.floor(Math.log10(Math.max(targetInterval, 1e-6)));
     return [1, 2, 5, 10].map((factor) => factor * magnitude).find((interval) => interval >= targetInterval)!;
@@ -439,6 +518,7 @@ export class TimelinePanelComponent implements OnDestroy {
     const oldAxisWidth = this.timelineAxisRef.nativeElement.clientWidth;
     const oldScrollLeft = scroll.scrollLeft;
     this.timelineViewportWidth = scroll.clientWidth;
+    this.rebuildTimelineData();
     this.changeDetector.detectChanges();
     scroll.scrollLeft =
       this.zoomPercent === 100 || oldAxisWidth === 0
@@ -565,7 +645,7 @@ export class TimelinePanelComponent implements OnDestroy {
   };
 
   actionsFor(objectId: string) {
-    return this.project.actions.filter((action) => action.target === objectId);
+    return this.actionsByObject.get(objectId) ?? [];
   }
 
   isKeyframedAction(action: AnimationAction): action is KeyframedAnimationAction {
@@ -583,7 +663,7 @@ export class TimelinePanelComponent implements OnDestroy {
 
   actionLabel(action: AnimationAction): string {
     if (action.kind === 'point') {
-      const object = this.project.objects.find((item) => item.id === action.target);
+      const object = this.objectsById.get(action.target);
       const index = object?.geometryPoints?.findIndex((point) => point.id === action.pointId) ?? -1;
       const pointName =
         object?.kind === 'polyline' || object?.kind === 'bezier' || object?.kind === 'polygon'

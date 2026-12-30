@@ -2,6 +2,18 @@ export type DesktopAppLanguage = 'en' | 'fr' | 'es';
 
 export interface DesktopBridge {
   getSystemLanguages(): Promise<string[]>;
+  getPerformanceInfo(): Promise<{
+    electronVersion: string;
+    unavailable?: boolean;
+    featureStatus?: Record<string, string>;
+    devices?: Array<{
+      vendorId?: number;
+      deviceId?: number;
+      vendorString?: string;
+      deviceString?: string;
+      driverVersion?: string;
+    }>;
+  }>;
   setLanguagePreference(preference: 'auto' | DesktopAppLanguage): Promise<boolean>;
   onMenuAction(listener: (action: string) => void): () => void;
   onMenuLanguage(listener: (preference: string) => void): () => void;

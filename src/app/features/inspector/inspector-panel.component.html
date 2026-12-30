@@ -74,70 +74,130 @@
         </select>
       </label>
       <div class="precision-align-buttons">
-        <button
-          type="button"
-          title="{{ 'precision.alignLeft' | translate }}"
-          [disabled]="!canCollectiveMove"
-          (click)="alignRequested.emit('left')"
+        <div
+          class="precision-command-group alignment-commands"
+          role="group"
+          [attr.aria-label]="'precision.align' | translate"
         >
-          ⇤
-        </button>
-        <button
-          type="button"
-          title="{{ 'precision.alignCenterX' | translate }}"
-          [disabled]="!canCollectiveMove"
-          (click)="alignRequested.emit('centerX')"
+          <button
+            type="button"
+            title="{{ 'precision.alignLeft' | translate }}"
+            [attr.aria-label]="'precision.alignLeft' | translate"
+            [disabled]="!canCollectiveMove"
+            (click)="alignRequested.emit('left')"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path class="alignment-guide" d="M5 3v18" />
+              <rect x="5.5" y="5" width="10" height="5" />
+              <rect x="5.5" y="14" width="14" height="5" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            title="{{ 'precision.alignCenterX' | translate }}"
+            [attr.aria-label]="'precision.alignCenterX' | translate"
+            [disabled]="!canCollectiveMove"
+            (click)="alignRequested.emit('centerX')"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path class="alignment-guide" d="M12 3v18" />
+              <rect x="7" y="5" width="10" height="5" />
+              <rect x="5" y="14" width="14" height="5" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            title="{{ 'precision.alignRight' | translate }}"
+            [attr.aria-label]="'precision.alignRight' | translate"
+            [disabled]="!canCollectiveMove"
+            (click)="alignRequested.emit('right')"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path class="alignment-guide" d="M19 3v18" />
+              <rect x="8.5" y="5" width="10" height="5" />
+              <rect x="5" y="14" width="14" height="5" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            title="{{ 'precision.alignTop' | translate }}"
+            [attr.aria-label]="'precision.alignTop' | translate"
+            [disabled]="!canCollectiveMove"
+            (click)="alignRequested.emit('top')"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path class="alignment-guide" d="M3 5h18" />
+              <rect x="5" y="5.5" width="5" height="10" />
+              <rect x="14" y="5.5" width="5" height="14" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            title="{{ 'precision.alignCenterY' | translate }}"
+            [attr.aria-label]="'precision.alignCenterY' | translate"
+            [disabled]="!canCollectiveMove"
+            (click)="alignRequested.emit('centerY')"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path class="alignment-guide" d="M3 12h18" />
+              <rect x="5" y="7" width="5" height="10" />
+              <rect x="14" y="5" width="5" height="14" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            title="{{ 'precision.alignBottom' | translate }}"
+            [attr.aria-label]="'precision.alignBottom' | translate"
+            [disabled]="!canCollectiveMove"
+            (click)="alignRequested.emit('bottom')"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path class="alignment-guide" d="M3 19h18" />
+              <rect x="5" y="8.5" width="5" height="10" />
+              <rect x="14" y="5" width="5" height="14" />
+            </svg>
+          </button>
+        </div>
+        <div
+          class="precision-command-group distribution-commands"
+          role="group"
+          [attr.aria-label]="'precision.distributeGroup' | translate"
         >
-          ↔
-        </button>
-        <button
-          type="button"
-          title="{{ 'precision.alignRight' | translate }}"
-          [disabled]="!canCollectiveMove"
-          (click)="alignRequested.emit('right')"
-        >
-          ⇥
-        </button>
-        <button
-          type="button"
-          title="{{ 'precision.alignTop' | translate }}"
-          [disabled]="!canCollectiveMove"
-          (click)="alignRequested.emit('top')"
-        >
-          ⇡
-        </button>
-        <button
-          type="button"
-          title="{{ 'precision.alignCenterY' | translate }}"
-          [disabled]="!canCollectiveMove"
-          (click)="alignRequested.emit('centerY')"
-        >
-          ↕
-        </button>
-        <button
-          type="button"
-          title="{{ 'precision.alignBottom' | translate }}"
-          [disabled]="!canCollectiveMove"
-          (click)="alignRequested.emit('bottom')"
-        >
-          ⇣
-        </button>
-        <button
-          type="button"
-          title="{{ 'precision.distributeHorizontal' | translate }}"
-          [disabled]="selectedObjects.length < 3 || !canCollectiveMove"
-          (click)="distributeRequested.emit('horizontal')"
-        >
-          ⇔
-        </button>
-        <button
-          type="button"
-          title="{{ 'precision.distributeVertical' | translate }}"
-          [disabled]="selectedObjects.length < 3 || !canCollectiveMove"
-          (click)="distributeRequested.emit('vertical')"
-        >
-          ⇕
-        </button>
+          <button
+            type="button"
+            title="{{ 'precision.distributeHorizontal' | translate }}"
+            [attr.aria-label]="'precision.distributeHorizontal' | translate"
+            [disabled]="selectedObjects.length < 3 || !canCollectiveMove"
+            (click)="distributeRequested.emit('horizontal')"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="3" y="8" width="3" height="8" />
+              <rect x="10.5" y="8" width="3" height="8" />
+              <rect x="18" y="8" width="3" height="8" />
+              <path
+                class="distribution-guide"
+                d="M6.5 12h3m-1.6-1.7L9.5 12l-1.6 1.7m4.2 0h3m-1.4-3.4L17.5 12l-1.8 1.7"
+              />
+            </svg>
+          </button>
+          <button
+            type="button"
+            title="{{ 'precision.distributeVertical' | translate }}"
+            [attr.aria-label]="'precision.distributeVertical' | translate"
+            [disabled]="selectedObjects.length < 3 || !canCollectiveMove"
+            (click)="distributeRequested.emit('vertical')"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="8" y="3" width="8" height="3" />
+              <rect x="8" y="10.5" width="8" height="3" />
+              <rect x="8" y="18" width="8" height="3" />
+              <path
+                class="distribution-guide"
+                d="M12 6.5v3m-1.7-1.6L12 9.5l1.7-1.6m-3.4 4.2v3m3.4-1.4L12 17.5l-1.7-1.8"
+              />
+            </svg>
+          </button>
+        </div>
       </div>
     </div>
     <label

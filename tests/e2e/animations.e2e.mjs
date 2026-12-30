@@ -37,12 +37,23 @@ class DevToolsPage {
     this.nextId = 0;
     this.pending = new Map();
     this.eventWaiters = new Map();
+    this.eventHistory = new Map();
     socket.addEventListener('message', ({ data }) => {
       const message = JSON.parse(data);
       if (!message.id) {
+        const history = this.eventHistory.get(message.method) ?? [];
+        history.push(message.params);
+        if (history.length > 20) history.shift();
+        this.eventHistory.set(message.method, history);
         const waiters = this.eventWaiters.get(message.method);
-        const waiter = waiters?.shift();
-        waiter?.(message.params);
+        if (waiters) {
+          for (let index = 0; index < waiters.length; index += 1) {
+            if (waiters[index](message.params)) {
+              waiters.splice(index, 1);
+              break;
+            }
+          }
+        }
         return;
       }
       const pending = this.pending.get(message.id);
@@ -93,7 +104,9 @@ class DevToolsPage {
     });
   }
 
-  waitForEvent(method) {
+  waitForEvent(method, matches = () => true) {
+    const previous = this.eventHistory.get(method)?.find(matches);
+    if (previous) return Promise.resolve(previous);
     return new Promise((resolve, reject) => {
       const waiters = this.eventWaiters.get(method) ?? [];
       const timeout = setTimeout(() => {
@@ -102,8 +115,10 @@ class DevToolsPage {
         reject(new Error(`Timed out waiting for DevTools event ${method}.`));
       }, 15000);
       const onEvent = (params) => {
+        if (!matches(params)) return false;
         clearTimeout(timeout);
         resolve(params);
+        return true;
       };
       waiters.push(onEvent);
       this.eventWaiters.set(method, waiters);
@@ -184,7 +199,11 @@ try {
   assert.ok(pageInfo?.webSocketDebuggerUrl, 'Chromium exposes a page for automation');
   const page = await DevToolsPage.connect(pageInfo.webSocketDebuggerUrl);
   await page.command('Page.enable');
-  await page.command('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: downloads });
+  await page.command('Browser.setDownloadBehavior', {
+    behavior: 'allow',
+    downloadPath: downloads,
+    eventsEnabled: true,
+  });
   await page.command('Runtime.enable');
   await page.command('Page.addScriptToEvaluateOnNewDocument', {
     source: "localStorage.setItem('lae.languagePreference', 'fr')",
@@ -196,24 +215,41 @@ try {
     page.evaluate(
       `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) throw new Error('Missing ${selector}'); el.click(); return true; })()`,
     );
+  const setFileInputFiles = async (selector, files) => {
+    const documentNode = await page.command('DOM.getDocument');
+    const input = await page.command('DOM.querySelector', {
+      nodeId: documentNode.root.nodeId,
+      selector,
+    });
+    assert.ok(input.nodeId, `File input ${selector} is present in the current document`);
+    await page.command('DOM.setFileInputFiles', { nodeId: input.nodeId, files });
+  };
   const setSelect = async (selector, value) =>
     page.evaluate(
       `(() => { const el = document.querySelector(${JSON.stringify(selector)}); if (!el) throw new Error('Missing ${selector}'); el.value = ${JSON.stringify(value)}; el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); return true; })()`,
     );
   const mouseClick = async (selector) => {
     const bounds = await page.evaluate(
-      `(() => { const element = document.querySelector(${JSON.stringify(selector)}); if (!element) throw new Error('Missing ${selector}'); const rect = element.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; })()`,
+      `(() => { const element = document.querySelector(${JSON.stringify(selector)}); if (!element) throw new Error('Missing ${selector}'); const rect = element.getBoundingClientRect(); const x = rect.left + rect.width / 2; const y = rect.top + rect.height / 2; const hit = document.elementFromPoint(x, y); return { x, y, width: rect.width, height: rect.height, hit: hit?.outerHTML.slice(0, 120), target: element.contains(hit) }; })()`,
+    );
+    assert.ok(
+      bounds.width > 0 && bounds.height > 0 && bounds.target,
+      `click target ${selector} receives pointer events: ${JSON.stringify(bounds)}`,
     );
     await page.command('Input.dispatchMouseEvent', {
       type: 'mousePressed',
-      ...bounds,
+      x: bounds.x,
+      y: bounds.y,
       button: 'left',
+      buttons: 1,
       clickCount: 1,
     });
     await page.command('Input.dispatchMouseEvent', {
       type: 'mouseReleased',
-      ...bounds,
+      x: bounds.x,
+      y: bounds.y,
       button: 'left',
+      buttons: 0,
       clickCount: 1,
     });
   };
@@ -236,289 +272,230 @@ try {
     });
   };
 
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (
-      await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen()`)
-    )
-      break;
-    await delay(50);
-  }
-  const welcome = await page.evaluate(
-    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { open: app.tutorial.welcomeOpen(), name: app.project.name, size: [app.project.width, app.project.height], duration: app.project.duration, count: app.project.objects.length }; })()`,
-  );
-  assert.equal(welcome.open, true, 'first use presents the welcome dialog');
-  assert.deepEqual(welcome.size, [1920, 1080]);
-  assert.equal(welcome.duration, 30);
-  assert.ok(welcome.count >= 50, 'startup loads the ready-to-edit showcase scene');
-  const personalProjectSnapshot = await page.evaluate(
-    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return JSON.stringify({ project: app.project, selection: app.selectedObjectIds, time: app.time }); })()`,
-  );
-  await mouseClick('[data-tutorial-action="welcome-start"]');
-  await page.evaluate(`new Promise(resolve => setTimeout(resolve, 120))`);
-  const tutorialStart = await page.evaluate(
-    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { active: app.tutorial.active(), steps: app.tutorial.stepCount, target: document.querySelector('.tutorial-focus')?.getBoundingClientRect().width }; })()`,
-  );
-  assert.equal(tutorialStart.active, true, 'welcome starts the interactive tutorial');
-  assert.equal(tutorialStart.steps, 36, 'twelve chapters each have presentation, demo, and guided steps');
-  assert.ok(tutorialStart.target > 0, 'tutorial highlight has a visible target bounds');
-  await click('[data-tutorial-action="next"]');
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (
+  const waitForEditorState = async (expression, message) => {
+    let ready = false;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      try {
+        ready = await page.evaluate(expression);
+      } catch {
+        ready = false;
+      }
+      if (ready) break;
+      await delay(50);
+    }
+    assert.equal(ready, true, message);
+  };
+  const openHelpMenuItem = async (selector) => {
+    const visible = await page.evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)}))`);
+    if (!visible) await mouseClick('[data-help-menu-button]');
+    await waitForEditorState(
+      `window.ng.getComponent(document.querySelector('lae-root')).helpMenuOpen && Boolean(document.querySelector(${JSON.stringify(selector)}))`,
+      `Help displays ${selector}`,
+    );
+  };
+  const reloadEditor = async () => {
+    const loaded = page.waitForEvent('Page.loadEventFired');
+    await page.command('Page.reload');
+    await loaded;
+    await waitForApp(page);
+  };
+  const projectSnapshot = () =>
+    page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return JSON.stringify({ project: app.project, selection: app.selectedObjectIds, selectedAction: app.selectedActionId, selectedKeyframe: app.selectedKeyframeId, time: app.time, dirty: app.dirty, undo: app.undoHistory, redo: app.redoHistory }); })()`,
+    );
+  const visitGuidedTour = async (startFromHelp) => {
+    const before = await projectSnapshot();
+    if (startFromHelp) {
+      await openHelpMenuItem('[data-help-action="tutorial"]');
+      await mouseClick('[data-help-action="tutorial"]');
+    } else {
+      await mouseClick('[data-tutorial-action="welcome-start"]');
+    }
+    const initial = await page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const next = document.querySelector('[data-tutorial-action="next"]'); const focus = document.querySelector('.tutorial-focus'); return { active: app.tutorial.active(), steps: app.tutorial.stepCount, target: focus?.getBoundingClientRect().width ?? 0, nextVisible: Boolean(next && next.getBoundingClientRect().width > 0 && !next.disabled) }; })()`,
+    );
+    assert.equal(initial.active, true, 'the guided tour starts without changing the current project');
+    assert.equal(initial.steps, 24, 'the tour keeps two explanatory steps in each of twelve chapters');
+    assert.ok(initial.target > 0, 'the first tour step highlights its interface target');
+    assert.equal(initial.nextVisible, true, 'Next is available on the first step');
+    await mouseClick('[data-tutorial-action="next"]');
+    await waitForEditorState(
+      `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === 1 && document.querySelector('[data-tutorial-action="previous"]')?.disabled === false`,
+      'Next advances from the first tour step',
+    );
+    await mouseClick('[data-tutorial-action="previous"]');
+    await waitForEditorState(
+      `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === 0`,
+      'Previous returns to the first tour step',
+    );
+    await delay(150);
+    assert.equal(
       await page.evaluate(
-        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === 1`,
-      )
-    )
-      break;
-    await delay(50);
-  }
-  const demoRunId = await page.evaluate(
-    `window.ng.getComponent(document.querySelector('lae-root')).tutorial.demoRunId()`,
-  );
-  await click('[data-tutorial-action="replay"]');
-  const replayedDemo = await page.evaluate(
-    `window.ng.getComponent(document.querySelector('lae-root')).tutorial.demoRunId()`,
-  );
-  assert.equal(replayedDemo, demoRunId + 1, 'automatic demonstration can be replayed');
-  await delay(200);
-  const demoNextButton = await page.evaluate(
-    `(() => { const button = document.querySelector('[data-tutorial-action="next"]'); return { exists: !!button, text: button?.textContent?.trim(), disabled: button?.disabled, bounds: button?.getBoundingClientRect().toJSON() }; })()`,
-  );
-  assert.ok(demoNextButton.exists && !demoNextButton.disabled, JSON.stringify(demoNextButton));
-  await click('[data-tutorial-action="next"]');
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (
-      await page.evaluate(
-        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === 2`,
-      )
-    )
-      break;
-    await delay(50);
-  }
-  const afterDemoNext = await page.evaluate(
-    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { index: app.tutorial.currentIndex(), active: app.tutorial.active(), step: app.tutorial.step()?.id }; })()`,
-  );
-  assert.equal(afterDemoNext.index, 2, `Next should open the guided step: ${JSON.stringify(afterDemoNext)}`);
-  await page.evaluate(
-    `document.querySelector('.layer[data-object-id="planet-group"]').scrollIntoView({ block: 'center' })`,
-  );
-  await page.evaluate(`new Promise(requestAnimationFrame)`);
-  const layerHitTarget = await page.evaluate(
-    `(() => { const row = document.querySelector('.layer[data-object-id="planet-group"]'); const label = row.querySelector('.layer-name'); const rect = label.getBoundingClientRect(); const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2); return { hit: hit?.className, card: document.querySelector('.step-card')?.getBoundingClientRect().toJSON(), row: row.getBoundingClientRect().toJSON(), label: rect.toJSON(), target: document.querySelector('[data-tutorial-target="layers"]')?.getBoundingClientRect().toJSON(), step: document.querySelector('#tutorial-step-title')?.textContent?.trim() }; })()`,
-  );
-  assert.ok(
-    !String(layerHitTarget.hit).includes('tutorial-card'),
-    `tutorial popup does not intercept the layer row: ${JSON.stringify(layerHitTarget)}`,
-  );
-  await mouseClick('.layer[data-object-id="planet-group"] .layer-name');
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (
-      await page.evaluate(
-        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.actionValidated() && Boolean([...document.querySelectorAll('[data-tutorial-action="next"]')].find(element => element.getBoundingClientRect().width > 0))`,
-      )
-    )
-      break;
-    await delay(50);
-  }
-  const guidedResult = await page.evaluate(
-    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { validated: app.tutorial.actionValidated(), step: app.tutorial.step(), selected: app.selectedObjectIds, nextVisible: [...document.querySelectorAll('[data-tutorial-action="next"]')].some(element => element.getBoundingClientRect().width > 0) }; })()`,
-  );
-  assert.equal(
-    guidedResult.validated,
-    true,
-    `guided selection step validates an actual layer selection: ${JSON.stringify({ ...guidedResult, layerHitTarget })}`,
-  );
-  assert.equal(guidedResult.nextVisible, true, 'Next appears visibly after selecting an object from Layers');
-  await click('[data-tutorial-action="next"]');
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (
-      await page.evaluate(
-        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === 3`,
-      )
-    )
-      break;
-    await delay(50);
-  }
-  assert.equal(
-    await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex()`),
-    3,
-    'Next advances from the selection step to step 4',
-  );
-  await click('[data-tutorial-action="previous"]');
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (
-      await page.evaluate(
-        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === 2`,
-      )
-    )
-      break;
-    await delay(50);
-  }
-  await page.evaluate(
-    `document.querySelector('.layer[data-object-id="title"] .layer-name').scrollIntoView({ block: 'center' })`,
-  );
-  await page.evaluate(`new Promise(requestAnimationFrame)`);
-  await mouseClick('.layer[data-object-id="title"] .layer-name');
-  const secondLayerSelection = await page.evaluate(
-    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const label = document.querySelector('.layer[data-object-id="title"] .layer-name'); const rect = label.getBoundingClientRect(); return { validated: app.tutorial.actionValidated(), selected: app.selectedId, hit: document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)?.className, card: document.querySelector('.step-card')?.getBoundingClientRect().toJSON() }; })()`,
-  );
-  assert.equal(
-    secondLayerSelection.validated,
-    true,
-    `selecting another layer from the guided step: ${JSON.stringify(secondLayerSelection)}`,
-  );
-  await click('[data-tutorial-action="next"]');
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (
-      await page.evaluate(
-        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === 3`,
-      )
-    )
-      break;
-    await delay(50);
-  }
-  await click('[data-tutorial-action="previous"]');
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (
-      await page.evaluate(
-        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === 2`,
-      )
-    )
-      break;
-    await delay(50);
-  }
-  await page.evaluate(`new Promise(requestAnimationFrame)`);
-  await click('[data-tutorial-action="retry"]');
-  assert.equal(
-    await page.evaluate(
-      `window.ng.getComponent(document.querySelector('lae-root')).tutorial.actionValidated()`,
-    ),
-    false,
-    'Try again keeps the guided action pending',
-  );
-  const canvasPlanet = await page.evaluate(
-    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.project.objects.find(item => item.id === 'orb'); const bounds = app.renderer.getObjectScreenBounds(object); const rect = document.querySelector('canvas').getBoundingClientRect(); return { x: rect.left + (bounds.left + bounds.right) / 2, y: rect.top + (bounds.top + bounds.bottom) / 2 }; })()`,
-  );
-  await mouseClickAt(canvasPlanet);
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (
-      await page.evaluate(
-        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.actionValidated() && Boolean([...document.querySelectorAll('[data-tutorial-action="next"]')].find(element => element.getBoundingClientRect().width > 0))`,
-      )
-    )
-      break;
-    await delay(50);
-  }
-  const canvasSelectionResult = await page.evaluate(
-    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { validated: app.tutorial.actionValidated(), selected: app.selectedId, nextVisible: [...document.querySelectorAll('[data-tutorial-action="next"]')].some(element => element.getBoundingClientRect().width > 0) }; })()`,
-  );
-  assert.deepEqual(
-    canvasSelectionResult,
-    { validated: true, selected: 'orb', nextVisible: true },
-    'a real canvas click on a different object validates and reveals Next',
-  );
-  await click('[data-tutorial-action="next"]');
-  await click('[data-tutorial-action="previous"]');
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (
-      await page.evaluate(
-        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === 2`,
-      )
-    )
-      break;
-    await delay(50);
-  }
-  await page.evaluate(`new Promise(requestAnimationFrame)`);
-  await mouseClickAt(canvasPlanet);
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (
-      await page.evaluate(
-        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.actionValidated()`,
-      )
-    )
-      break;
-    await delay(50);
-  }
-  const alreadySelectedResult = await page.evaluate(
-    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { validated: app.tutorial.actionValidated(), selected: app.selectedId, nextVisible: [...document.querySelectorAll('[data-tutorial-action="next"]')].some(element => element.getBoundingClientRect().width > 0) }; })()`,
-  );
-  assert.equal(
-    alreadySelectedResult.validated,
-    true,
-    `clicking the already-selected canvas object validates and reveals Next: ${JSON.stringify(alreadySelectedResult)}`,
-  );
-  assert.equal(alreadySelectedResult.selected, 'orb');
-  assert.equal(alreadySelectedResult.nextVisible, true);
-  const tutorialIndexBeforeLanguageChange = await page.evaluate(
-    `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex()`,
-  );
-  await setSelect('.language-control select', 'en');
-  assert.deepEqual(
-    await page.evaluate(
-      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { index: app.tutorial.currentIndex(), title: document.querySelector('#tutorial-step-title')?.textContent?.trim() }; })()`,
-    ),
-    { index: tutorialIndexBeforeLanguageChange, title: 'Explore the interface' },
-    'changing language translates the active step without resetting progress',
-  );
-  await setSelect('.language-control select', 'fr');
-  await mouseClick('[data-tutorial-action="quit"]');
-  const afterTutorialExit = await page.evaluate(
-    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return JSON.stringify({ project: app.project, selection: app.selectedObjectIds, time: app.time }); })()`,
-  );
-  assert.equal(
-    afterTutorialExit,
-    personalProjectSnapshot,
-    'quitting tutorial restores the original project and editing state',
-  );
+        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex()`,
+      ),
+      0,
+      'Previous returns to the first explanatory step',
+    );
+    for (let index = 1; index < initial.steps; index += 1) {
+      await mouseClick('[data-tutorial-action="next"]');
+      await waitForEditorState(
+        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === ${index} && document.querySelector('.step-meta')?.innerText.includes('${index + 1} / ${initial.steps}')`,
+        `Next advances to tour step ${index + 1}`,
+      );
+      await delay(100);
+      const step = await page.evaluate(
+        `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const next = document.querySelector('[data-tutorial-action="next"]'); const focus = document.querySelector('.tutorial-focus'); return { index: app.tutorial.currentIndex(), target: focus?.getBoundingClientRect().width ?? 0, nextVisible: Boolean(next && next.getBoundingClientRect().width > 0 && !next.disabled) }; })()`,
+      );
+      assert.equal(step.index, index, `Next freely opens tour step ${index + 1}`);
+      assert.ok(step.target > 0, `tour step ${index + 1} highlights an interface area`);
+      assert.equal(step.nextVisible, true, `Next remains available on tour step ${index + 1}`);
+    }
+    await mouseClick('[data-tutorial-action="next"]');
+    await waitForEditorState(
+      `window.ng.getComponent(document.querySelector('lae-root')).tutorial.conclusion()`,
+      'the tour conclusion becomes active after Next on the final step',
+    );
+    await delay(100);
+    const conclusionUi = await page.evaluate(
+      `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const card = document.querySelector('.conclusion-card'); const finish = document.querySelector('[data-tutorial-action="finish"]'); return { active: app.tutorial.active(), conclusion: app.tutorial.conclusion(), card: Boolean(card), cardWidth: card?.getBoundingClientRect().width ?? 0, finish: Boolean(finish), step: app.tutorial.currentIndex() }; })()`,
+    );
+    assert.equal(
+      conclusionUi.card,
+      true,
+      `Next opens the tour conclusion after the final step: ${JSON.stringify(conclusionUi)}`,
+    );
+    assert.equal(
+      await projectSnapshot(),
+      before,
+      'a complete tour does not change project data, selection, time or history',
+    );
+    await mouseClick('[data-tutorial-action="finish"]');
+    assert.equal(
+      await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).tutorial.active()`),
+      false,
+      'Finish closes the guided tour',
+    );
+    await delay(150);
+  };
 
-  await click('.help-menu-control > button');
-  await click('[data-help-action="tutorial"]');
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).tutorial.active()`))
-      break;
-    await delay(50);
-  }
-  await click('[data-tutorial-action="next"]');
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (
-      await page.evaluate(
-        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === 1`,
-      )
-    )
-      break;
-    await delay(50);
-  }
-  await click('[data-tutorial-action="next"]');
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (
-      await page.evaluate(
-        `window.ng.getComponent(document.querySelector('lae-root')).tutorial.currentIndex() === 2`,
-      )
-    )
-      break;
-    await delay(50);
-  }
-  await page.evaluate(
-    `document.querySelector('.layer[data-object-id="title"] .layer-name').scrollIntoView({ block: 'center' })`,
+  await waitForEditorState(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.i18n.language() === 'fr' && app.project.name === 'Nouveau projet' && app.tutorial.welcomeOpen(); })()`,
+    'the first-use tutorial welcome is ready',
   );
-  await page.evaluate(`new Promise(requestAnimationFrame)`);
-  await mouseClick('.layer[data-object-id="title"] .layer-name');
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    if (
-      await page.evaluate(
-        `Boolean([...document.querySelectorAll('[data-tutorial-action="next"]')].find(element => element.getBoundingClientRect().width > 0))`,
-      )
-    )
-      break;
-    await delay(50);
-  }
+  const welcome = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { open: app.tutorial.welcomeOpen(), name: app.project.name, size: [app.project.width, app.project.height], duration: app.project.duration, count: app.project.objects.length, actions: app.project.actions.length, loadShowcase: app.loadShowcaseAtStartup, tutorialPreference: app.tutorial.welcomeEnabled() }; })()`,
+  );
+  assert.equal(welcome.open, true, 'the existing tutorial welcome remains available on first use');
+  assert.deepEqual(welcome.size, [1920, 1080]);
+  assert.equal(welcome.duration, 10, 'the blank project retains the standard composition duration');
+  assert.equal(welcome.count, 0, 'startup is blank by default');
+  assert.equal(welcome.actions, 0, 'the blank startup project has no animations');
+  assert.equal(welcome.loadShowcase, false, 'the example startup preference defaults to off');
+  assert.equal(welcome.tutorialPreference, true, 'the tutorial welcome preference remains independent');
+
+  await visitGuidedTour(false);
+  await openHelpMenuItem('[data-help-action="demo"]');
+  await mouseClick('[data-help-action="demo"]');
+  await waitForEditorState(
+    `window.ng.getComponent(document.querySelector('lae-root')).project.objects.length >= 50`,
+    'Help manually opens the example project from a blank project',
+  );
   assert.equal(
-    await page.evaluate(
-      `Boolean([...document.querySelectorAll('[data-tutorial-action="next"]')].find(element => element.getBoundingClientRect().width > 0))`,
-    ),
-    true,
-    'a new tutorial session validates a real layer selection and shows Next',
+    await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).loadShowcaseAtStartup`),
+    false,
+    'manually opening the example does not change its startup preference',
   );
-  await click('[data-tutorial-action="quit"]');
+  await visitGuidedTour(true);
+
+  await mouseClick('.topbar .toolbar button[title="Nouveau projet"]');
+  const textButton = await page.evaluate(
+    `(() => { const button = [...document.querySelectorAll('.topbar .toolbar button')].find(item => item.textContent.includes('Texte')); const rect = button.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; })()`,
+  );
+  await mouseClickAt(textButton);
+  const unsavedBeforeExample = await projectSnapshot();
+  assert.equal(
+    await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).dirty`),
+    true,
+    'a real toolbar edit creates unsaved project changes',
+  );
+  await page.evaluate(
+    `window.__exampleConfirmCount = 0; window.confirm = () => { window.__exampleConfirmCount += 1; return false; }`,
+  );
+  await openHelpMenuItem('[data-help-action="demo"]');
+  await mouseClick('[data-help-action="demo"]');
+  assert.equal(
+    await page.evaluate('window.__exampleConfirmCount'),
+    1,
+    'opening the example asks before discarding edits',
+  );
+  assert.equal(
+    await projectSnapshot(),
+    unsavedBeforeExample,
+    'declining the prompt preserves the unsaved project',
+  );
+  await page.evaluate(`window.confirm = () => { window.__exampleConfirmCount += 1; return true; }`);
+  await click('[data-help-menu-button]');
+  await waitForEditorState(
+    `Boolean(document.querySelector('[data-help-action="demo"]'))`,
+    'Help renders the example command before confirming the project switch',
+  );
+  await click('[data-help-action="demo"]');
+  await waitForEditorState(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.project.objects.length >= 50 && !app.dirty; })()`,
+    'confirming the example load opens the example and clears the previous edit',
+  );
+  assert.equal(await page.evaluate('window.__exampleConfirmCount'), 2);
+
+  const startupPreferences = async () =>
+    page.evaluate(
+      `(() => ({ welcome: localStorage.getItem('lae.tutorialWelcomeEnabled'), showcase: localStorage.getItem('lae.loadShowcaseAtStartup') }))()`,
+    );
+  await openHelpMenuItem('[data-startup-preference="showcase"]');
+  await mouseClick('[data-startup-preference="tutorial-welcome"]');
+  await mouseClick('[data-startup-preference="showcase"]');
+  assert.deepEqual(await startupPreferences(), { welcome: 'false', showcase: 'true' });
+  await reloadEditor();
+  await waitForEditorState(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.project.objects.length >= 50 && !app.tutorial.welcomeOpen(); })()`,
+    'the example preference loads the example while the disabled tutorial welcome stays hidden',
+  );
+  await openHelpMenuItem('[data-startup-preference="showcase"]');
+  await mouseClick('[data-startup-preference="showcase"]');
+  assert.deepEqual(await startupPreferences(), { welcome: 'false', showcase: 'false' });
+  await reloadEditor();
+  await waitForEditorState(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.i18n.language() === 'fr' && app.project.name === 'Nouveau projet' && app.project.objects.length === 0 && !app.tutorial.welcomeOpen(); })()`,
+    'disabling the example preference restores blank startup independently of the hidden tutorial welcome',
+  );
+  await openHelpMenuItem('[data-startup-preference="tutorial-welcome"]');
+  await mouseClick('[data-startup-preference="tutorial-welcome"]');
+  await reloadEditor();
+  await waitForEditorState(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.project.objects.length === 0 && app.tutorial.welcomeOpen(); })()`,
+    'enabling the tutorial welcome does not load the example project',
+  );
+  await mouseClick('[data-tutorial-action="welcome-later"]');
+  await waitForEditorState(
+    `!window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen() && !document.querySelector('.welcome-backdrop')`,
+    'the welcome overlay has closed before opening Help',
+  );
+  await openHelpMenuItem('[data-startup-preference="tutorial-welcome"]');
+  await mouseClick('[data-startup-preference="tutorial-welcome"]');
+  await mouseClick('[data-startup-preference="showcase"]');
+  assert.deepEqual(await startupPreferences(), { welcome: 'false', showcase: 'true' });
+  await reloadEditor();
+  await waitForEditorState(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.project.objects.length >= 50 && !app.tutorial.welcomeOpen(); })()`,
+    'the startup example preference works without enabling the tutorial welcome',
+  );
+  await openHelpMenuItem('[data-startup-preference="tutorial-welcome"]');
+  await mouseClick('[data-startup-preference="tutorial-welcome"]');
+  await reloadEditor();
+  await waitForEditorState(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.project.objects.length >= 50 && app.tutorial.welcomeOpen(); })()`,
+    'enabling the tutorial welcome does not change the enabled example preference',
+  );
+  await mouseClick('[data-tutorial-action="welcome-later"]');
 
   const projectBeforeLanguageSwitch = await page.evaluate(
     `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { objectIds: app.project.objects.map(object => object.id), selection: [...app.selectedObjectIds], time: app.time, undoCount: app.undoHistory.length }; })()`,
@@ -576,13 +553,17 @@ try {
   await waitForApp(page);
   for (let attempt = 0; attempt < 100; attempt += 1) {
     if (
-      await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen()`)
+      await page.evaluate(
+        `Boolean(window.ng?.getComponent(document.querySelector('lae-root'))?.tutorial?.welcomeOpen?.())`,
+      )
     )
       break;
     await delay(50);
   }
   assert.equal(
-    await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen()`),
+    await page.evaluate(
+      `Boolean(window.ng?.getComponent(document.querySelector('lae-root'))?.tutorial?.welcomeOpen?.())`,
+    ),
     true,
     'the welcome prompt remains enabled after dismissing it temporarily',
   );
@@ -594,13 +575,13 @@ try {
     { language: 'fr', preference: 'fr' },
     'a manually selected language survives an application reload',
   );
-  await click('.help-menu-control > button');
+  await click('[data-help-menu-button]');
   assert.equal(
-    await page.evaluate(`document.querySelector('.help-menu input[type="checkbox"]').checked`),
+    await page.evaluate(`document.querySelector('.app-menu input[type="checkbox"]').checked`),
     true,
     'Help exposes the enabled startup welcome preference',
   );
-  await click('.help-menu input[type="checkbox"]');
+  await click('.app-menu input[type="checkbox"]');
   assert.equal(await page.evaluate(`localStorage.getItem('lae.tutorialWelcomeEnabled')`), 'false');
   const disabledWelcomeReload = page.waitForEvent('Page.loadEventFired');
   await page.command('Page.reload');
@@ -609,19 +590,21 @@ try {
   for (let attempt = 0; attempt < 100; attempt += 1) {
     if (
       await page.evaluate(
-        `window.ng.getComponent(document.querySelector('lae-root')).project.duration === 30`,
+        `window.ng?.getComponent(document.querySelector('lae-root'))?.project?.width === 1920`,
       )
     )
       break;
     await delay(50);
   }
   assert.equal(
-    await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen()`),
+    await page.evaluate(
+      `window.ng?.getComponent(document.querySelector('lae-root'))?.tutorial?.welcomeOpen?.()`,
+    ),
     false,
     'disabled startup welcome stays hidden after reload',
   );
-  await click('.help-menu-control > button');
-  await click('.help-menu input[type="checkbox"]');
+  await click('[data-help-menu-button]');
+  await click('.app-menu input[type="checkbox"]');
   assert.equal(await page.evaluate(`localStorage.getItem('lae.tutorialWelcomeEnabled')`), 'true');
   await click('.video-export-trigger');
   const videoDialogState = await page.evaluate(
@@ -879,6 +862,26 @@ try {
 
   state = await appState();
   const firstLayerId = state.selectedId;
+  await delay(100);
+  if (
+    await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen()`)
+  ) {
+    await clickAt('[data-tutorial-action="welcome-later"]');
+  }
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (!(await page.evaluate(`Boolean(document.querySelector('.welcome-backdrop'))`))) break;
+    await delay(20);
+  }
+  assert.equal(
+    await page.evaluate(`Boolean(document.querySelector('.welcome-backdrop'))`),
+    false,
+    'the welcome backdrop leaves the DOM after the visible welcome button is clicked',
+  );
+  assert.equal(
+    await page.evaluate(`window.ng.getComponent(document.querySelector('lae-root')).tutorial.welcomeOpen()`),
+    false,
+    'the startup welcome overlay is dismissed through its visible button before layer interaction',
+  );
   const visibilityRenderPoint = await page.evaluate(
     `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const object = app.project.objects.find(item => item.id === ${JSON.stringify(firstLayerId)}); const bounds = app.renderer.getObjectScreenBounds(object); const extracted = app.renderer.app.renderer.extract.canvas({ target: app.renderer.app.stage }); const pixels = extracted.getContext('2d').getImageData(0, 0, extracted.width, extracted.height).data; for (let y = Math.max(0, Math.ceil(bounds.top + 4)); y < Math.min(extracted.height, Math.floor(bounds.bottom - 4)); y++) for (let x = Math.max(0, Math.ceil(bounds.left + 4)); x < Math.min(extracted.width, Math.floor(bounds.right - 4)); x++) { const alpha = pixels[(y * extracted.width + x) * 4 + 3]; if (alpha > 0) return { x, y, alpha }; } throw new Error('The created text has no rendered pixels inside its bounds'); })()`,
   );
@@ -898,11 +901,16 @@ try {
   );
   const visibilityUndoDepth = state.undoDepth;
   const visibilityButtonPoint = await page.evaluate(
-    `(() => { const button = document.querySelector(${JSON.stringify(`.layer[data-object-id="${firstLayerId}"] .visibility-toggle`)}); const rect = button.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }; })()`,
+    `(() => { const button = document.querySelector(${JSON.stringify(`.layer[data-object-id="${firstLayerId}"] .visibility-toggle`)}); const rect = button.getBoundingClientRect(); return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2, rect: rect.toJSON(), hit: document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2)?.outerHTML.slice(0, 200) }; })()`,
   );
   await clickAtPoint(visibilityButtonPoint);
+  await delay(50);
   state = await appState();
-  assert.equal(state.objects.find((object) => object.id === firstLayerId)?.visible, false);
+  assert.equal(
+    state.objects.find((object) => object.id === firstLayerId)?.visible,
+    false,
+    `visibility click should toggle the actual button at ${JSON.stringify(visibilityButtonPoint)}`,
+  );
   assert.equal(state.undoDepth, visibilityUndoDepth + 1, 'one visibility click creates one undo step');
   assert.ok(state.selectedIds.includes(firstLayerId), 'hiding a layer preserves its list selection');
   assert.ok(
@@ -1525,11 +1533,8 @@ try {
   await page.command('Page.setInterceptFileChooserDialog', { enabled: true });
   const fileChooser = page.waitForEvent('Page.fileChooserOpened');
   await click('.topbar button[title="Ouvrir un projet JSON"]');
-  const chooser = await fileChooser;
-  await page.command('DOM.setFileInputFiles', {
-    backendNodeId: chooser.backendNodeId,
-    files: [join(downloads, projectFile)],
-  });
+  await fileChooser;
+  await setFileInputFiles('input[type="file"][accept=".json"]', [join(downloads, projectFile)]);
   for (let attempt = 0; attempt < 100; attempt += 1) {
     state = await appState();
     if (!state.dirty && state.actions.length === savedProject.actions.length) break;
@@ -2019,11 +2024,8 @@ try {
   await page.command('Page.setInterceptFileChooserDialog', { enabled: true });
   const rotationProjectChooser = page.waitForEvent('Page.fileChooserOpened');
   await click('.topbar button[title="Ouvrir un projet JSON"]');
-  const rotationChooser = await rotationProjectChooser;
-  await page.command('DOM.setFileInputFiles', {
-    backendNodeId: rotationChooser.backendNodeId,
-    files: [join(downloads, rotationProjectFile)],
-  });
+  await rotationProjectChooser;
+  await setFileInputFiles('input[type="file"][accept=".json"]', [join(downloads, rotationProjectFile)]);
   for (let attempt = 0; attempt < 100; attempt += 1) {
     state = await appState();
     if (
@@ -2201,11 +2203,8 @@ try {
   assert.ok(savedDurationFile, 'the updated duration is saved');
   const durationProjectChooser = page.waitForEvent('Page.fileChooserOpened');
   await click('.topbar button[title="Ouvrir un projet JSON"]');
-  const durationChooser = await durationProjectChooser;
-  await page.command('DOM.setFileInputFiles', {
-    backendNodeId: durationChooser.backendNodeId,
-    files: [join(downloads, savedDurationFile)],
-  });
+  await durationProjectChooser;
+  await setFileInputFiles('input[type="file"][accept=".json"]', [join(downloads, savedDurationFile)]);
   for (let attempt = 0; attempt < 100; attempt += 1) {
     state = await appState();
     if (state.duration === 31) break;
@@ -2223,15 +2222,9 @@ try {
     rotationImagePath,
     '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="60"><rect width="80" height="60" fill="#ff6600"/></svg>',
   );
-  const documentNode = await page.command('DOM.getDocument');
-  const imageInput = await page.command('DOM.querySelector', {
-    nodeId: documentNode.root.nodeId,
-    selector: 'input[type="file"][accept="image/png,image/jpeg,image/svg+xml"]',
-  });
-  await page.command('DOM.setFileInputFiles', {
-    nodeId: imageInput.nodeId,
-    files: [rotationImagePath],
-  });
+  await setFileInputFiles('input[type="file"][accept="image/png,image/jpeg,image/svg+xml"]', [
+    rotationImagePath,
+  ]);
   await page.evaluate(
     `(() => document.querySelector('input[type="file"][accept="image/png,image/jpeg,image/svg+xml"]').dispatchEvent(new Event('change', { bubbles: true })))()`,
   );
@@ -2388,12 +2381,9 @@ try {
     pivotImagePath,
     '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="120" height="80" fill="#ff6600"/><circle cx="25" cy="20" r="12" fill="#1111ee"/></svg>',
   );
-  const pivotDocument = await page.command('DOM.getDocument');
-  const pivotImageInput = await page.command('DOM.querySelector', {
-    nodeId: pivotDocument.root.nodeId,
-    selector: 'input[type="file"][accept="image/png,image/jpeg,image/svg+xml"]',
-  });
-  await page.command('DOM.setFileInputFiles', { nodeId: pivotImageInput.nodeId, files: [pivotImagePath] });
+  await setFileInputFiles('input[type="file"][accept="image/png,image/jpeg,image/svg+xml"]', [
+    pivotImagePath,
+  ]);
   await page.evaluate(
     `(() => document.querySelector('input[type="file"][accept="image/png,image/jpeg,image/svg+xml"]').dispatchEvent(new Event('change', { bubbles: true })))()`,
   );
@@ -2692,11 +2682,8 @@ try {
   await page.command('Page.setInterceptFileChooserDialog', { enabled: true });
   const pivotProjectChooser = page.waitForEvent('Page.fileChooserOpened');
   await click('.topbar button[title="Ouvrir un projet JSON"]');
-  const pivotChooser = await pivotProjectChooser;
-  await page.command('DOM.setFileInputFiles', {
-    backendNodeId: pivotChooser.backendNodeId,
-    files: [join(downloads, pivotProjectFile)],
-  });
+  await pivotProjectChooser;
+  await setFileInputFiles('input[type="file"][accept=".json"]', [join(downloads, pivotProjectFile)]);
   for (let attempt = 0; attempt < 100; attempt += 1) {
     state = await appState();
     if (state.objects.some((object) => object.kind === 'image' && Math.abs(object.pivotX - 75) < 0.1)) break;
@@ -3405,6 +3392,16 @@ try {
     await page.evaluate(
       `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const input = document.querySelector('[aria-label="Nom du fichier"]'); if (!input) throw new Error('Missing video filename input'); input.value = ${JSON.stringify(fileName)}; input.dispatchEvent(new Event('input', { bubbles: true })); app.project.duration = 0.125; const action = app.project.actions.find(item => item.kind === 'point' && item.pointId === ${JSON.stringify(animatedVertexId)}); action.start = 0; action.duration = 0.125; action.keyframes[0].time = 0; action.keyframes[0].value = [100, 0]; action.keyframes.at(-1).time = 0.125; action.keyframes.at(-1).value = [100, 70]; app.changeDetector.detectChanges(); })()`,
     );
+    const downloadStarted = page.waitForEvent(
+      'Browser.downloadWillBegin',
+      (event) => event.suggestedFilename === `${fileName}.${format}`,
+    );
+    const downloadCompleted = downloadStarted.then((start) =>
+      page.waitForEvent(
+        'Browser.downloadProgress',
+        (event) => event.guid === start.guid && (event.state === 'completed' || event.state === 'canceled'),
+      ),
+    );
     await click('.video-export-actions button.primary');
     let result;
     for (let attempt = 0; attempt < 400; attempt += 1) {
@@ -3417,6 +3414,14 @@ try {
     assert.equal(result.status, 'complete', `${format} polyline export completes: ${result.error}`);
     assert.equal(result.result.frameCount, 3, `${format} polyline export contains three sampled frames`);
     assert.equal(result.result.outputPath, `${fileName}.${format}`);
+    const startedDownload = await downloadStarted;
+    const completedDownload = await downloadCompleted;
+    assert.equal(startedDownload.suggestedFilename, result.result.outputPath);
+    assert.equal(
+      completedDownload.state,
+      'completed',
+      `${format} browser download completes (event=${JSON.stringify(completedDownload)})`,
+    );
     const path = join(downloads, result.result.outputPath);
     let contents;
     for (let attempt = 0; attempt < 100; attempt += 1) {
@@ -3691,11 +3696,8 @@ try {
   assert.ok(vectorObjectWithStyle, 'vector appearance persists with its geometry');
   const vectorProjectChooser = page.waitForEvent('Page.fileChooserOpened');
   await click('.topbar button[title="Ouvrir un projet JSON"]');
-  const vectorChooser = await vectorProjectChooser;
-  await page.command('DOM.setFileInputFiles', {
-    backendNodeId: vectorChooser.backendNodeId,
-    files: [join(downloads, vectorProjectFile)],
-  });
+  await vectorProjectChooser;
+  await setFileInputFiles('input[type="file"][accept=".json"]', [join(downloads, vectorProjectFile)]);
   for (let attempt = 0; attempt < 100; attempt += 1) {
     state = await appState();
     if (!state.dirty && state.objects.length === vectorProject.objects.length) break;
@@ -4375,12 +4377,68 @@ try {
   const bezierAnchorPixel = await renderedCanvasPixelAt(await compositionPoint(...bezierPoints[1]));
   assertHandleColor(bezierAnchorPixel, turquoiseHandle, 'the selected Bezier anchor is rendered turquoise');
 
-  const insertionScreenPoint = await compositionPoint(1255, 330);
-  const insertionProbe = await page.evaluate(
-    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const canvas = document.querySelector('canvas').getBoundingClientRect(); const segment = app.renderer.geometrySegmentAt(app.project, app.time, ${JSON.stringify(drawnBezier.id)}, ${insertionScreenPoint.x} - canvas.left, ${insertionScreenPoint.y} - canvas.top); if (!segment) return null; const object = app.evaluatedSelected; const start = object.geometryPoints.find(point => point.id === segment.startPointId); const end = object.geometryPoints.find(point => point.id === segment.endPointId); const p0 = { x: start.x, y: start.y }; const p1 = { x: start.x + (start.outgoingTangent?.x ?? 0), y: start.y + (start.outgoingTangent?.y ?? 0) }; const p2 = { x: end.x + (end.incomingTangent?.x ?? 0), y: end.y + (end.incomingTangent?.y ?? 0) }; const p3 = { x: end.x, y: end.y }; const t = segment.progress; const u = 1 - t; return { startPointId: start.id, endPointId: end.id, x: u*u*u*p0.x + 3*u*u*t*p1.x + 3*u*t*t*p2.x + t*t*t*p3.x, y: u*u*u*p0.y + 3*u*u*t*p1.y + 3*u*t*t*p2.y + t*t*t*p3.y }; })()`,
+  const firstBezierSegment = drawnBezier.geometryPoints.slice(0, 2);
+  const insertionT = 0.6;
+  const bezierAt = (start, end, progress) => {
+    const inverse = 1 - progress;
+    const p0 = { x: start.x, y: start.y };
+    const p1 = {
+      x: start.x + (start.outgoingTangent?.x ?? 0),
+      y: start.y + (start.outgoingTangent?.y ?? 0),
+    };
+    const p2 = {
+      x: end.x + (end.incomingTangent?.x ?? 0),
+      y: end.y + (end.incomingTangent?.y ?? 0),
+    };
+    const p3 = { x: end.x, y: end.y };
+    return {
+      x:
+        inverse ** 3 * p0.x +
+        3 * inverse ** 2 * progress * p1.x +
+        3 * inverse * progress ** 2 * p2.x +
+        progress ** 3 * p3.x,
+      y:
+        inverse ** 3 * p0.y +
+        3 * inverse ** 2 * progress * p1.y +
+        3 * inverse * progress ** 2 * p2.y +
+        progress ** 3 * p3.y,
+    };
+  };
+  const bezierInsertionLocal = bezierAt(firstBezierSegment[0], firstBezierSegment[1], insertionT);
+  assert.equal(
+    state.actions.some((action) => action.target === drawnBezier.id),
+    false,
+    'the fresh curve has no point animation that could alter its base anchors during insertion',
   );
-  assert.ok(insertionProbe, 'the selected curve segment can be hit for De Casteljau insertion');
+  const insertionScreenPoint = await compositionPoint(
+    drawnBezier.x - drawnBezier.width / 2 + bezierInsertionLocal.x,
+    drawnBezier.y - drawnBezier.height / 2 + bezierInsertionLocal.y,
+  );
+  const insertionSegment = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const canvas = document.querySelector('canvas').getBoundingClientRect(); return app.renderer.geometrySegmentAt(app.project, app.time, ${JSON.stringify(drawnBezier.id)}, ${insertionScreenPoint.x} - canvas.left, ${insertionScreenPoint.y} - canvas.top); })()`,
+  );
+  assert.ok(insertionSegment, 'the selected curve segment can be hit for De Casteljau insertion');
+  const insertionStart = drawnBezier.geometryPoints.find(
+    (point) => point.id === insertionSegment.startPointId,
+  );
+  const insertionEnd = drawnBezier.geometryPoints.find((point) => point.id === insertionSegment.endPointId);
+  assert.ok(insertionStart && insertionEnd, 'the hit segment references the original stable anchors');
   await rightClickAtPoint(insertionScreenPoint);
+  const insertionSegmentUsed = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return { kind: app.pointContextMenu?.kind, segment: app.pointContextMenu?.segment }; })()`,
+  );
+  assert.equal(
+    insertionSegmentUsed.kind,
+    'segment',
+    'a point on the rendered curve opens the segment insertion command, not the nearby selected-anchor command',
+  );
+  assert.equal(insertionSegmentUsed.segment.startPointId, insertionSegment.startPointId);
+  assert.equal(insertionSegmentUsed.segment.endPointId, insertionSegment.endPointId);
+  const insertionProbe = {
+    startPointId: insertionSegmentUsed.segment.startPointId,
+    endPointId: insertionSegmentUsed.segment.endPointId,
+    ...bezierAt(insertionStart, insertionEnd, insertionSegmentUsed.segment.progress),
+  };
   await clickAt('.point-context-menu [role="menuitem"]');
   state = await appState();
   const insertedBezierPoint = state.objects
@@ -4832,8 +4890,14 @@ try {
   const endGrip = await page.evaluate(`(() => {
     const bar = document.querySelector('.object-lifetime[data-object-id="${editableTriangle.id}"]');
     const axis = bar.parentElement.getBoundingClientRect();
-    const handle = bar.querySelector('.lifetime-end-grip').getBoundingClientRect();
-    return { x: handle.left + handle.width / 2, y: handle.top + handle.height / 2, targetX: axis.left + (3.5 / window.ng.getComponent(document.querySelector('lae-root')).project.duration) * axis.width };
+    const handleElement = bar.querySelector('.lifetime-end-grip');
+    handleElement.scrollIntoView({ block: 'nearest', inline: 'center' });
+    const handle = handleElement.getBoundingClientRect();
+    const timeline = window.ng.getComponent(document.querySelector('lae-timeline-panel'));
+    const startX = handle.left + handle.width / 2;
+    const object = window.ng.getComponent(document.querySelector('lae-root')).project.objects.find(object => object.id === ${JSON.stringify(editableTriangle.id)});
+    const currentEnd = object.lifetimeEndLinked === false ? (object.lifetimeEnd ?? timeline.durationScale) : timeline.durationScale;
+    return { x: startX, y: handle.top + handle.height / 2, targetX: startX + ((3.5 - currentEnd) / timeline.durationScale) * axis.width };
   })()`);
   await page.command('Input.dispatchMouseEvent', {
     type: 'mousePressed',
@@ -4867,6 +4931,7 @@ try {
   );
   const lifetimeShift = await page.evaluate(`(() => {
     const bar = document.querySelector('.object-lifetime[data-object-id="${editableTriangle.id}"]');
+    bar.scrollIntoView({ block: 'center', inline: 'nearest' });
     const axis = bar.parentElement.getBoundingClientRect();
     const rect = bar.getBoundingClientRect();
     const duration = window.ng.getComponent(document.querySelector('lae-root')).project.duration;
@@ -5065,6 +5130,12 @@ try {
   const precisionExportBeforeGrid = await page.evaluate(
     `(async () => { const app = window.ng.getComponent(document.querySelector('lae-root')); return (await app.renderer.exportFrames(app.project, 1))[0]; })()`,
   );
+  const resetPrecisionButtons = await page.evaluate(
+    `([...document.querySelectorAll('.precision-controls button')].map(button => button.getAttribute('aria-pressed') === 'true'))`,
+  );
+  for (const [index, isPressed] of resetPrecisionButtons.entries()) {
+    if (isPressed) await click(`.precision-controls button:nth-of-type(${index + 1})`);
+  }
   await click('.precision-controls button:nth-of-type(1)');
   await setSelect('.precision-controls select', '20');
   await click('.precision-controls button:nth-of-type(2)');
@@ -5152,6 +5223,10 @@ try {
     `dragging from the left edge creates a vertical guide at the scene coordinate (${JSON.stringify(createdManualGuides)})`,
   );
   await setSelect('.precision-controls select', 'custom');
+  await waitForEditorState(
+    `Boolean(document.querySelector('.precision-controls input[aria-label]'))`,
+    'the custom grid spacing field renders after selecting Custom',
+  );
   await page.evaluate(
     `(() => { const input = document.querySelector('.precision-controls input'); input.value = '17.5'; input.dispatchEvent(new Event('input', { bubbles: true })); })()`,
   );
@@ -5244,15 +5319,24 @@ try {
     `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); const roots = app.project.objects.filter(object => !object.parentId && object.kind !== 'group' && object.visible && !object.locked && !app.project.actions.some(action => action.target === object.id && action.locked && ['move', 'bounce', 'shake'].includes(action.kind))).slice(-3); if (roots.length < 3) throw new Error('Need three unlocked root objects for precision alignment tests'); app.setObjectSelection(roots.map(object => object.id), roots.at(-1).id); app.render(); app.changeDetector.detectChanges(); const bounds = roots.map(object => { const screen = app.renderer.getObjectScreenBounds(app.project.objects.find(item => item.id === object.id)); const a = app.screenToComposition(screen.left, screen.top); const b = app.screenToComposition(screen.right, screen.bottom); return { id: object.id, left: a.x, right: b.x, top: a.y, bottom: b.y }; }); return { ids: roots.map(object => object.id), bounds }; })()`,
   );
   assert.equal(alignTargets.ids.length, 3, 'three real project objects are selected for alignment');
-  await clickAt('.precision-align-buttons button:nth-of-type(1)');
-  const alignedBounds = await page.evaluate(
-    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.selectedTransformObjects.map(object => { const screen = app.renderer.getObjectScreenBounds(app.project.objects.find(item => item.id === object.id)); return { left: app.screenToComposition(screen.left, screen.top).x, right: app.screenToComposition(screen.right, screen.bottom).x }; }); })()`,
+  const precisionIconLayout = await page.evaluate(
+    `(() => { const inspector = document.querySelector('.inspector'); const buttons = [...document.querySelectorAll('.precision-align-buttons button')]; return { count: buttons.length, icons: buttons.map(button => { const rect = button.querySelector('svg').getBoundingClientRect(); return { width: rect.width, height: rect.height, visible: rect.width > 0 && rect.height > 0 }; }), overflow: inspector.scrollWidth > inspector.clientWidth }; })()`,
   );
+  assert.equal(precisionIconLayout.count, 8, 'all eight alignment and distribution commands are rendered');
   assert.ok(
-    alignedBounds.every((bounds) => Math.abs(bounds.left - alignedBounds[0].left) < 1e-5),
-    'the inspector alignment command aligns selected object bounds on the same axis',
+    precisionIconLayout.icons.every(
+      (icon) =>
+        icon.visible && icon.width >= 20 && icon.width <= 24 && icon.height >= 20 && icon.height <= 24,
+    ),
+    `precision command icons remain legible at 20–24 CSS pixels: ${JSON.stringify(precisionIconLayout.icons)}`,
   );
-  await clickAt('.precision-align-buttons button:nth-of-type(7)');
+  assert.equal(
+    precisionIconLayout.overflow,
+    false,
+    'precision controls do not create horizontal inspector overflow',
+  );
+  const distributionOrder = [...alignTargets.bounds].sort((a, b) => a.left - b.left);
+  await clickAt('.distribution-commands button:first-of-type');
   const distributedBounds = await page.evaluate(
     `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.selectedTransformObjects.map(object => { const screen = app.renderer.getObjectScreenBounds(app.project.objects.find(item => item.id === object.id)); return { id: object.id, left: app.screenToComposition(screen.left, screen.top).x, right: app.screenToComposition(screen.right, screen.bottom).x }; }); })()`,
   );
@@ -5263,9 +5347,23 @@ try {
     'the inspector distribution command creates equal horizontal gaps',
   );
   assert.ok(
-    Math.abs(distributedBounds[0].left - alignedBounds[0].left) < 1e-5 &&
-      Math.abs(distributedBounds[2].right - alignedBounds[2].right) < 1e-5,
+    Math.abs(
+      distributedBounds.find((bounds) => bounds.id === distributionOrder[0].id).left -
+        distributionOrder[0].left,
+    ) < 1e-5 &&
+      Math.abs(
+        distributedBounds.find((bounds) => bounds.id === distributionOrder.at(-1).id).right -
+          distributionOrder.at(-1).right,
+      ) < 1e-5,
     'horizontal distribution keeps both endpoint objects fixed',
+  );
+  await clickAt('.alignment-commands button:first-of-type');
+  const alignedBounds = await page.evaluate(
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); return app.selectedTransformObjects.map(object => { const screen = app.renderer.getObjectScreenBounds(app.project.objects.find(item => item.id === object.id)); return { left: app.screenToComposition(screen.left, screen.top).x, right: app.screenToComposition(screen.right, screen.bottom).x }; }); })()`,
+  );
+  assert.ok(
+    alignedBounds.every((bounds) => Math.abs(bounds.left - alignedBounds[0].left) < 1e-5),
+    'the inspector alignment command aligns selected object bounds on the same axis',
   );
 
   console.log(

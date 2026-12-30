@@ -1,29 +1,11 @@
 import { Injectable, computed, signal } from '@angular/core';
 
-export type TutorialStepKind = 'presentation' | 'demonstration' | 'guided';
-export type TutorialAction =
-  | 'select-object'
-  | 'create-shape'
-  | 'transform-object'
-  | 'create-keyframe'
-  | 'seek-timeline'
-  | 'edit-geometry'
-  | 'change-lifetime'
-  | 'group-objects'
-  | 'toggle-snap'
-  | 'align-objects'
-  | 'undo-redo'
-  | 'open-export';
-
 export interface TutorialStep {
   id: string;
   chapter: number;
-  kind: TutorialStepKind;
   titleKey: string;
   bodyKey: string;
   target?: string;
-  expectedAction?: TutorialAction;
-  expectedActions?: readonly TutorialAction[];
 }
 
 const chapterNames = [
@@ -41,21 +23,6 @@ const chapterNames = [
   'export',
 ] as const;
 
-const guidedActions: TutorialAction[] = [
-  'select-object',
-  'select-object',
-  'create-shape',
-  'transform-object',
-  'create-keyframe',
-  'edit-geometry',
-  'seek-timeline',
-  'change-lifetime',
-  'group-objects',
-  'toggle-snap',
-  'undo-redo',
-  'open-export',
-];
-
 export const TUTORIAL_STEPS: readonly TutorialStep[] = chapterNames.flatMap((chapterName, index) => {
   const chapter = index + 1;
   const chapterKey = `tutorial.chapters.${chapterName}`;
@@ -63,7 +30,6 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = chapterNames.flatMap((cha
     {
       id: `${chapterName}-intro`,
       chapter,
-      kind: 'presentation',
       titleKey: `${chapterKey}.title`,
       bodyKey: `${chapterKey}.intro`,
       target: [
@@ -84,7 +50,6 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = chapterNames.flatMap((cha
     {
       id: `${chapterName}-demo`,
       chapter,
-      kind: 'demonstration',
       titleKey: `${chapterKey}.demoTitle`,
       bodyKey: `${chapterKey}.demo`,
       target: [
@@ -102,29 +67,6 @@ export const TUTORIAL_STEPS: readonly TutorialStep[] = chapterNames.flatMap((cha
         'export',
       ][index],
     },
-    {
-      id: `${chapterName}-practice`,
-      chapter,
-      kind: 'guided',
-      titleKey: `${chapterKey}.practiceTitle`,
-      bodyKey: `${chapterKey}.practice`,
-      target: [
-        'layers',
-        'canvas',
-        'shape-tool',
-        'inspector',
-        'timeline',
-        'canvas',
-        'timeline',
-        'timeline',
-        'layers',
-        'precision',
-        'undo',
-        'export',
-      ][index],
-      expectedAction: guidedActions[index],
-      ...(index === 9 ? { expectedActions: ['toggle-snap', 'align-objects'] as const } : {}),
-    },
   ];
 });
 
@@ -133,9 +75,7 @@ export class TutorialService {
   readonly active = signal(false);
   readonly welcomeOpen = signal(false);
   readonly currentIndex = signal(0);
-  readonly actionValidated = signal(false);
   readonly conclusion = signal(false);
-  readonly demoRunId = signal(0);
   readonly step = computed(() => TUTORIAL_STEPS[this.currentIndex()] ?? null);
   readonly progress = computed(() =>
     TUTORIAL_STEPS.length ? (this.currentIndex() + 1) / TUTORIAL_STEPS.length : 0,
@@ -174,7 +114,6 @@ export class TutorialService {
   start(): void {
     this.welcomeOpen.set(false);
     this.currentIndex.set(0);
-    this.actionValidated.set(false);
     this.conclusion.set(false);
     this.active.set(true);
   }
@@ -182,7 +121,6 @@ export class TutorialService {
   stop(): void {
     this.active.set(false);
     this.conclusion.set(false);
-    this.actionValidated.set(false);
   }
 
   next(): void {
@@ -192,7 +130,6 @@ export class TutorialService {
       return;
     }
     this.currentIndex.update((index) => index + 1);
-    this.actionValidated.set(false);
   }
 
   previous(): void {
@@ -203,21 +140,5 @@ export class TutorialService {
       return;
     }
     if (this.currentIndex() > 0) this.currentIndex.update((index) => index - 1);
-    this.actionValidated.set(false);
-  }
-
-  skipStep(): void {
-    this.next();
-  }
-  retry(): void {
-    this.actionValidated.set(false);
-  }
-  replay(): void {
-    this.demoRunId.update((count) => count + 1);
-  }
-  record(action: TutorialAction): void {
-    const step = this.step();
-    if (step?.expectedAction === action || step?.expectedActions?.includes(action))
-      this.actionValidated.set(true);
   }
 }
