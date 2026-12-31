@@ -19,7 +19,7 @@ const token = randomBytes(32).toString('hex');
 const profile = await mkdtemp(join(tmpdir(), 'lae-mcp-e2e-'));
 const appPort = await unusedPort();
 const debugPort = await unusedPort();
-const bridgePort = 18765;
+const bridgePort = await unusedPort();
 const appOrigin = `http://127.0.0.1:${appPort}`;
 const app = spawn(
   process.execPath,
@@ -37,6 +37,7 @@ const mcpTransport = new StdioClientTransport({
   },
   stderr: 'pipe',
 });
+mcpTransport.stderr?.on('data', (chunk) => process.stderr.write(chunk));
 const mcp = new Client({ name: 'lae-live-app-test', version: '1.0.0' });
 let browser;
 let page;
@@ -76,7 +77,7 @@ test('MCP writes and output previews synchronize with the running Angular applic
   await page.command('Page.enable');
   await page.command('Runtime.enable');
   await page.command('Page.addScriptToEvaluateOnNewDocument', {
-    source: `localStorage.setItem('lae.mcp.token', ${JSON.stringify(token)}); localStorage.setItem('lae.mcp.enabled', 'true'); localStorage.setItem('lae.mcp.mode', 'read-write'); localStorage.setItem('lae.startupScreen.enabled', 'false');`,
+    source: `(() => { const nativeFetch = window.fetch.bind(window); const originalBridge = 'http://127.0.0.1:18765'; const testBridge = 'http://127.0.0.1:${bridgePort}'; window.fetch = (input, init) => { const inputUrl = input instanceof Request ? input.url : input instanceof URL ? input.href : input; if (typeof inputUrl !== 'string' || !inputUrl.startsWith(originalBridge)) return nativeFetch(input, init); const updatedUrl = inputUrl.replace(originalBridge, testBridge); return nativeFetch(input instanceof Request ? new Request(updatedUrl, input) : updatedUrl, init); }; localStorage.setItem('lae.mcp.token', ${JSON.stringify(token)}); localStorage.setItem('lae.mcp.enabled', 'true'); localStorage.setItem('lae.mcp.mode', 'read-write'); localStorage.setItem('lae.startupScreen.enabled', 'false'); })();`,
   });
   await page.command('Page.navigate', { url: appOrigin });
   await waitForPage(() => page.evaluate("document.querySelector('[data-help-menu-button]') !== null"));
@@ -306,6 +307,77 @@ test('MCP writes and output previews synchronize with the running Angular applic
     page.evaluate("document.querySelector('lae-timeline-panel .play')?.textContent.trim() === 'Ⅱ'"),
   );
   assert.equal((await toolJson('lae_set_playback', { state: 'pause' })).playing, false);
+
+  const noDestinationSave = await toolJson('lae_save_project', {});
+  assert.equal(noDestinationSave.status, 'destination-required');
+  const saveAsRequest = await toolJson('lae_save_project_as', {});
+  assert.equal(saveAsRequest.status, 'new-destination-required');
+  await page.evaluate(`(() => {
+    let fileText = '';
+    let pendingText = '';
+    window.__mcpSaveTest = { fileText, pickerCalls: 0, writeCount: 0 };
+    window.__mcpProjectHandle = {
+      name: 'mcp-authorized-project.json',
+      getFile: async () => {
+        const content = window.__mcpSaveTest.fileText;
+        return { text: async () => content, arrayBuffer: async () => new TextEncoder().encode(content).buffer };
+      },
+      createWritable: async () => ({
+        write: async (blob) => { pendingText = await blob.text(); },
+        close: async () => { window.__mcpSaveTest.fileText = pendingText; window.__mcpSaveTest.writeCount += 1; },
+        abort: async () => {},
+      }),
+    };
+    Object.defineProperty(window, 'showSaveFilePicker', { configurable: true, value: async () => { window.__mcpSaveTest.pickerCalls += 1; return window.__mcpProjectHandle; } });
+    Object.defineProperty(window, 'showOpenFilePicker', { configurable: true, value: async () => [window.__mcpProjectHandle] });
+  })()`);
+  assert.equal(
+    await page.evaluate("window.ng.getComponent(document.querySelector('lae-root')).saveAs()"),
+    true,
+  );
+  assert.equal(await page.evaluate('window.__mcpSaveTest.pickerCalls'), 1);
+  const authorizedFile = JSON.parse(await page.evaluate('window.__mcpSaveTest.fileText'));
+  assert.ok(authorizedFile.objects.some((object) => object.id === created.id));
+  projectRevision = await toolJson('lae_get_project', {});
+  await toolJson('lae_update_object', {
+    expectedRevision: projectRevision.revision,
+    objectId: created.id,
+    changes: { x: 915 },
+  });
+  const savedByMcp = await toolJson('lae_save_project', {});
+  assert.equal(savedByMcp.status, 'saved');
+  assert.equal(savedByMcp.dirty, false);
+  assert.equal(await page.evaluate('window.__mcpSaveTest.pickerCalls'), 1);
+  const savedObjectId = JSON.stringify(created.id);
+  assert.equal(
+    await page.evaluate(
+      `JSON.parse(window.__mcpSaveTest.fileText).objects.find((item) => item.id === ${savedObjectId}).x`,
+    ),
+    915,
+  );
+  assert.equal(
+    await page.evaluate("window.ng.getComponent(document.querySelector('lae-root')).open()"),
+    true,
+  );
+  assert.equal(
+    await page.evaluate(
+      `window.ng.getComponent(document.querySelector('lae-root')).project.objects.find((item) => item.id === ${savedObjectId}).x`,
+    ),
+    915,
+    'reopening the browser-authorized project keeps the MCP change',
+  );
+  await toolJson('lae_create_project', { name: 'MCP Save Destination Reset', width: 800, height: 600 });
+  const newProjectSave = await toolJson('lae_save_project', {});
+  assert.equal(newProjectSave.status, 'destination-required');
+  const newProjectSaveAs = await toolJson('lae_save_project_as', {});
+  assert.equal(newProjectSaveAs.status, 'new-destination-required');
+  assert.equal(await page.evaluate('window.__mcpSaveTest.pickerCalls'), 1);
+  assert.equal(
+    await page.evaluate(
+      `JSON.parse(window.__mcpSaveTest.fileText).objects.find((item) => item.id === ${savedObjectId}).x`,
+    ),
+    915,
+  );
 });
 
 async function toolJson(name, args) {

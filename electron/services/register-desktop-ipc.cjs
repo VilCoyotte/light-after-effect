@@ -2,9 +2,71 @@ const { app, ipcMain, dialog } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { createHash, randomUUID } = require('node:crypto');
 const { VideoExportService } = require('./video-export.cjs');
 
 function registerDesktopIpc(window, languageApi) {
+  const projectDestinations = new Map();
+  const createDestination = (ownerId, filePath, fileName, fingerprint) => {
+    const destinationId = randomUUID();
+    projectDestinations.set(destinationId, { ownerId, filePath, fileName, fingerprint });
+    return { destinationId, fileName };
+  };
+  const assertProjectSender = (event) => {
+    if (event.sender.id !== window.webContents.id) throw new Error('Untrusted project file request.');
+  };
+  const fileFingerprint = async (filePath) => {
+    try {
+      const contents = await fs.readFile(filePath);
+      return createHash('sha256').update(contents).digest('hex');
+    } catch (error) {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
+    }
+  };
+  const fileErrorReason = (error) => {
+    if (error?.code === 'EACCES' || error?.code === 'EPERM' || error?.code === 'EROFS') return 'permission';
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return 'destination-lost';
+    return 'write-failed';
+  };
+  const atomicWrite = async (filePath, json) => {
+    const temporaryPath = path.join(
+      path.dirname(filePath),
+      `.${path.basename(filePath)}.${randomUUID()}.tmp`,
+    );
+    let handle;
+    try {
+      handle = await fs.open(temporaryPath, 'wx', 0o600);
+      await handle.writeFile(json, 'utf8');
+      await handle.sync();
+      await handle.close();
+      handle = undefined;
+      await fs.rename(temporaryPath, filePath);
+    } finally {
+      if (handle) await handle.close().catch(() => undefined);
+      await fs.rm(temporaryPath, { force: true }).catch(() => undefined);
+    }
+  };
+  const writeToDestination = async (event, destinationId, json) => {
+    if (typeof destinationId !== 'string' || destinationId.length > 64)
+      return { status: 'destination-required' };
+    const destination = projectDestinations.get(destinationId);
+    if (!destination || destination.ownerId !== event.sender.id) return { status: 'destination-required' };
+    try {
+      const currentFingerprint = await fileFingerprint(destination.filePath);
+      if (currentFingerprint !== destination.fingerprint)
+        return {
+          status: 'error',
+          reason: currentFingerprint === null ? 'destination-lost' : 'external-change',
+        };
+      await atomicWrite(destination.filePath, json);
+      destination.fingerprint = createHash('sha256').update(json).digest('hex');
+      return { status: 'saved', destinationId, fileName: destination.fileName };
+    } catch (error) {
+      return { status: 'error', reason: fileErrorReason(error) };
+    }
+  };
+
   ipcMain.handle('app:system-languages', () => languageApi.getSystemLanguages());
   ipcMain.handle('app:set-language-preference', (_event, preference) => {
     if (!['auto', 'en', 'fr', 'es'].includes(preference)) return false;
@@ -33,25 +95,69 @@ function registerDesktopIpc(window, languageApi) {
     }
   });
   const videoExport = new VideoExportService();
-  ipcMain.handle('project:open', async () => {
-    const result = await dialog.showOpenDialog(window, {
-      filters: [{ name: languageApi.translate('project.fileType'), extensions: ['json'] }],
-      properties: ['openFile'],
-    });
-    if (result.canceled || !result.filePaths[0]) return null;
-    return fs.readFile(result.filePaths[0], 'utf8');
+  ipcMain.handle('project:open', async (event) => {
+    assertProjectSender(event);
+    let result;
+    try {
+      result = await dialog.showOpenDialog(window, {
+        filters: [{ name: languageApi.translate('project.fileType'), extensions: ['json'] }],
+        properties: ['openFile'],
+      });
+    } catch (error) {
+      return { status: 'error', reason: fileErrorReason(error) };
+    }
+    if (result.canceled || !result.filePaths[0]) return { status: 'cancelled' };
+    const filePath = result.filePaths[0];
+    try {
+      const stat = await fs.stat(filePath);
+      if (!stat.isFile() || stat.size > 100_000_000) return { status: 'error', reason: 'write-failed' };
+      const contents = await fs.readFile(filePath, 'utf8');
+      const destination = createDestination(
+        event.sender.id,
+        filePath,
+        path.basename(filePath),
+        createHash('sha256').update(contents).digest('hex'),
+      );
+      return { status: 'opened', json: contents, ...destination };
+    } catch (error) {
+      return { status: 'error', reason: fileErrorReason(error) };
+    }
   });
 
-  ipcMain.handle('project:save', async (_event, json, name) => {
+  ipcMain.handle('project:save', async (event, destinationId, json) => {
+    assertProjectSender(event);
     if (typeof json !== 'string' || json.length > 100_000_000)
-      throw new Error(languageApi.translate('errors.invalidProjectData'));
-    const result = await dialog.showSaveDialog(window, {
-      defaultPath: `${String(name || 'projet').replace(/[\\/:*?"<>|]/g, '_')}.lae.json`,
-      filters: [{ name: languageApi.translate('project.fileType'), extensions: ['json'] }],
-    });
-    if (result.canceled || !result.filePath) return false;
-    await fs.writeFile(result.filePath, json, 'utf8');
-    return true;
+      return { status: 'error', reason: 'write-failed' };
+    return writeToDestination(event, destinationId, json);
+  });
+
+  ipcMain.handle('project:save-as', async (event, json, suggestedFileName) => {
+    assertProjectSender(event);
+    if (typeof json !== 'string' || json.length > 100_000_000)
+      return { status: 'error', reason: 'write-failed' };
+    const safeName = path
+      .basename(typeof suggestedFileName === 'string' ? suggestedFileName : 'project.json')
+      .replace(/[\\/:*?"<>|\0]/g, '_');
+    let result;
+    try {
+      result = await dialog.showSaveDialog(window, {
+        defaultPath: safeName.toLocaleLowerCase().endsWith('.json') ? safeName : `${safeName}.json`,
+        filters: [{ name: languageApi.translate('project.fileType'), extensions: ['json'] }],
+      });
+    } catch (error) {
+      return { status: 'error', reason: fileErrorReason(error) };
+    }
+    if (result.canceled || !result.filePath) return { status: 'cancelled' };
+    try {
+      const fileName = path.basename(result.filePath);
+      const existingFingerprint = await fileFingerprint(result.filePath);
+      const destination = createDestination(event.sender.id, result.filePath, fileName, existingFingerprint);
+      const saved = await writeToDestination(event, destination.destinationId, json);
+      if (saved.status !== 'saved') projectDestinations.delete(destination.destinationId);
+      return saved;
+    } catch (error) {
+      return { status: 'error', reason: fileErrorReason(error) };
+    }
   });
 
   ipcMain.handle('export:png', async (_event, frames, fps) => {
@@ -113,7 +219,10 @@ function registerDesktopIpc(window, languageApi) {
       videoExportError(error);
     }
   });
-  window.on('closed', () => void videoExport.cancel());
+  window.on('closed', () => {
+    projectDestinations.clear();
+    void videoExport.cancel();
+  });
 }
 
 module.exports = { registerDesktopIpc };

@@ -17,8 +17,13 @@ export interface DesktopBridge {
   setLanguagePreference(preference: 'auto' | DesktopAppLanguage): Promise<boolean>;
   onMenuAction(listener: (action: string) => void): () => void;
   onMenuLanguage(listener: (preference: string) => void): () => void;
-  openProject(): Promise<string | null>;
-  saveProject(json: string, name: string): Promise<boolean>;
+  openProject(): Promise<
+    | { status: 'opened'; json: string; destinationId: string; fileName: string }
+    | { status: 'cancelled' }
+    | { status: 'error'; reason: 'permission' | 'destination-lost' | 'write-failed' }
+  >;
+  saveProject(destinationId: string, json: string): Promise<DesktopProjectSaveResult>;
+  saveProjectAs(json: string, suggestedFileName: string): Promise<DesktopProjectSaveResult>;
   exportPng(frames: string[], fps: number): Promise<unknown>;
   checkFfmpeg(): Promise<{
     available: boolean;
@@ -56,6 +61,12 @@ export interface VideoExportProgress {
   remainingSeconds: number | null;
   percent: number;
 }
+
+export type DesktopProjectSaveResult =
+  | { status: 'saved'; destinationId: string; fileName: string }
+  | { status: 'cancelled' }
+  | { status: 'destination-required' }
+  | { status: 'error'; reason: 'permission' | 'destination-lost' | 'external-change' | 'write-failed' };
 
 declare global {
   interface Window {

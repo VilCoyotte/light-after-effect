@@ -51,6 +51,7 @@ function updateApplicationMenu(window) {
         },
         {
           label: textFor(currentLanguage, 'project.saveAs'),
+          accelerator: 'CmdOrCtrl+Shift+S',
           click: () => window.webContents.send('menu:action', 'saveAs'),
         },
         { type: 'separator' },

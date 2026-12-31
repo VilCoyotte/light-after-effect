@@ -28,7 +28,9 @@ tool_timeout_sec = 180
 
 Restart Codex after changing its MCP configuration. The LAE browser/Electron process must also be running with MCP enabled. Rebuild after source changes. The default local bridge port is 18765; `LAE_MCP_BRIDGE_PORT` can change the server-side port, but the Angular client currently uses the default port. The origin allowlist defaults to development origins and Electron's `null` file origin; `LAE_MCP_ALLOWED_ORIGINS` can override it for development.
 
-The MCP token is stored in the application's local storage and in the MCP client's environment. Treat it as a local credential. Disabling MCP in LAE disconnects the bridge. Read-only mode rejects project mutations. Each write may include `expectedRevision`; stale revisions fail instead of silently overwriting intervening edits. File open/save remain in LAE's normal picker and unsaved-change workflow.
+The MCP token is stored in the application's local storage and in the MCP client's environment. Treat it as a local credential. Disabling MCP in LAE disconnects the bridge. Read-only mode rejects project mutations. Each write may include `expectedRevision`; stale revisions fail instead of silently overwriting intervening edits.
+
+Project destinations are kept outside the project JSON. In Electron, opening or saving a project authorizes an opaque destination held by the main process; later `lae_save_project` calls write there without reopening the picker. In browsers with the File System Access API, LAE retains the user-granted file handle and reuses it. Firefox and browsers without a compatible API use downloads; LAE reports `download-requested` and keeps the project marked as modified because the browser does not confirm the write. When MCP has no authorized destination, `lae_save_project` returns `destination-required` immediately. `lae_save_project_as` returns `new-destination-required`; the user must choose **Save As** in LAE, then MCP can save to that destination. MCP never accepts a filesystem path.
 
 ## Transport and operation model
 

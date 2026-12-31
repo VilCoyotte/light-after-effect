@@ -76,6 +76,7 @@ export interface McpEditorHost {
   createMcpProject(settings: McpProjectSettings): unknown;
   updateMcpProject(changes: Record<string, unknown>): unknown;
   saveMcpProject(): Promise<unknown>;
+  saveMcpProjectAs(): unknown;
   openMcpProject(): Promise<unknown>;
   loadMcpExample(): Promise<unknown>;
   startMcpVideoExport(options: McpVideoExportRequest): { taskId: string; state: string };
@@ -198,6 +199,9 @@ export class McpControlService {
       case 'project.save':
         assertWrite(host, params);
         return host.saveMcpProject();
+      case 'project.save-as':
+        assertWrite(host, params);
+        return host.saveMcpProjectAs();
       case 'project.open':
         assertWrite(host, params);
         return host.openMcpProject();

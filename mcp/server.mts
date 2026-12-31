@@ -68,6 +68,14 @@ function result(value: unknown) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(value) }] };
 }
 
+function structuredResult(value: unknown) {
+  const structuredContent = value && typeof value === 'object' && !Array.isArray(value) ? value : { value };
+  return {
+    content: [{ type: 'text' as const, text: JSON.stringify(value) }],
+    structuredContent,
+  };
+}
+
 function imageResult(value: unknown) {
   if (!value || typeof value !== 'object' || !('data' in value) || typeof value.data !== 'string') {
     return failure({ code: 'LAE_INVALID_IMAGE_RESULT', message: 'LAE returned an invalid preview image.' });
@@ -261,7 +269,7 @@ server.registerTool(
   'lae_save_project',
   {
     description:
-      'Save the active project using LAE’s existing save workflow and file picker. The tool does not accept arbitrary output paths or overwrite options.',
+      'Save the active project to its previously authorized destination. Returns structured status values for success, destination-required, cancellation, downloads, and write errors. If none exists, returns destination-required without opening or waiting for a file picker. Never accepts arbitrary filesystem paths.',
     inputSchema: z.object({
       instanceId: z.string().optional(),
       expectedRevision: z.number().int().nonnegative().optional(),
@@ -269,7 +277,26 @@ server.registerTool(
   },
   async (args) => {
     try {
-      return result(await appCommand('project.save', args, true));
+      return structuredResult(await appCommand('project.save', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_save_project_as',
+  {
+    description:
+      'Request a new project destination without blocking on a file picker. Returns new-destination-required; the user must choose Save As in LAE, after which a later save uses that authorized destination. No filesystem path is accepted.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+    }),
+  },
+  async (args) => {
+    try {
+      return structuredResult(await appCommand('project.save-as', args, true));
     } catch (error) {
       return failure(error);
     }
@@ -982,7 +1009,7 @@ server.registerTool(
   },
 );
 
-const docs = `Light After Effect MCP guide\n\nCoordinates: composition pixels, origin top-left, positive y downward. Time: seconds. Rotation: cumulative degrees.\n\nWorkflow: inspect status and project; list objects; create or update; create animations; inspect evaluated state; undo/redo if needed; save from the LAE interface.\n\nWrites require LAE MCP access enabled in Preferences and read/write mode. No file paths or shell commands are accepted by this server.\n`;
+const docs = `Light After Effect MCP guide\n\nCoordinates: composition pixels, origin top-left, positive y downward. Time: seconds. Rotation: cumulative degrees.\n\nWorkflow: inspect status and project; list objects; create or update; create animations; inspect evaluated state; undo/redo if needed; save with lae_save_project after the user has authorized a destination in LAE. If no destination exists, the save tool returns destination-required immediately. lae_save_project_as requests a new destination; the user must choose Save As in LAE before a later MCP save can use it. Browser-only downloads are reported as requested, not as verified writes.\n\nWrites require LAE MCP access enabled in Preferences and read/write mode. No file paths or shell commands are accepted by this server.\n`;
 server.registerTool(
   'lae_get_guide',
   {

@@ -31,7 +31,11 @@ import { DEFAULT_TEXT_ANIMATION_SETTINGS } from '../../core/models/project.model
 import { createDemoProject, createShowcaseProject } from '../../core/models/demo-project';
 import { TutorialOverlayComponent } from '../tutorial/tutorial-overlay.component';
 import { TutorialService } from '../tutorial/tutorial.service';
-import { ProjectFileService } from '../../core/services/project-file.service';
+import {
+  ProjectFileService,
+  type ProjectFileDestination,
+  type ProjectFileSaveResult,
+} from '../../core/services/project-file.service';
 import {
   McpControlService,
   type McpCreateAnimationRequest,
@@ -232,6 +236,10 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   mcpCopyFeedback = '';
   private mcpCopyFeedbackTimer?: ReturnType<typeof setTimeout>;
   projectSessionId = crypto.randomUUID();
+  projectFileDestination: ProjectFileDestination | null = null;
+  projectFileNameHint = '';
+  projectFileFeedback = '';
+  private projectFileFeedbackTimer?: ReturnType<typeof setTimeout>;
   projectRevision = 0;
   helpMenuOpen = false;
   viewMenuOpen = false;
@@ -573,6 +581,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.setPointEditing(false);
     this.project = this.localizedShowcase();
     this.projectSessionId = crypto.randomUUID();
+    this.projectFileDestination = null;
+    this.projectFileNameHint = '';
     this.projectRevision = 0;
     this.selectedId = 'title';
     this.selectedActionId = null;
@@ -1390,6 +1400,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   ngOnDestroy() {
     this.mcpControl.detach();
     this.clearMcpCopyFeedback();
+    this.clearProjectFileFeedback();
     this.finishTextEditing(false);
     cancelAnimationFrame(this.raf);
     this.listenerController.abort();
@@ -1558,6 +1569,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           if (this.interaction?.type !== 'pan') this.canvasRef.nativeElement.style.cursor = 'grab';
         }
         if (editingText) return;
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+          event.preventDefault();
+          if (event.shiftKey) void this.saveAs();
+          else void this.save();
+          return;
+        }
         if (event.key.startsWith('Arrow') && this.handlePrecisionArrowKeyDown(event)) return;
         const objectShortcutContext = !this.pointEditing && !this.pivotEditing && !this.shapeDrawing.tool;
         if (objectShortcutContext && event.key === 'F2' && this.selected?.kind === 'group') {
@@ -5642,9 +5659,42 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   async saveMcpProject(): Promise<Record<string, unknown>> {
-    if (!(await this.save()))
-      throw new Error('The project was not saved; check the save dialog or cancel state.');
-    return this.mcpProjectSummary();
+    if (!this.projectFileDestination) {
+      this.setProjectFileFeedback('project.destinationRequired');
+      return { status: 'destination-required', ...this.mcpProjectSummary() };
+    }
+    const projectId = this.projectSessionId;
+    const projectSnapshot = this.serializeProject();
+    const project = structuredClone(this.project);
+    const destination = this.projectFileDestination;
+    let result: ProjectFileSaveResult;
+    try {
+      result = await this.projectFiles.saveProject(project, destination);
+    } catch {
+      result = { status: 'error', reason: 'write-failed' };
+    }
+    if (this.projectSessionId !== projectId)
+      return {
+        status: 'project-changed',
+        projectId,
+        currentProjectId: this.projectSessionId,
+        dirty: this.dirty,
+      };
+    this.applyProjectSaveResult(result, projectSnapshot);
+    return {
+      status: result.status,
+      ...(result.status === 'error' ? { reason: result.reason } : {}),
+      ...(result.status === 'download-requested' ? { fileName: result.fileName } : {}),
+      projectId,
+      ...(result.status === 'saved' ? { savedRevision: this.projectRevision } : {}),
+      revision: this.projectRevision,
+      dirty: this.dirty,
+    };
+  }
+
+  saveMcpProjectAs(): Record<string, unknown> {
+    this.setProjectFileFeedback('project.mcpSaveAsNeedsUser');
+    return { status: 'new-destination-required', ...this.mcpProjectSummary() };
   }
 
   async openMcpProject(): Promise<Record<string, unknown>> {
@@ -8338,6 +8388,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.selectedGeometryPointId = null;
     this.project = this.createBlankProject();
     this.projectSessionId = crypto.randomUUID();
+    this.projectFileDestination = null;
+    this.projectFileNameHint = '';
     this.projectRevision = 0;
     this.selectedId = null;
     this.selectedActionId = null;
@@ -8355,17 +8407,29 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     if (this.tutorial.active()) this.exitTutorial();
     if (this.dirty && !confirm(this.i18n.translate('project.unsaved'))) return false;
     try {
-      const project = await this.projectFiles.openProject();
-      if (!project) return false;
+      const startingProjectId = this.projectSessionId;
+      const startingRevision = this.projectRevision;
+      const opened = await this.projectFiles.openProject();
+      if (!opened) return false;
+      if (this.projectSessionId !== startingProjectId || this.projectRevision !== startingRevision) {
+        this.setProjectFileFeedback('project.fileChangedDuringOpen');
+        return false;
+      }
       this.setPointEditing(false);
       this.selectedGeometryPointId = null;
       this.clearManualGuides();
-      await this.renderer.prepareImages(project);
-      this.project = project;
+      await this.renderer.prepareImages(opened.project);
+      if (this.projectSessionId !== startingProjectId || this.projectRevision !== startingRevision) {
+        this.setProjectFileFeedback('project.fileChangedDuringOpen');
+        return false;
+      }
+      this.project = opened.project;
       this.projectSessionId = crypto.randomUUID();
+      this.projectFileDestination = opened.destination;
+      this.projectFileNameHint = opened.suggestedFileName;
       this.projectRevision = 0;
       this.objectClipboard = null;
-      this.time = Math.min(this.time, project.duration);
+      this.time = Math.min(this.time, opened.project.duration);
       this.selectedId = this.project.objects[0]?.id || null;
       this.selectedKeyframeId = null;
       this.selectedActionId = null;
@@ -8387,20 +8451,77 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
   async save(): Promise<boolean> {
     this.finishTextEditing(true);
-    try {
-      if (await this.projectFiles.saveProject(this.project)) {
-        this.dirty = false;
-        this.changeDetector.detectChanges();
-        return true;
-      }
-    } catch (error) {
-      console.error('Unable to save the project.', error);
-      alert(this.i18n.translate('errors.save'));
-    }
-    return false;
+    return this.saveProjectToCurrentOrNewDestination(false);
   }
-  async saveAs() {
-    await this.save();
+
+  async saveAs(): Promise<boolean> {
+    this.finishTextEditing(true);
+    return this.saveProjectToCurrentOrNewDestination(true);
+  }
+
+  private async saveProjectToCurrentOrNewDestination(forceNewDestination: boolean): Promise<boolean> {
+    const projectId = this.projectSessionId;
+    const projectSnapshot = this.serializeProject();
+    const project = structuredClone(this.project);
+    const suggestedFileName = this.projectFileNameHint || `${this.project.name}.json`;
+    let result: ProjectFileSaveResult;
+    try {
+      result =
+        forceNewDestination || !this.projectFileDestination
+          ? await this.projectFiles.saveProjectAs(project, suggestedFileName)
+          : await this.projectFiles.saveProject(project, this.projectFileDestination);
+    } catch {
+      if (this.projectSessionId === projectId) this.setProjectFileFeedback('project.saveFailed');
+      return false;
+    }
+    if (this.projectSessionId !== projectId) return false;
+    this.applyProjectSaveResult(result, projectSnapshot);
+    return result.status === 'saved';
+  }
+
+  private applyProjectSaveResult(result: ProjectFileSaveResult, projectSnapshot: string): void {
+    if (result.status === 'saved') {
+      this.projectFileDestination = result.destination;
+      this.projectFileNameHint = result.destination.fileName;
+      if (this.serializeProject() === projectSnapshot) this.dirty = false;
+      this.setProjectFileFeedback('project.saved');
+      this.changeDetector.detectChanges();
+      return;
+    }
+    if (result.status === 'download-requested') {
+      this.projectFileNameHint = result.fileName;
+      this.setProjectFileFeedback('project.downloadRequested');
+      return;
+    }
+    if (result.status === 'destination-required') {
+      this.setProjectFileFeedback('project.destinationRequired');
+      return;
+    }
+    if (result.status === 'cancelled') return;
+    if (result.reason === 'destination-lost') this.projectFileDestination = null;
+    const message =
+      result.reason === 'external-change'
+        ? 'project.externalFileChanged'
+        : result.reason === 'permission'
+          ? 'project.savePermissionDenied'
+          : 'project.saveFailed';
+    this.setProjectFileFeedback(message);
+    this.changeDetector.detectChanges();
+  }
+
+  private setProjectFileFeedback(messageKey: string): void {
+    this.clearProjectFileFeedback();
+    this.projectFileFeedback = messageKey;
+    this.projectFileFeedbackTimer = setTimeout(() => {
+      this.projectFileFeedback = '';
+      this.changeDetector.detectChanges();
+    }, 5000);
+  }
+
+  private clearProjectFileFeedback(): void {
+    if (this.projectFileFeedbackTimer) clearTimeout(this.projectFileFeedbackTimer);
+    this.projectFileFeedbackTimer = undefined;
+    this.projectFileFeedback = '';
   }
   async importImage(event: Event) {
     const input = event.target as HTMLInputElement;

@@ -209,7 +209,8 @@ try {
   });
   await page.command('Runtime.enable');
   await page.command('Page.addScriptToEvaluateOnNewDocument', {
-    source: "localStorage.setItem('lae.languagePreference', 'fr')",
+    source:
+      "localStorage.setItem('lae.languagePreference', 'fr'); Object.defineProperty(window, 'showSaveFilePicker', { configurable: true, value: undefined }); Object.defineProperty(window, 'showOpenFilePicker', { configurable: true, value: undefined });",
   });
   await page.command('Page.navigate', { url: `http://127.0.0.1:${serverPort}` });
   await waitForApp(page);
@@ -570,7 +571,7 @@ try {
   await page.evaluate('window.alert = window.__startupOriginalAlert');
 
   await page.evaluate(
-    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); app.projectFiles.openProject = async () => { window.__startupOpenResult = 'success'; return { ...app.project, name: 'Opened from startup screen' }; }; })()`,
+    `(() => { const app = window.ng.getComponent(document.querySelector('lae-root')); app.projectFiles.openProject = async () => { window.__startupOpenResult = 'success'; return { project: { ...app.project, name: 'Opened from startup screen' }, destination: null, suggestedFileName: 'Opened from startup screen.json' }; }; })()`,
   );
   await mouseClick('[data-startup-action="open-project"]');
   await waitForEditorState(

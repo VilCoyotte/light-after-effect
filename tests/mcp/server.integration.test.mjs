@@ -36,8 +36,10 @@ test('real MCP stdio client discovers tools and exercises authenticated LAE brid
   const names = discovered.tools.map((tool) => tool.name);
   assert.ok(names.includes('lae_get_status'));
   assert.ok(names.includes('lae_create_object'));
+  assert.ok(names.includes('lae_save_project'));
+  assert.ok(names.includes('lae_save_project_as'));
   assert.ok(names.includes('lae_execute_batch'));
-  assert.equal(names.length, 36);
+  assert.equal(names.length, 37);
 
   const disconnectedStatus = await client.callTool({ name: 'lae_get_status', arguments: {} });
   assert.equal(disconnectedStatus.isError, undefined);

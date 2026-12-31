@@ -19,6 +19,8 @@
     "mcp": "node dist/mcp/server.mjs",
     "test:mcp": "npm run build:mcp && node --test tests/mcp/*.test.mjs",
     "test:e2e:performance": "node tests/e2e/performance-diagnostics.e2e.mjs",
+    "test:e2e:files": "node tests/e2e/project-files.e2e.mjs",
+    "test:electron:files": "node scripts/run-electron-project-file-test.cjs",
     "benchmark:preview": "node scripts/benchmark-preview.mjs"
   },
   "dependencies": {

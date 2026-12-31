@@ -15,7 +15,8 @@ contextBridge.exposeInMainWorld('lae', {
     return () => ipcRenderer.removeListener('menu:language', handler);
   },
   openProject: () => ipcRenderer.invoke('project:open'),
-  saveProject: (json, name) => ipcRenderer.invoke('project:save', json, name),
+  saveProject: (destinationId, json) => ipcRenderer.invoke('project:save', destinationId, json),
+  saveProjectAs: (json, suggestedFileName) => ipcRenderer.invoke('project:save-as', json, suggestedFileName),
   exportPng: (frames, fps) => ipcRenderer.invoke('export:png', frames, fps),
   checkFfmpeg: () => ipcRenderer.invoke('ffmpeg:check'),
   startVideoExport: (options) => ipcRenderer.invoke('video-export:start', options),

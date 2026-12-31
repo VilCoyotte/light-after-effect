@@ -5,6 +5,9 @@
       <b>light<span> after effect</span></b>
     </div>
     <div class="project-name">{{ project.name }}{{ dirty ? ' •' : '' }}</div>
+    <span class="project-file-feedback" role="status" aria-live="polite" *ngIf="projectFileFeedback">
+      {{ projectFileFeedback | translate }}
+    </span>
     <div class="toolbar">
       <button title="{{ 'project.new' | translate }}" (click)="newProject()">
         ＋ {{ 'common.new' | translate }}
