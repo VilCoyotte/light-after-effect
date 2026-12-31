@@ -704,6 +704,7 @@ export class PixiSceneRenderer {
 
     try {
       for (const time of times) {
+        const evaluated = evaluateScene(project, time);
         exportRoot.removeChildren();
         sceneBackground.clear();
         if (project.backgroundColor) {
@@ -712,7 +713,7 @@ export class PixiSceneRenderer {
             .fill({ color: Number.parseInt(project.backgroundColor.slice(1), 16) });
         }
         exportRoot.addChild(sceneBackground);
-        for (const object of evaluateScene(project, time)) {
+        for (const object of evaluated) {
           if (!object.visible || object.kind === 'empty' || object.kind === 'group') continue;
           let record = records.get(object.id);
           if (
@@ -725,7 +726,7 @@ export class PixiSceneRenderer {
             if (record) records.set(object.id, record);
           }
           if (!record) continue;
-          this.updateDisplayObject(record, object);
+          this.updateDisplayObject(record, object, evaluated);
           exportRoot.addChild(record.container);
         }
         exportApp.renderer.render(exportApp.stage);
@@ -781,6 +782,13 @@ export class PixiSceneRenderer {
     return {
       render: async (time: number) => {
         if (destroyed) throw new Error('Video frame session has already been released.');
+        const evaluated = evaluateScene(project, time);
+        const activeIds = new Set(project.objects.map((object) => object.id));
+        for (const [id, record] of records) {
+          if (activeIds.has(id)) continue;
+          record.container.destroy({ children: true });
+          records.delete(id);
+        }
         exportRoot.removeChildren();
         sceneBackground.clear();
         if (project.backgroundColor) {
@@ -789,7 +797,7 @@ export class PixiSceneRenderer {
             .fill({ color: Number.parseInt(project.backgroundColor.slice(1), 16) });
         }
         exportRoot.addChild(sceneBackground);
-        for (const object of evaluateScene(project, time)) {
+        for (const object of evaluated) {
           if (!object.visible || object.kind === 'empty' || object.kind === 'group') continue;
           let record = records.get(object.id);
           if (
@@ -802,7 +810,7 @@ export class PixiSceneRenderer {
             if (record) records.set(object.id, record);
           }
           if (!record) continue;
-          this.updateDisplayObject(record, object);
+          this.updateDisplayObject(record, object, evaluated);
           exportRoot.addChild(record.container);
         }
         exportApp.renderer.render(exportApp.stage);
@@ -1004,7 +1012,11 @@ export class PixiSceneRenderer {
     return record;
   }
 
-  private updateDisplayObject(record: DisplayRecord, object: SceneObject): void {
+  private updateDisplayObject(
+    record: DisplayRecord,
+    object: SceneObject,
+    evaluatedScene: readonly SceneObject[] = this.currentScene,
+  ): void {
     const { container } = record;
     const pivot = pivotLocal(object);
     const position = pivotWorld(object);
@@ -1031,7 +1043,7 @@ export class PixiSceneRenderer {
       }
       record.text.position.set(object.width / 2, object.height / 2);
       const pathSupport = object.textPathTargetId
-        ? this.currentScene.find((item) => item.id === object.textPathTargetId)
+        ? evaluatedScene.find((item) => item.id === object.textPathTargetId)
         : undefined;
       if (pathSupport && isPathSupport(pathSupport) && this.updateTextPath(record, object, pathSupport)) {
         record.text.visible = false;

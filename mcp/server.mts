@@ -64,6 +64,148 @@ const creatableObjectKinds = [
   'group',
 ] as const;
 
+const geometryTangentSchema = z.object({ id: z.string().min(1), x: z.number(), y: z.number() }).strict();
+const geometryPointSchema = z
+  .object({
+    id: z.string().min(1),
+    x: z.number(),
+    y: z.number(),
+    incomingTangent: geometryTangentSchema.optional(),
+    outgoingTangent: geometryTangentSchema.optional(),
+    tangentMode: z.enum(['symmetric', 'aligned', 'independent']).optional(),
+  })
+  .strict();
+const textAnimationSchema = z
+  .object({
+    unit: z.enum(['character', 'word', 'line']),
+    effect: z.enum(['reveal', 'opacity', 'position', 'scale', 'rotation']),
+    order: z.enum(['normal', 'reverse', 'random']),
+    overlap: z.number().min(0).max(100),
+    offsetX: z.number(),
+    offsetY: z.number(),
+    scaleStart: z.number(),
+    rotationStart: z.number(),
+    randomSeed: z.number().int(),
+  })
+  .strict();
+
+// Keep this schema aligned with EditorComponent.applyMcpObjectChanges.
+const objectPropertiesSchema = z
+  .object({
+    name: z.string().min(1).max(200).optional(),
+    x: z.number().optional(),
+    y: z.number().optional(),
+    width: z.number().nonnegative().optional(),
+    height: z.number().nonnegative().optional(),
+    rotation: z.number().optional(),
+    scaleX: z.number().positive().optional(),
+    scaleY: z.number().positive().optional(),
+    opacity: z.number().min(0).max(1).optional(),
+    zIndex: z.number().int().optional(),
+    pivotX: z.number().optional(),
+    pivotY: z.number().optional(),
+    pivotLocked: z.boolean().optional(),
+    fillEnabled: z.boolean().optional(),
+    fillColor: z.string().optional(),
+    strokeEnabled: z.boolean().optional(),
+    strokeColor: z.string().optional(),
+    strokeWidth: z.number().nonnegative().optional(),
+    strokeStyle: z.enum(['solid', 'dashed', 'dotted']).optional(),
+    strokeProgress: z.number().nonnegative().optional(),
+    strokeDirection: z.enum(['normal', 'reverse']).optional(),
+    text: z.string().optional(),
+    color: z.string().optional(),
+    fontFamily: z.string().optional(),
+    visible: z.boolean().optional(),
+    locked: z.boolean().optional(),
+    lifetimeStart: z.number().optional(),
+    lifetimeEnd: z.number().optional(),
+    lifetimeEndLinked: z.boolean().optional(),
+    geometryPoints: z.array(geometryPointSchema).optional(),
+    textAnimation: textAnimationSchema.optional(),
+    pathTargetId: z.string().nullable().optional(),
+    pathProgress: z.number().optional(),
+    pathDirection: z.enum(['normal', 'reverse']).optional(),
+    pathOrientation: z.enum(['fixed', 'tangent']).optional(),
+    textPathTargetId: z.string().nullable().optional(),
+    textPathAlignment: z.enum(['start', 'center', 'end']).optional(),
+    textPathOffset: z.number().optional(),
+    textPathDistance: z.number().optional(),
+    textPathSpacing: z.number().nonnegative().optional(),
+    textPathReverse: z.boolean().optional(),
+  })
+  .strict();
+const objectChangesSchema = objectPropertiesSchema.refine((value) => Object.keys(value).length > 0, {
+  message: 'At least one object property is required.',
+});
+
+const animationKeyframeSchema = z
+  .object({ time: z.number().nonnegative(), value: z.array(z.number()) })
+  .strict();
+const animationChangesSchema = z
+  .object({
+    start: z.number().nonnegative().optional(),
+    duration: z.number().positive().optional(),
+    locked: z.boolean().optional(),
+    ease: z.enum(['linear', 'easeIn', 'easeOut', 'easeInOut']).optional(),
+    from: z.array(z.number()).optional(),
+    to: z.array(z.number()).optional(),
+  })
+  .strict()
+  .refine((value) => Object.keys(value).length > 0, {
+    message: 'At least one animation property is required.',
+  });
+const createAnimationSchema = z
+  .object({
+    instanceId: z.string().optional(),
+    expectedRevision: z.number().int().nonnegative().optional(),
+    objectId: z.string(),
+    kind: z.enum(animationKinds),
+    start: z.number().nonnegative().optional(),
+    duration: z.number().positive().optional(),
+    from: z.array(z.number()).optional(),
+    to: z.array(z.number()).optional(),
+    ease: z.enum(['linear', 'easeIn', 'easeOut', 'easeInOut']).optional(),
+    keyframes: z.array(animationKeyframeSchema).min(2).max(100).optional(),
+  })
+  .superRefine((args, context) => {
+    if (args.kind === 'move' && (args.from || args.to || args.ease)) {
+      context.addIssue({
+        code: 'custom',
+        message: 'Move animations use position keyframes and do not accept from, to, or easing values.',
+      });
+    }
+    if (args.kind === 'zIndex' && args.ease) {
+      context.addIssue({
+        code: 'custom',
+        message: 'Z-index keyframes always use step interpolation; omit ease.',
+      });
+    }
+    if (args.kind === 'zIndex') {
+      for (const [field, values] of [
+        ['from', args.from],
+        ['to', args.to],
+      ] as const) {
+        if (values?.length && (values.length !== 1 || !Number.isInteger(values[0]))) {
+          context.addIssue({
+            code: 'custom',
+            path: [field],
+            message: 'Z-index values require one integer.',
+          });
+        }
+      }
+      for (const [index, frame] of (args.keyframes ?? []).entries()) {
+        if (frame.value.length !== 1 || !Number.isInteger(frame.value[0])) {
+          context.addIssue({
+            code: 'custom',
+            path: ['keyframes', index, 'value'],
+            message: 'Z-index keyframes require one integer value.',
+          });
+        }
+      }
+    }
+  });
+
 function result(value: unknown) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(value) }] };
 }
@@ -139,7 +281,7 @@ server.registerTool(
   'lae_get_capabilities',
   {
     description:
-      'Describe the current LAE data model, supported object and animation kinds, units, and implemented MCP operations.',
+      'Describe supported objects, editable properties, animation kinds, path attachment settings, units, interpolation rules, and MCP operations.',
     inputSchema: z.object({}),
   },
   async () =>
@@ -149,7 +291,90 @@ server.registerTool(
       rotation: 'degrees, cumulative values are preserved',
       objectKinds,
       animationKinds,
+      pathSupportKinds: ['line', 'arrow', 'polyline', 'bezier', 'circle', 'rect', 'triangle', 'polygon'],
+      objectProperties: {
+        common: [
+          'name',
+          'x',
+          'y',
+          'width',
+          'height',
+          'rotation',
+          'scaleX',
+          'scaleY',
+          'opacity',
+          'zIndex',
+          'visible',
+          'locked',
+          'lifetimeStart',
+          'lifetimeEnd',
+          'lifetimeEndLinked',
+        ],
+        geometry: [
+          'fillEnabled',
+          'fillColor',
+          'strokeEnabled',
+          'strokeColor',
+          'strokeWidth',
+          'strokeStyle',
+          'strokeProgress',
+          'strokeDirection',
+          'geometryPoints',
+        ],
+        text: ['text', 'color', 'fontFamily', 'textAnimation'],
+        followPath: {
+          fields: ['pathTargetId', 'pathProgress', 'pathDirection', 'pathOrientation'],
+          pathTargetId:
+            'Stable ID of a line, arrow, polyline, Bezier, circle, rectangle, triangle, or polygon. Set null to detach.',
+          pathProgress:
+            'Percent of path length. Closed paths wrap; 100 is one revolution and values such as 200 perform multiple revolutions. Open paths clamp to 0–100.',
+          pathDirection: 'normal or reverse; default normal.',
+          pathOrientation: 'fixed or tangent; default fixed.',
+          groupFollowers: true,
+          hiddenPathSupports: true,
+          classicMove:
+            'A move animation is inactive while pathTargetId is set and becomes active again after detaching; creating a new move animation while attached is rejected.',
+          animationKind:
+            'pathProgress; animate percentage values with standard easing or explicit numeric keyframes.',
+        },
+        textOnPath: {
+          fields: [
+            'textPathTargetId',
+            'textPathAlignment',
+            'textPathOffset',
+            'textPathDistance',
+            'textPathSpacing',
+            'textPathReverse',
+          ],
+          textPathTargetId: 'Stable ID of a supported path object. Set null to detach. Text objects only.',
+          textPathAlignment: 'start, center, or end; default center.',
+          textPathOffset: 'Percent of path length, wrapping on closed paths; default 0.',
+          textPathDistance: 'Composition pixels away from the support; default 0.',
+          textPathSpacing:
+            'Additional composition pixels between text units; default 0 and must be nonnegative.',
+          textPathReverse: 'Boolean that reverses glyph order and orientation; default false.',
+          animationKinds: ['textPathOffset', 'textPathDistance', 'textPathSpacing'],
+          textProgress: 'Existing textProgress and typewriter effects remain available for character reveal.',
+        },
+      },
       pointAnimationProperties: ['position', 'incomingTangent', 'outgoingTangent'],
+      animationValueShapes: {
+        move: '[x, y] position keyframes; not available while Follow Path or Text on Path is attached.',
+        pathProgress: '[percentage]; unbounded on closed paths, clamped to 0–100 on open paths.',
+        zIndex: '[integer]; step interpolation switches exactly at each keyframe time; ease is not accepted.',
+        textPathOffset: '[percent of path length]',
+        textPathDistance: '[composition pixels]',
+        textPathSpacing: '[additional composition pixels between text units]',
+      },
+      interpolationKinds: ['linear', 'easeIn', 'easeOut', 'easeInOut'],
+      batchCommandTypes: [
+        'create_object',
+        'update_object',
+        'delete_object',
+        'create_animation',
+        'update_animation',
+        'delete_animation',
+      ],
       implementedOperations: [
         'project and scene inspection',
         'object creation, property updates and deletion',
@@ -421,7 +646,7 @@ server.registerTool(
   'lae_get_object',
   {
     description:
-      'Read one object by stable ID, including base properties, evaluated properties, geometry, associations, and related animations.',
+      'Read one object by stable ID, including base and evaluated path attachment properties, path support summaries, geometry, and related animations.',
     inputSchema: z.object({
       instanceId: z.string().optional(),
       objectId: z.string(),
@@ -441,13 +666,13 @@ server.registerTool(
   'lae_create_object',
   {
     description:
-      'Create a supported scene object using LAE project data. Coordinates and dimensions are composition pixels. Returns the generated stable ID.',
+      'Create a supported scene object. properties accepts the same documented object fields as lae_update_object, including pathTargetId/pathProgress/pathDirection/pathOrientation and textPathTargetId/textPathAlignment/textPathOffset/textPathDistance/textPathSpacing/textPathReverse. Coordinates and dimensions are composition pixels.',
     inputSchema: z.object({
       instanceId: z.string().optional(),
       expectedRevision: z.number().int().nonnegative().optional(),
       kind: z.enum(creatableObjectKinds),
       name: z.string().min(1).max(200).optional(),
-      properties: z.record(z.string(), z.unknown()).optional(),
+      properties: objectPropertiesSchema.optional(),
     }),
   },
   async (args) => {
@@ -463,12 +688,12 @@ server.registerTool(
   'lae_update_object',
   {
     description:
-      'Update allowlisted base properties on an existing object by stable ID. This is one undoable LAE operation.',
+      'Update documented base properties by stable ID. Set pathTargetId or textPathTargetId to a compatible path ID to associate/replace, or null to detach; path association settings are validated by LAE. Existing move actions are preserved but inactive while Follow Path is attached. This is one undoable operation.',
     inputSchema: z.object({
       instanceId: z.string().optional(),
       expectedRevision: z.number().int().nonnegative().optional(),
       objectId: z.string(),
-      changes: z.record(z.string(), z.unknown()),
+      changes: objectChangesSchema,
     }),
   },
   async (args) => {
@@ -702,23 +927,8 @@ server.registerTool(
   'lae_create_animation',
   {
     description:
-      'Create a supported animation on an object. Start and duration are seconds; rotations are cumulative degrees. Optional keyframes replace the generated defaults.',
-    inputSchema: z.object({
-      instanceId: z.string().optional(),
-      expectedRevision: z.number().int().nonnegative().optional(),
-      objectId: z.string(),
-      kind: z.enum(animationKinds),
-      start: z.number().nonnegative().optional(),
-      duration: z.number().positive().optional(),
-      from: z.array(z.number()).optional(),
-      to: z.array(z.number()).optional(),
-      ease: z.enum(['linear', 'easeIn', 'easeOut', 'easeInOut']).optional(),
-      keyframes: z
-        .array(z.object({ time: z.number().nonnegative(), value: z.array(z.number()) }))
-        .min(2)
-        .max(100)
-        .optional(),
-    }),
+      'Create an animation using LAE validation. pathProgress requires a Follow Path association; textPathOffset/textPathDistance/textPathSpacing require a Text on Path association. Z-index keyframes use exact step interpolation; omit ease. Move uses [x,y] keyframes and is rejected while a path association is active. Times and durations are seconds.',
+    inputSchema: createAnimationSchema,
   },
   async (args) => {
     try {
@@ -763,12 +973,12 @@ server.registerTool(
   'lae_update_animation',
   {
     description:
-      'Update the timing, lock state, easing, or endpoint values of one animation. Use stable animation IDs.',
+      'Update timing, lock state, easing, or endpoint values. Z-index always uses exact step interpolation, so changing ease on a zIndex animation is rejected. Use stable animation IDs.',
     inputSchema: z.object({
       instanceId: z.string().optional(),
       expectedRevision: z.number().int().nonnegative().optional(),
       actionId: z.string(),
-      changes: z.record(z.string(), z.unknown()),
+      changes: animationChangesSchema,
     }),
   },
   async (args) => {
@@ -958,37 +1168,72 @@ server.registerTool(
               alias: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,39}$/),
               kind: z.enum(creatableObjectKinds),
               name: z.string().min(1).max(200).optional(),
-              properties: z.record(z.string(), z.unknown()).optional(),
+              properties: objectPropertiesSchema.optional(),
             }),
             z.object({
               type: z.literal('update_object'),
               object: z.string(),
-              changes: z.record(z.string(), z.unknown()),
+              changes: objectChangesSchema,
             }),
             z.object({
               type: z.literal('delete_object'),
               object: z.string(),
             }),
-            z.object({
-              type: z.literal('create_animation'),
-              alias: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,39}$/),
-              object: z.string(),
-              kind: z.enum(animationKinds),
-              start: z.number().nonnegative().optional(),
-              duration: z.number().positive().optional(),
-              from: z.array(z.number()).optional(),
-              to: z.array(z.number()).optional(),
-              ease: z.enum(['linear', 'easeIn', 'easeOut', 'easeInOut']).optional(),
-              keyframes: z
-                .array(z.object({ time: z.number().nonnegative(), value: z.array(z.number()) }))
-                .min(2)
-                .max(100)
-                .optional(),
-            }),
+            z
+              .object({
+                type: z.literal('create_animation'),
+                alias: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,39}$/),
+                object: z.string(),
+                kind: z.enum(animationKinds),
+                start: z.number().nonnegative().optional(),
+                duration: z.number().positive().optional(),
+                from: z.array(z.number()).optional(),
+                to: z.array(z.number()).optional(),
+                ease: z.enum(['linear', 'easeIn', 'easeOut', 'easeInOut']).optional(),
+                keyframes: z.array(animationKeyframeSchema).min(2).max(100).optional(),
+              })
+              .superRefine((command, context) => {
+                if (command.kind === 'move' && (command.from || command.to || command.ease)) {
+                  context.addIssue({
+                    code: 'custom',
+                    message:
+                      'Move animations use position keyframes and do not accept from, to, or easing values.',
+                  });
+                }
+                if (command.kind === 'zIndex' && command.ease) {
+                  context.addIssue({
+                    code: 'custom',
+                    message: 'Z-index keyframes always use step interpolation; omit ease.',
+                  });
+                }
+                if (command.kind === 'zIndex') {
+                  for (const [field, values] of [
+                    ['from', command.from],
+                    ['to', command.to],
+                  ] as const) {
+                    if (values?.length && (values.length !== 1 || !Number.isInteger(values[0]))) {
+                      context.addIssue({
+                        code: 'custom',
+                        path: [field],
+                        message: 'Z-index values require one integer.',
+                      });
+                    }
+                  }
+                  for (const [index, frame] of (command.keyframes ?? []).entries()) {
+                    if (frame.value.length !== 1 || !Number.isInteger(frame.value[0])) {
+                      context.addIssue({
+                        code: 'custom',
+                        path: ['keyframes', index, 'value'],
+                        message: 'Z-index keyframes require one integer value.',
+                      });
+                    }
+                  }
+                }
+              }),
             z.object({
               type: z.literal('update_animation'),
               animation: z.string(),
-              changes: z.record(z.string(), z.unknown()),
+              changes: animationChangesSchema,
             }),
             z.object({
               type: z.literal('delete_animation'),

@@ -109,6 +109,21 @@ export class McpBridgeClient {
   }
 
   private async execute(command: McpBridgeCommand): Promise<void> {
+    let heartbeatInFlight = false;
+    const heartbeatTimer = setInterval(() => {
+      if (!this.sessionId || heartbeatInFlight) return;
+      heartbeatInFlight = true;
+      void this.heartbeat()
+        .catch((error: unknown) => {
+          if (this.sessionId) {
+            this.connected.set(false);
+            this.statusMessage.set(error instanceof Error ? error.message : 'Bridge heartbeat failed.');
+          }
+        })
+        .finally(() => {
+          heartbeatInFlight = false;
+        });
+    }, 5_000);
     try {
       if (!this.handler) throw new Error('MCP command handler is not available.');
       const result = await this.handler(command.method, command.params);
@@ -125,10 +140,12 @@ export class McpBridgeClient {
           message: error instanceof Error ? error.message : 'LAE rejected the command.',
         },
       }).catch(() => undefined);
+    } finally {
+      clearInterval(heartbeatTimer);
     }
   }
 
-  private async heartbeat(signal: AbortSignal): Promise<void> {
+  private async heartbeat(signal?: AbortSignal): Promise<void> {
     if (!this.sessionId) return;
     await this.post('/bridge/heartbeat', { sessionId: this.sessionId, mode: this.mode }, false, signal);
   }

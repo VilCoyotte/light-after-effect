@@ -71,7 +71,11 @@ import {
   findAnimationConflicts,
   type AnimationInterval,
 } from '../../engine/animation/animation-conflicts';
-import type { PrecisionGuide, SelectionHandle } from '../../engine/rendering/pixi-scene-renderer';
+import type {
+  PrecisionGuide,
+  SelectionHandle,
+  VideoFrameSession,
+} from '../../engine/rendering/pixi-scene-renderer';
 import { PixiSceneRenderer } from '../../engine/rendering/pixi-scene-renderer';
 import { ShapeDrawingController } from '../../engine/rendering/shape-drawing';
 import type { DrawingTool, DrawnShapeGeometry } from '../../engine/rendering/shape-drawing';
@@ -248,6 +252,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   performanceSnapshot: PerformanceSnapshot | null = null;
   private readonly performanceDiagnostics = new PerformanceDiagnostics();
   private readonly mcpExportTasks = new Map<string, McpExportTask>();
+  private mcpPreviewSession?: {
+    project: Project;
+    width: number;
+    height: number;
+    promise: Promise<VideoFrameSession>;
+  };
   private performanceRefreshTimer?: ReturnType<typeof setInterval>;
   selectedObjectIds: string[] = ['title'];
   expandedGroupIds: string[] = [];
@@ -1408,6 +1418,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.previewResizeObserver?.disconnect();
     if (this.performanceRefreshTimer) clearInterval(this.performanceRefreshTimer);
     this.performanceDiagnostics.stop(performance.now());
+    this.releaseMcpPreviewSession();
     this.renderer.destroy();
   }
   private bindShortcuts(): void {
@@ -5223,6 +5234,35 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const object = this.project.objects.find((item) => item.id === request.objectId);
     if (!object) throw new Error(`Object ${request.objectId} does not exist.`);
     if (object.locked) throw new Error(`Object ${request.objectId} is locked.`);
+    if (request.kind === 'move' && (object.pathTargetId || object.textPathTargetId)) {
+      throw new Error(
+        'Move animations cannot be created while Follow Path or Text on Path is attached. Existing move actions are preserved and inactive until detached.',
+      );
+    }
+    if (request.kind === 'pathProgress' && !object.pathTargetId) {
+      throw new Error('pathProgress animations require a Follow Path association.');
+    }
+    if (
+      ['textPathOffset', 'textPathDistance', 'textPathSpacing'].includes(request.kind) &&
+      (object.kind !== 'text' || !object.textPathTargetId)
+    ) {
+      throw new Error(`${request.kind} animations require a text object with a Text on Path association.`);
+    }
+    if ((request.kind === 'textProgress' || request.kind === 'typewriter') && object.kind !== 'text') {
+      throw new Error(`${request.kind} animations require a text object.`);
+    }
+    if (
+      object.kind === 'group' &&
+      !['move', 'rotate', 'scale', 'fade', 'zIndex', 'pathProgress'].includes(request.kind)
+    ) {
+      throw new Error('Groups support move, rotate, scale, fade, zIndex, and pathProgress animations.');
+    }
+    if (request.kind === 'stroke' && !isStrokeProgressObject(object)) {
+      throw new Error('Stroke animations require a supported stroked shape.');
+    }
+    if (request.kind === 'zIndex' && request.ease !== undefined) {
+      throw new Error('Z-index keyframes use exact step interpolation; easing is not applicable.');
+    }
     const start = request.start ?? this.time;
     const duration = request.duration ?? Math.min(1, this.project.duration - start);
     if (
@@ -5245,6 +5285,21 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         if (request.from) action.from = [...request.from];
         if (request.to) action.to = [...request.to];
         if (request.ease) action.ease = request.ease;
+        if (!request.keyframes && action.keyframes) {
+          if (request.from && action.keyframes[0]) action.keyframes[0].value = [...request.from];
+          if (request.to && action.keyframes.at(-1)) action.keyframes.at(-1)!.value = [...request.to];
+        }
+        if (action.kind === 'zIndex') {
+          action.ease = 'linear';
+          for (const [label, values] of [
+            ['from', request.from],
+            ['to', request.to],
+          ] as const) {
+            if (values?.length && (values.length !== 1 || !Number.isInteger(values[0]))) {
+              throw new Error(`Z-index ${label} value must contain one integer.`);
+            }
+          }
+        }
       } else if (request.from || request.to || request.ease) {
         throw new Error(
           'Move animations use position keyframes and do not accept from, to, or easing values.',
@@ -5272,6 +5327,21 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
             value: [frame.value[0]!, frame.value[1]!] as [number, number],
           }));
         } else {
+          if (
+            action.kind === 'zIndex' &&
+            frames.some((frame) => frame.value.length !== 1 || !Number.isInteger(frame.value[0]))
+          ) {
+            throw new Error('Z-index keyframes require one integer value.');
+          }
+          if (
+            ['pathProgress', 'textPathOffset', 'textPathDistance', 'textPathSpacing'].includes(action.kind) &&
+            frames.some((frame) => frame.value.length !== 1)
+          ) {
+            throw new Error(`${action.kind} keyframes require one numeric value.`);
+          }
+          if (action.kind === 'textPathSpacing' && frames.some((frame) => frame.value[0]! < 0)) {
+            throw new Error('textPathSpacing keyframes cannot be negative.');
+          }
           action.keyframes = frames;
         }
         action.start = frames[0]!.time;
@@ -5328,6 +5398,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       }
       if (action.kind !== 'move' && action.kind !== 'point') {
         if (changes['ease'] !== undefined) {
+          if (action.kind === 'zIndex')
+            throw new Error('Z-index keyframes use exact step interpolation; easing is not applicable.');
           if (!['linear', 'easeIn', 'easeOut', 'easeInOut'].includes(String(changes['ease'])))
             throw new Error('ease is not supported.');
           action.ease = changes['ease'] as EasingKind;
@@ -5341,6 +5413,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
             value.some((item) => typeof item !== 'number' || !Number.isFinite(item))
           ) {
             throw new Error(`${endpoint} must be a non-empty array of finite numbers.`);
+          }
+          if (action.kind === 'zIndex' && (value.length !== 1 || !Number.isInteger(value[0]))) {
+            throw new Error(`Z-index ${endpoint} value must contain one integer.`);
+          }
+          if (action.kind === 'textPathSpacing' && value.some((item) => item < 0)) {
+            throw new Error('textPathSpacing values cannot be negative.');
           }
           if (endpoint === 'from') action.from = [...value] as number[];
           else action.to = [...value] as number[];
@@ -5389,6 +5467,16 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         changes.value.some((value) => !Number.isFinite(value)))
     ) {
       throw new Error(`Keyframe value must contain ${keyframe.value.length} finite number(s).`);
+    }
+    if (
+      action.kind === 'zIndex' &&
+      changes.value &&
+      (changes.value.length !== 1 || !Number.isInteger(changes.value[0]))
+    ) {
+      throw new Error('Z-index keyframes require one integer value.');
+    }
+    if (action.kind === 'textPathSpacing' && changes.value?.some((value) => value < 0)) {
+      throw new Error('textPathSpacing keyframes cannot be negative.');
     }
     const ownsTransaction = !this.historyIsBusy;
     if (ownsTransaction) this.beginHistoryTransaction();
@@ -5447,14 +5535,23 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         if (record['type'] === 'create_object') {
           if (typeof record['alias'] !== 'string' || objectAliases.has(record['alias']))
             throw new Error(`Command ${index} has an invalid or duplicate alias.`);
+          const properties =
+            record['properties'] &&
+            typeof record['properties'] === 'object' &&
+            !Array.isArray(record['properties'])
+              ? { ...(record['properties'] as Record<string, unknown>) }
+              : undefined;
+          if (properties) {
+            for (const key of ['pathTargetId', 'textPathTargetId'] as const) {
+              if (typeof properties[key] === 'string') {
+                properties[key] = objectAliases.get(properties[key] as string) ?? properties[key];
+              }
+            }
+          }
           const object = this.createMcpObject({
             kind: record['kind'] as SceneObjectKind,
             ...(typeof record['name'] === 'string' ? { name: record['name'] } : {}),
-            ...(record['properties'] &&
-            typeof record['properties'] === 'object' &&
-            !Array.isArray(record['properties'])
-              ? { properties: record['properties'] as Record<string, unknown> }
-              : {}),
+            ...(properties ? { properties } : {}),
           });
           objectAliases.set(record['alias'], object.id);
           created.push({ alias: record['alias'], id: object.id });
@@ -5468,8 +5565,14 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           )
             throw new Error(`Command ${index} has invalid update fields.`);
           const objectId = objectAliases.get(record['object']) ?? record['object'];
-          const object = this.updateMcpObject(objectId, record['changes'] as Record<string, unknown>);
-          results.push({ id: object.id, updated: Object.keys(record['changes']) });
+          const changes = { ...(record['changes'] as Record<string, unknown>) };
+          for (const key of ['pathTargetId', 'textPathTargetId'] as const) {
+            if (typeof changes[key] === 'string') {
+              changes[key] = objectAliases.get(changes[key] as string) ?? changes[key];
+            }
+          }
+          const object = this.updateMcpObject(objectId, changes);
+          results.push({ id: object.id, updated: Object.keys(changes) });
         } else if (record['type'] === 'create_animation') {
           const alias = record['alias'];
           const objectRef = record['object'];
@@ -5549,12 +5652,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     preserveTransparency: boolean,
   ): Promise<{ data: string; width: number; height: number }> {
     validateMcpPreviewSize(maxWidth, maxHeight);
-    const [frame] = await this.renderer.exportFramesAtTimes(this.project, [time]);
-    if (!frame) throw new Error('The renderer did not return a preview frame.');
-    const image = await loadPreviewImage(frame);
-    const scale = Math.min(1, maxWidth / image.width, maxHeight / image.height);
-    const width = Math.max(1, Math.round(image.width * scale));
-    const height = Math.max(1, Math.round(image.height * scale));
+    const frame = await this.renderMcpPixels(time);
+    const image = canvasFromPixels(frame.pixels, frame.width, frame.height);
+    const scale = Math.min(1, maxWidth / frame.width, maxHeight / frame.height);
+    const width = Math.max(1, Math.round(frame.width * scale));
+    const height = Math.max(1, Math.round(frame.height * scale));
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
@@ -5574,7 +5676,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     maxHeight: number,
   ): Promise<{ data: string; width: number; height: number; times: number[] }> {
     validateMcpPreviewSize(maxWidth, maxHeight);
-    const frames = await this.renderer.exportFramesAtTimes(this.project, times);
+    const frames = [] as Array<{ time: number; canvas: HTMLCanvasElement }>;
+    for (const time of times) {
+      const frame = await this.renderMcpPixels(time);
+      frames.push({ time, canvas: canvasFromPixels(frame.pixels, frame.width, frame.height) });
+    }
     const columns = Math.min(4, frames.length);
     const rows = Math.ceil(frames.length / columns);
     const cellWidth = Math.floor(maxWidth / columns);
@@ -5588,21 +5694,20 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     context.fillStyle = '#17171d';
     context.fillRect(0, 0, canvas.width, canvas.height);
     for (let index = 0; index < frames.length; index += 1) {
-      const frameData = frames[index];
-      if (!frameData) continue;
-      const image = await loadPreviewImage(frameData);
+      const frame = frames[index];
+      if (!frame) continue;
       const imageWidth = Math.max(1, Math.floor(cellWidth - 8));
       const imageHeight = Math.max(1, Math.floor(cellHeight - labelHeight - 8));
-      const scale = Math.min(imageWidth / image.width, imageHeight / image.height);
-      const drawWidth = image.width * scale;
-      const drawHeight = image.height * scale;
+      const scale = Math.min(imageWidth / frame.canvas.width, imageHeight / frame.canvas.height);
+      const drawWidth = frame.canvas.width * scale;
+      const drawHeight = frame.canvas.height * scale;
       const x = (index % columns) * cellWidth + (cellWidth - drawWidth) / 2;
       const y = Math.floor(index / columns) * cellHeight + labelHeight + (imageHeight - drawHeight) / 2 + 4;
-      context.drawImage(image, x, y, drawWidth, drawHeight);
+      context.drawImage(frame.canvas, x, y, drawWidth, drawHeight);
       context.fillStyle = '#eeeeef';
       context.font = '12px sans-serif';
       context.fillText(
-        `${times[index]!.toFixed(3)} s`,
+        `${frame.time.toFixed(3)} s`,
         (index % columns) * cellWidth + 6,
         Math.floor(index / columns) * cellHeight + 16,
       );
@@ -5613,6 +5718,72 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       height: canvas.height,
       times: [...times],
     };
+  }
+
+  private getMcpPreviewSession(): Promise<VideoFrameSession> {
+    const current = this.mcpPreviewSession;
+    if (
+      current &&
+      current.project === this.project &&
+      current.width === this.project.width &&
+      current.height === this.project.height
+    ) {
+      return current.promise;
+    }
+    this.releaseMcpPreviewSession();
+    const project = this.project;
+    const session = {
+      project,
+      width: project.width,
+      height: project.height,
+      promise: this.renderer.createVideoFrameSession(project, project.width, project.height, null),
+    };
+    this.mcpPreviewSession = session;
+    void session.promise.catch(() => {
+      if (this.mcpPreviewSession === session) this.mcpPreviewSession = undefined;
+    });
+    return session.promise;
+  }
+
+  private releaseMcpPreviewSession(): void {
+    const current = this.mcpPreviewSession;
+    if (!current) return;
+    this.mcpPreviewSession = undefined;
+    void current.promise.then((session) => session.destroy()).catch(() => undefined);
+  }
+
+  private async renderMcpPixels(
+    time: number,
+  ): Promise<{ pixels: Uint8Array; width: number; height: number }> {
+    const width = this.project.width;
+    const height = this.project.height;
+    try {
+      const session = await this.withMcpPreviewTimeout(this.getMcpPreviewSession(), 'setup');
+      const pixels = await this.withMcpPreviewTimeout(session.render(time), 'render');
+      return { pixels, width, height };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unknown preview failure.';
+      console.warn(`[LAE MCP preview] Frame at ${time}s failed: ${message}`);
+      this.releaseMcpPreviewSession();
+      throw new Error(`MCP preview frame at ${time}s failed: ${message}`, { cause: error });
+    }
+  }
+
+  private async withMcpPreviewTimeout<T>(operation: Promise<T>, phase: 'setup' | 'render'): Promise<T> {
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([
+        operation,
+        new Promise<never>((_, reject) => {
+          timeout = setTimeout(
+            () => reject(new Error(`Preview ${phase} exceeded the 30-second MCP frame limit.`)),
+            30_000,
+          );
+        }),
+      ]);
+    } finally {
+      if (timeout) clearTimeout(timeout);
+    }
   }
 
   createMcpProject(settings: McpProjectSettings): Record<string, unknown> {
@@ -6269,6 +6440,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           else object.pathTargetId = value as string;
         } else {
           if (object.kind !== 'text') throw new Error('Text on Path associations require a text object.');
+          if (typeof value === 'string' && pathAssociationWouldCycle(this.project.objects, object.id, value))
+            throw new Error('The Text on Path association would create a dependency cycle.');
           if (value === null) delete object.textPathTargetId;
           else object.textPathTargetId = value as string;
         }
@@ -8638,11 +8811,16 @@ function validateMcpPreviewSize(width: number, height: number): void {
   }
 }
 
-async function loadPreviewImage(data: string): Promise<HTMLImageElement> {
-  const image = new Image();
-  image.src = data;
-  await image.decode();
-  return image;
+function canvasFromPixels(pixels: Uint8Array, width: number, height: number): HTMLCanvasElement {
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Unable to allocate the preview pixel canvas.');
+  const image = context.createImageData(width, height);
+  image.data.set(pixels);
+  context.putImageData(image, 0, 0);
+  return canvas;
 }
 
 function parseMcpProjectChanges(changes: Record<string, unknown>): McpProjectSettings {

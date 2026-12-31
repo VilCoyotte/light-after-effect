@@ -1,6 +1,11 @@
 import { Injectable, inject } from '@angular/core';
 import type { AnimationKind, Project, SceneObject, SceneObjectKind } from '../models/project.model';
 import { evaluateScene } from '../../engine/animation/animation-evaluator';
+import {
+  isClosedPathSupport,
+  isPathSupport,
+  pathLengthForObject,
+} from '../../engine/animation/path-geometry';
 import { McpBridgeClient, type McpCommandHandler } from './mcp-bridge-client';
 
 export interface McpCreateObjectRequest {
@@ -260,13 +265,31 @@ export class McpControlService {
         const object = requireObject(host.project, id);
         const requestedTime = optionalNumber(params, 'time') ?? host.currentTime;
         validateTime(host.project, requestedTime);
-        const evaluated = evaluateScene(host.project, requestedTime).find((item) => item.id === id);
+        const evaluatedScene = evaluateScene(host.project, requestedTime);
+        const evaluated = evaluatedScene.find((item) => item.id === id);
+        const evaluatedById = new Map(evaluatedScene.map((item) => [item.id, item]));
+        const summarizePath = (targetId: string | undefined) => {
+          const target = targetId ? host.project.objects.find((item) => item.id === targetId) : undefined;
+          if (!target || !isPathSupport(target)) return null;
+          const path = evaluatedById.get(target.id) ?? target;
+          return {
+            targetId: target.id,
+            name: target.name,
+            kind: target.kind,
+            closed: isClosedPathSupport(target),
+            length: pathLengthForObject(path),
+          };
+        };
         return {
           projectId: host.projectSessionId,
           revision: host.projectRevision,
           time: requestedTime,
           base: structuredClone(object),
           evaluated: evaluated ? structuredClone(evaluated) : null,
+          pathAssociations: {
+            followPath: summarizePath(object.pathTargetId),
+            textOnPath: summarizePath(object.textPathTargetId),
+          },
           animations: host.project.actions.filter((action) => action.target === id),
         };
       }
