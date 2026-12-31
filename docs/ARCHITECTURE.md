@@ -1,5 +1,9 @@
 # Architecture
 
+## MCP access
+
+`mcp/server.mts` is an official TypeScript MCP SDK stdio server. `mcp/transport/local-app-bridge.mts` authenticates a loopback-only command queue; the Angular `McpBridgeClient` polls it and `McpControlService` adapts typed requests to the active editor's canonical project and existing editor commands. Project revisions and history transaction checks reject stale or conflicting writes. Rendering asks the existing PixiJS output renderer for frames. MCP coverage and limitations are tracked in `docs/mcp-coverage.md`; this is intentionally a live-editor bridge and does not maintain a second project model or evaluator.
+
 ## Showcase and interactive tutorial
 
 `src/app/core/models/demo-project.ts` builds the planetary showcase from one shared object/action definition and localized copy for English, French, and Spanish. Technical object/action IDs and animation geometry stay identical across variants. The scene uses local native shapes and an embedded original SVG data URL.

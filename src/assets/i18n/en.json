@@ -727,5 +727,21 @@
     "errorTiming": "Start and duration must fit within the text object lifetime and project duration.",
     "errorInterpolation": "Choose a supported interpolation.",
     "errorIncompatible": "Select a text object associated with a compatible path."
+  },
+  "mcp": {
+    "preferences": "MCP access",
+    "enable": "Allow local MCP control",
+    "permission": "Permission",
+    "readOnly": "Read only",
+    "readWrite": "Read and write",
+    "connected": "MCP connected",
+    "disconnected": "MCP disconnected",
+    "token": "Local access token",
+    "copyToken": "Copy token",
+    "showToken": "Show token",
+    "hideToken": "Hide token",
+    "copySuccess": "Token copied",
+    "copyFailure": "Could not copy the token. Select and copy it manually.",
+    "tokenHelp": "Set this token as LAE_MCP_TOKEN in your MCP client configuration."
   }
 }

@@ -727,5 +727,21 @@
     "errorTiming": "El inicio y la duración deben respetar la vida útil del texto y la duración del proyecto.",
     "errorInterpolation": "Elige una interpolación disponible.",
     "errorIncompatible": "Selecciona un texto asociado a una trayectoria compatible."
+  },
+  "mcp": {
+    "preferences": "Acceso MCP",
+    "enable": "Permitir el control MCP local",
+    "permission": "Permiso",
+    "readOnly": "Solo lectura",
+    "readWrite": "Lectura y escritura",
+    "connected": "MCP conectado",
+    "disconnected": "MCP desconectado",
+    "token": "Token de acceso local",
+    "copyToken": "Copiar token",
+    "showToken": "Mostrar token",
+    "hideToken": "Ocultar token",
+    "copySuccess": "Token copiado",
+    "copyFailure": "No se pudo copiar el token. Selecciónalo y cópialo manualmente.",
+    "tokenHelp": "Define este token como LAE_MCP_TOKEN en la configuración de tu cliente MCP."
   }
 }

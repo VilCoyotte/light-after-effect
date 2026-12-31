@@ -1,0 +1,401 @@
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { createServer } from 'node:net';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { WebSocket } from 'undici';
+import { after, test } from 'node:test';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const chromium = process.env.CHROMIUM_PATH ?? '/usr/bin/chromium';
+const token = randomBytes(32).toString('hex');
+const profile = await mkdtemp(join(tmpdir(), 'lae-mcp-e2e-'));
+const appPort = await unusedPort();
+const debugPort = await unusedPort();
+const bridgePort = 18765;
+const appOrigin = `http://127.0.0.1:${appPort}`;
+const app = spawn(
+  process.execPath,
+  ['scripts/start-angular.cjs', '--host', '127.0.0.1', '--port', String(appPort)],
+  { cwd: root, stdio: 'ignore' },
+);
+const mcpTransport = new StdioClientTransport({
+  command: process.execPath,
+  args: ['dist/mcp/server.mjs'],
+  env: {
+    ...process.env,
+    LAE_MCP_TOKEN: token,
+    LAE_MCP_BRIDGE_PORT: String(bridgePort),
+    LAE_MCP_ALLOWED_ORIGINS: appOrigin,
+  },
+  stderr: 'pipe',
+});
+const mcp = new Client({ name: 'lae-live-app-test', version: '1.0.0' });
+let browser;
+let page;
+
+after(async () => {
+  await mcp.close().catch(() => undefined);
+  await mcpTransport.close().catch(() => undefined);
+  const children = [browser, app].filter(Boolean);
+  for (const child of children) if (child.exitCode === null) child.kill('SIGTERM');
+  await Promise.all(
+    children.map((child) => (child.exitCode !== null ? Promise.resolve() : once(child, 'exit'))),
+  );
+  await rm(profile, { recursive: true, force: true });
+});
+
+test('MCP writes and output previews synchronize with the running Angular application', async () => {
+  await waitFor(`${appOrigin}/`, app);
+  await mcp.connect(mcpTransport);
+  const debugUrl = `http://127.0.0.1:${debugPort}`;
+  browser = spawn(
+    chromium,
+    [
+      '--headless=new',
+      '--no-sandbox',
+      '--disable-gpu',
+      '--window-size=1280,900',
+      `--remote-debugging-port=${debugPort}`,
+      `--user-data-dir=${profile}`,
+      'about:blank',
+    ],
+    { stdio: 'ignore' },
+  );
+  const targets = await (await waitFor(`${debugUrl}/json/list`, browser)).json();
+  const target = targets.find((item) => item.type === 'page');
+  assert.ok(target?.webSocketDebuggerUrl);
+  page = await DevToolsPage.connect(target.webSocketDebuggerUrl);
+  await page.command('Page.enable');
+  await page.command('Runtime.enable');
+  await page.command('Page.addScriptToEvaluateOnNewDocument', {
+    source: `localStorage.setItem('lae.mcp.token', ${JSON.stringify(token)}); localStorage.setItem('lae.mcp.enabled', 'true'); localStorage.setItem('lae.mcp.mode', 'read-write'); localStorage.setItem('lae.startupScreen.enabled', 'false');`,
+  });
+  await page.command('Page.navigate', { url: appOrigin });
+  await waitForPage(() => page.evaluate("document.querySelector('[data-help-menu-button]') !== null"));
+  await page.evaluate("document.querySelector('[data-help-menu-button]').click()");
+  await waitForPage(() => page.evaluate("document.querySelector('.mcp-connection.connected') !== null"));
+
+  const initial = await toolJson('lae_get_project', {});
+  assert.equal(initial.width, 1920);
+  const created = await toolJson('lae_create_object', {
+    expectedRevision: initial.revision,
+    kind: 'circle',
+    name: 'MCP Moon',
+    properties: { x: 760, y: 460, width: 180, height: 180, fillColor: '#62b8ff' },
+  });
+  assert.ok(created.id);
+  assert.equal(created.name, 'MCP Moon');
+  await waitForPage(() =>
+    page.evaluate(
+      "[...document.querySelectorAll('.layer-name')].some((element) => element.textContent.trim() === 'MCP Moon')",
+    ),
+  );
+
+  const current = await toolJson('lae_get_project', {});
+  await toolJson('lae_update_object', {
+    expectedRevision: current.revision,
+    objectId: created.id,
+    changes: { x: 820, y: 420, opacity: 0.65 },
+  });
+  const object = await toolJson('lae_get_object', { objectId: created.id, time: 0 });
+  assert.equal(object.base.x, 820);
+  assert.equal(object.base.opacity, 0.65);
+  let historyProject = await toolJson('lae_get_project', {});
+  await toolJson('lae_history', { operation: 'undo', expectedRevision: historyProject.revision });
+  assert.equal((await toolJson('lae_get_object', { objectId: created.id })).base.x, 760);
+  historyProject = await toolJson('lae_get_project', {});
+  await toolJson('lae_history', { operation: 'redo', expectedRevision: historyProject.revision });
+  assert.equal((await toolJson('lae_get_object', { objectId: created.id })).base.x, 820);
+
+  const animationProject = await toolJson('lae_get_project', {});
+  const animation = await toolJson('lae_create_animation', {
+    expectedRevision: animationProject.revision,
+    objectId: created.id,
+    kind: 'rotate',
+    start: 0,
+    duration: 2,
+    keyframes: [
+      { time: 0, value: [0] },
+      { time: 2, value: [180] },
+    ],
+  });
+  assert.ok(animation.id);
+  const animatedObject = await toolJson('lae_get_object', { objectId: created.id });
+  const finalKeyframe = animatedObject.animations[0].keyframes.at(-1);
+  let projectRevision = await toolJson('lae_get_project', {});
+  await toolJson('lae_update_keyframe', {
+    expectedRevision: projectRevision.revision,
+    actionId: animation.id,
+    keyframeId: finalKeyframe.id,
+    value: [270],
+  });
+  const sceneAtOne = await toolJson('lae_get_scene', { time: 1 });
+  assert.equal(sceneAtOne.objects.find((item) => item.id === created.id).rotation, 135);
+  projectRevision = await toolJson('lae_get_project', {});
+  await toolJson('lae_update_animation', {
+    expectedRevision: projectRevision.revision,
+    actionId: animation.id,
+    changes: { ease: 'linear' },
+  });
+
+  projectRevision = await toolJson('lae_get_project', {});
+  const path = await toolJson('lae_create_object', {
+    expectedRevision: projectRevision.revision,
+    kind: 'polyline',
+    name: 'Animated path',
+    properties: {
+      geometryPoints: [
+        { id: 'mcp-point-a', x: -100, y: 0 },
+        { id: 'mcp-point-b', x: 100, y: 0 },
+      ],
+    },
+  });
+  projectRevision = await toolJson('lae_get_project', {});
+  const pointAction = await toolJson('lae_create_point_animation', {
+    expectedRevision: projectRevision.revision,
+    objectId: path.id,
+    pointId: 'mcp-point-a',
+    property: 'position',
+    start: 0,
+    duration: 1,
+    keyframes: [
+      { time: 0, value: [-100, 0] },
+      { time: 1, value: [100, 0] },
+    ],
+  });
+  assert.equal(pointAction.kind, 'point');
+  const middlePath = await toolJson('lae_get_object', { objectId: path.id, time: 0.5 });
+  assert.equal(middlePath.evaluated.geometryPoints[0].x, 0);
+  const pathDescription = await toolJson('lae_describe_geometry', { objectId: path.id, time: 0 });
+  assert.equal(pathDescription.length, 200);
+  assert.equal(pathDescription.points.length, 2);
+  projectRevision = await toolJson('lae_get_project', {});
+  await toolJson('lae_edit_geometry', {
+    expectedRevision: projectRevision.revision,
+    operation: 'set-point',
+    objectId: path.id,
+    pointId: 'mcp-point-a',
+    x: 150,
+    y: 0,
+  });
+  assert.equal(
+    (await toolJson('lae_get_object', { objectId: path.id, time: 0 })).evaluated.geometryPoints[0].x,
+    150,
+  );
+  projectRevision = await toolJson('lae_get_project', {});
+  await toolJson('lae_edit_geometry', {
+    expectedRevision: projectRevision.revision,
+    operation: 'insert-point',
+    objectId: path.id,
+    startPointId: 'mcp-point-a',
+    endPointId: 'mcp-point-b',
+    progress: 0.5,
+  });
+  assert.equal((await toolJson('lae_get_object', { objectId: path.id })).base.geometryPoints.length, 3);
+
+  const frame = await mcp.callTool({
+    name: 'lae_render_frame',
+    arguments: { time: 1, maxWidth: 640, maxHeight: 360 },
+  });
+  assert.equal(frame.content[0].type, 'image');
+  assert.equal(frame.content[0].mimeType, 'image/png');
+  const contact = await mcp.callTool({
+    name: 'lae_render_contact_sheet',
+    arguments: { times: [0, 1, 2], maxWidth: 960, maxHeight: 540 },
+  });
+  assert.equal(contact.content[0].type, 'image');
+
+  const batchStart = await toolJson('lae_get_project', {});
+  const successfulBatch = await toolJson('lae_execute_batch', {
+    expectedRevision: batchStart.revision,
+    commands: [
+      { type: 'create_object', alias: 'batch-orbit', kind: 'circle', name: 'Batch orbit' },
+      {
+        type: 'create_animation',
+        alias: 'batch-rotation',
+        object: 'batch-orbit',
+        kind: 'rotate',
+        start: 0,
+        duration: 2,
+        keyframes: [
+          { time: 0, value: [0] },
+          { time: 2, value: [720] },
+        ],
+      },
+    ],
+  });
+  assert.equal(successfulBatch.created.length, 2);
+  let batchProject = await toolJson('lae_get_project', {});
+  assert.equal(batchProject.objectCount, batchStart.objectCount + 1);
+  assert.equal(batchProject.animationCount, batchStart.animationCount + 1);
+  await toolJson('lae_history', { operation: 'undo', expectedRevision: batchProject.revision });
+  batchProject = await toolJson('lae_get_project', {});
+  assert.equal(batchProject.objectCount, batchStart.objectCount);
+  assert.equal(batchProject.animationCount, batchStart.animationCount);
+  await toolJson('lae_history', { operation: 'redo', expectedRevision: batchProject.revision });
+  batchProject = await toolJson('lae_get_project', {});
+  assert.equal(batchProject.objectCount, batchStart.objectCount + 1);
+  assert.equal(batchProject.animationCount, batchStart.animationCount + 1);
+
+  const failedBatch = await mcp.callTool({
+    name: 'lae_execute_batch',
+    arguments: {
+      expectedRevision: batchProject.revision,
+      commands: [
+        { type: 'create_object', alias: 'temporary', kind: 'rect' },
+        { type: 'update_object', object: 'temporary', changes: { invalidProperty: 1 } },
+      ],
+    },
+  });
+  assert.equal(failedBatch.isError, true);
+  const afterRollback = await toolJson('lae_get_project', {});
+  assert.equal(afterRollback.objectCount, batchStart.objectCount + 1);
+  assert.equal(afterRollback.animationCount, batchStart.animationCount + 1);
+
+  await toolJson('lae_set_time', { time: 1 });
+  const updatedTime = await toolJson('lae_get_project', {});
+  assert.equal(updatedTime.time, 1);
+
+  projectRevision = await toolJson('lae_get_project', {});
+  const image = await toolJson('lae_import_image', {
+    expectedRevision: projectRevision.revision,
+    name: 'MCP asset.svg',
+    data: `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="20" height="12"><rect width="20" height="12" fill="#ff9900"/></svg>').toString('base64')}`,
+  });
+  assert.equal(image.kind, 'image');
+  assert.equal(
+    (await toolJson('lae_list_resources', {})).some((resource) => resource.id === image.id),
+    true,
+  );
+
+  projectRevision = await toolJson('lae_get_project', {});
+  const firstShape = await toolJson('lae_create_object', {
+    expectedRevision: projectRevision.revision,
+    kind: 'rect',
+    name: 'MCP group A',
+  });
+  projectRevision = await toolJson('lae_get_project', {});
+  const secondShape = await toolJson('lae_create_object', {
+    expectedRevision: projectRevision.revision,
+    kind: 'rect',
+    name: 'MCP group B',
+  });
+  projectRevision = await toolJson('lae_get_project', {});
+  const grouped = await toolJson('lae_scene_operation', {
+    expectedRevision: projectRevision.revision,
+    operation: 'group',
+    groupOperation: 'create',
+    objectIds: [firstShape.id, secondShape.id],
+  });
+  assert.equal(grouped.selectedObjectIds.length, 1);
+  assert.equal(
+    (await toolJson('lae_get_object', { objectId: firstShape.id })).base.parentId,
+    grouped.selectedObjectIds[0],
+  );
+
+  assert.equal((await toolJson('lae_set_playback', { state: 'play' })).playing, true);
+  await waitForPage(() =>
+    page.evaluate("document.querySelector('lae-timeline-panel .play')?.textContent.trim() === 'Ⅱ'"),
+  );
+  assert.equal((await toolJson('lae_set_playback', { state: 'pause' })).playing, false);
+});
+
+async function toolJson(name, args) {
+  const result = await mcp.callTool({ name, arguments: args });
+  assert.notEqual(result.isError, true, result.content?.[0]?.text ?? `${name} failed`);
+  return JSON.parse(result.content[0].text);
+}
+
+async function unusedPort() {
+  const server = createServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  await new Promise((resolve, reject) => server.close((error) => (error ? reject(error) : resolve())));
+  return port;
+}
+
+async function waitFor(url, child) {
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    if (child.exitCode !== null) throw new Error(`Process exited before ${url} became available.`);
+    try {
+      const response = await fetch(url);
+      if (response.ok) return response;
+    } catch {}
+    await delay(500);
+  }
+  throw new Error(`Timed out waiting for ${url}.`);
+}
+
+async function waitForPage(predicate) {
+  for (let attempt = 0; attempt < 120; attempt += 1) {
+    if (await predicate()) return;
+    await delay(250);
+  }
+  throw new Error('Timed out waiting for the LAE UI condition.');
+}
+
+class DevToolsPage {
+  constructor(socket) {
+    this.socket = socket;
+    this.nextId = 0;
+    this.pending = new Map();
+    socket.addEventListener('message', ({ data }) => {
+      const message = JSON.parse(data);
+      if (!message.id) return;
+      const pending = this.pending.get(message.id);
+      if (!pending) return;
+      this.pending.delete(message.id);
+      if (message.error) pending.reject(new Error(message.error.message));
+      else pending.resolve(message.result);
+    });
+  }
+
+  static async connect(url) {
+    const socket = new WebSocket(url);
+    await new Promise((resolve, reject) => {
+      socket.addEventListener('open', resolve, { once: true });
+      socket.addEventListener('error', reject, { once: true });
+    });
+    return new DevToolsPage(socket);
+  }
+
+  command(method, params = {}) {
+    const id = ++this.nextId;
+    this.socket.send(JSON.stringify({ id, method, params }));
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`DevTools timed out on ${method}.`));
+      }, 30_000);
+      this.pending.set(id, {
+        resolve: (value) => {
+          clearTimeout(timer);
+          resolve(value);
+        },
+        reject: (error) => {
+          clearTimeout(timer);
+          reject(error);
+        },
+      });
+    });
+  }
+
+  async evaluate(expression) {
+    const result = await this.command('Runtime.evaluate', {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    });
+    if (result.exceptionDetails)
+      throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
+    return result.result.value;
+  }
+}

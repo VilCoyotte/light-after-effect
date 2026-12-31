@@ -60,4 +60,10 @@ The interface is available in English, French, and Spanish. On first launch it f
 
 Check locale keys and interpolation parameters with `npm run test:translations`.
 
+## MCP server
+
+LAE includes a local stdio MCP server for clients such as Codex. Start the editor, enable MCP under **Help → MCP**, copy its token, then run `npm run build:mcp` and configure the MCP client using the steps in [docs/MCP.md](docs/MCP.md). The editor must remain open while commands that read or change its project run. Read-only access is the default. The current tool surface and uncovered editor features are listed in [docs/mcp-coverage.md](docs/mcp-coverage.md); this increment still has documented feature-coverage gaps.
+
+Run the MCP transport and live-editor checks with `npm run test:mcp` (requires Chromium and local loopback listeners). Run the existing application regression suite with `npm run test:regression`.
+
 The welcome panel appears on first use and offers the tutorial or free exploration of the showcase. The tutorial is always available from **Help → Interactive tutorial**. Its startup prompt preference is local to the application; changing UI language does not rewrite text in a project that is already open.

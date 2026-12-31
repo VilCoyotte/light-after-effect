@@ -727,5 +727,21 @@
     "errorTiming": "Le début et la durée doivent respecter la durée de vie du texte et la durée du projet.",
     "errorInterpolation": "Choisissez une interpolation disponible.",
     "errorIncompatible": "Sélectionnez un texte associé à une trajectoire compatible."
+  },
+  "mcp": {
+    "preferences": "Accès MCP",
+    "enable": "Autoriser le pilotage MCP local",
+    "permission": "Autorisation",
+    "readOnly": "Lecture seule",
+    "readWrite": "Lecture et écriture",
+    "connected": "MCP connecté",
+    "disconnected": "MCP déconnecté",
+    "token": "Jeton d'accès local",
+    "copyToken": "Copier le jeton",
+    "showToken": "Afficher le jeton",
+    "hideToken": "Masquer le jeton",
+    "copySuccess": "Jeton copié",
+    "copyFailure": "Impossible de copier le jeton. Sélectionnez-le et copiez-le manuellement.",
+    "tokenHelp": "Définissez ce jeton dans LAE_MCP_TOKEN dans la configuration de votre client MCP."
   }
 }

@@ -33,8 +33,20 @@ import { TutorialOverlayComponent } from '../tutorial/tutorial-overlay.component
 import { TutorialService } from '../tutorial/tutorial.service';
 import { ProjectFileService } from '../../core/services/project-file.service';
 import {
+  McpControlService,
+  type McpCreateAnimationRequest,
+  type McpCreateObjectRequest,
+  type McpProjectSettings,
+  type McpVideoExportRequest,
+  type McpPointAnimationRequest,
+  type McpSceneOperationRequest,
+  type McpGeometryOperationRequest,
+} from '../../core/services/mcp-control.service';
+import { McpBridgeClient } from '../../core/services/mcp-bridge-client';
+import {
   VideoExportService,
   type VideoExportResult,
+  type VideoExportSettings,
   type VideoFormat,
   type VideoQuality,
   type VideoResolutionPreset,
@@ -43,6 +55,7 @@ import { evaluateScene } from '../../engine/animation/animation-evaluator';
 import {
   isClosedPathSupport,
   isPathSupport,
+  pathLengthForObject,
   pathAssociationWouldCycle,
 } from '../../engine/animation/path-geometry';
 import {
@@ -172,6 +185,22 @@ type ManualGuideDrag = {
   initialPosition: number | null;
 };
 
+type McpExportState = 'starting' | 'rendering' | 'finalizing' | 'succeeded' | 'failed' | 'cancelled';
+
+type McpExportTask = {
+  id: string;
+  state: McpExportState;
+  progress: number;
+  generatedFrames: number;
+  totalFrames: number;
+  width?: number;
+  height?: number;
+  outputPath?: string;
+  result?: VideoExportResult;
+  error?: string;
+  cancelRequested: boolean;
+};
+
 @Component({
   selector: 'lae-root',
   standalone: true,
@@ -194,12 +223,23 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   @ViewChild('timelineResizer', { static: true }) timelineResizerRef!: ElementRef<HTMLDivElement>;
   @ViewChild(TimelinePanelComponent) timelinePanel?: TimelinePanelComponent;
   project: Project = createDemoProject();
+  private readonly mcpControl = inject(McpControlService);
+  readonly mcpBridge = inject(McpBridgeClient);
+  mcpAccessEnabled = false;
+  mcpAccessMode: 'read-only' | 'read-write' = 'read-only';
+  mcpAccessToken = '';
+  mcpTokenVisible = false;
+  mcpCopyFeedback = '';
+  private mcpCopyFeedbackTimer?: ReturnType<typeof setTimeout>;
+  projectSessionId = crypto.randomUUID();
+  projectRevision = 0;
   helpMenuOpen = false;
   viewMenuOpen = false;
   loadShowcaseAtStartup = false;
   performancePanelOpen = false;
   performanceSnapshot: PerformanceSnapshot | null = null;
   private readonly performanceDiagnostics = new PerformanceDiagnostics();
+  private readonly mcpExportTasks = new Map<string, McpExportTask>();
   private performanceRefreshTimer?: ReturnType<typeof setInterval>;
   selectedObjectIds: string[] = ['title'];
   expandedGroupIds: string[] = [];
@@ -208,6 +248,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   groupScaleValue = 100;
   get selectedId(): string | null {
     return this.selectedObjectIds.at(-1) ?? null;
+  }
+  get currentTime(): number {
+    return this.time;
   }
   get editingGroupPath(): SceneObject[] {
     const byId = new Map(this.project.objects.map((object) => [object.id, object]));
@@ -351,6 +394,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private keyboardNudgeCode: string | null = null;
   private readonly precisionPreferenceKey = 'lae.precisionPreferences';
   private readonly showcaseStartupPreferenceKey = 'lae.loadShowcaseAtStartup';
+  private readonly mcpEnabledPreferenceKey = 'lae.mcp.enabled';
+  private readonly mcpModePreferenceKey = 'lae.mcp.mode';
+  private readonly mcpTokenPreferenceKey = 'lae.mcp.token';
   gridVisible = false;
   snappingEnabled = false;
   smartGuidesEnabled = true;
@@ -368,9 +414,105 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.project = this.createBlankProject();
     this.selectedObjectIds = [];
     this.loadShowcaseAtStartup = this.readShowcaseStartupPreference();
+    this.readMcpPreferences();
     this.historySnapshot = this.serializeProject();
     this.historySelectionSnapshot = [];
     this.readPrecisionPreferences();
+  }
+
+  get historyIsBusy(): boolean {
+    return this.transactionSnapshot !== null;
+  }
+
+  private readMcpPreferences(): void {
+    try {
+      this.mcpAccessEnabled = localStorage.getItem(this.mcpEnabledPreferenceKey) === 'true';
+      this.mcpAccessMode =
+        localStorage.getItem(this.mcpModePreferenceKey) === 'read-write' ? 'read-write' : 'read-only';
+      this.mcpAccessToken = localStorage.getItem(this.mcpTokenPreferenceKey) ?? '';
+    } catch {
+      this.mcpAccessEnabled = false;
+      this.mcpAccessMode = 'read-only';
+      this.mcpAccessToken = '';
+    }
+  }
+
+  setMcpAccessPreference(event: Event): void {
+    this.mcpAccessEnabled = (event.target as HTMLInputElement).checked;
+    if (this.mcpAccessEnabled && this.mcpAccessToken.length < 32) this.mcpAccessToken = this.createMcpToken();
+    try {
+      localStorage.setItem(this.mcpEnabledPreferenceKey, String(this.mcpAccessEnabled));
+      localStorage.setItem(this.mcpModePreferenceKey, this.mcpAccessMode);
+      if (this.mcpAccessToken) localStorage.setItem(this.mcpTokenPreferenceKey, this.mcpAccessToken);
+    } catch {
+      this.mcpAccessEnabled = false;
+    }
+    if (this.mcpAccessEnabled) this.mcpControl.attach(this, this.mcpAccessToken, this.mcpAccessMode);
+    else this.mcpControl.detach();
+  }
+
+  async setMcpAccessMode(event: Event): Promise<void> {
+    this.mcpAccessMode =
+      (event.target as HTMLSelectElement).value === 'read-write' ? 'read-write' : 'read-only';
+    try {
+      localStorage.setItem(this.mcpModePreferenceKey, this.mcpAccessMode);
+    } catch {
+      /* Keep the current-session permission when persistence is unavailable. */
+    }
+    await this.mcpControl.setMode(this.mcpAccessMode);
+  }
+
+  async copyMcpToken(): Promise<void> {
+    if (!this.mcpAccessToken) return;
+    this.clearMcpCopyFeedback();
+    try {
+      await navigator.clipboard.writeText(this.mcpAccessToken);
+      this.showMcpCopyFeedback('mcp.copySuccess');
+    } catch {
+      if (this.copyMcpTokenWithFallback()) this.showMcpCopyFeedback('mcp.copySuccess');
+      else this.showMcpCopyFeedback('mcp.copyFailure');
+    }
+  }
+
+  toggleMcpTokenVisibility(): void {
+    this.mcpTokenVisible = !this.mcpTokenVisible;
+  }
+
+  private copyMcpTokenWithFallback(): boolean {
+    const textarea = document.createElement('textarea');
+    textarea.value = this.mcpAccessToken;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.append(textarea);
+    textarea.select();
+    textarea.setSelectionRange(0, textarea.value.length);
+    try {
+      return document.execCommand('copy');
+    } catch {
+      return false;
+    } finally {
+      textarea.remove();
+    }
+  }
+
+  private showMcpCopyFeedback(messageKey: string): void {
+    this.mcpCopyFeedback = messageKey;
+    this.mcpCopyFeedbackTimer = setTimeout(() => {
+      this.mcpCopyFeedback = '';
+      this.changeDetector.detectChanges();
+    }, 2500);
+  }
+
+  private clearMcpCopyFeedback(): void {
+    if (this.mcpCopyFeedbackTimer) clearTimeout(this.mcpCopyFeedbackTimer);
+    this.mcpCopyFeedbackTimer = undefined;
+    this.mcpCopyFeedback = '';
+  }
+
+  private createMcpToken(): string {
+    const bytes = crypto.getRandomValues(new Uint8Array(32));
+    return [...bytes].map((value) => value.toString(16).padStart(2, '0')).join('');
   }
 
   private createBlankProject(): Project {
@@ -430,6 +572,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     if (this.dirty && !confirm(this.i18n.translate('project.unsaved'))) return false;
     this.setPointEditing(false);
     this.project = this.localizedShowcase();
+    this.projectSessionId = crypto.randomUUID();
+    this.projectRevision = 0;
     this.selectedId = 'title';
     this.selectedActionId = null;
     this.selectedKeyframeId = null;
@@ -1200,6 +1344,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.bindCanvas();
     this.bindTimelineResizer();
     this.bindShortcuts();
+    this.mcpControl.attach(this, this.mcpAccessToken, this.mcpAccessMode);
     this.nativeMenuActionCleanup = window.lae?.onMenuAction((action) => {
       switch (action) {
         case 'new':
@@ -1243,6 +1388,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.loopFrame();
   }
   ngOnDestroy() {
+    this.mcpControl.detach();
+    this.clearMcpCopyFeedback();
     this.finishTextEditing(false);
     cancelAnimationFrame(this.raf);
     this.listenerController.abort();
@@ -1526,6 +1673,18 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     }
   }
 
+  cancelHistoryTransaction(): void {
+    if (!this.transactionSnapshot) return;
+    const snapshot = this.transactionSnapshot;
+    const wasDirty = this.transactionDirtyBefore;
+    this.restoreHistory(snapshot, this.transactionSelectionSnapshot);
+    this.dirty = wasDirty;
+    this.transactionSnapshot = null;
+    this.transactionSelectionSnapshot = [];
+    this.render();
+    this.changeDetector.detectChanges();
+  }
+
   private cancelCanvasInteraction(): void {
     this.interaction = null;
     this.activeGuideLines = [];
@@ -1582,6 +1741,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   private restoreHistory(snapshot: string, selectionIds: readonly string[] = []): void {
+    this.projectRevision += 1;
     this.project = JSON.parse(snapshot) as Project;
     this.selectedObjectIds = selectionIds.filter((id) =>
       this.project.objects.some((object) => object.id === id),
@@ -4328,6 +4488,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   changed() {
+    this.projectRevision += 1;
     this.initializeMissingStackingValues();
     this.dirty = true;
     if (!this.transactionSnapshot) {
@@ -4862,6 +5023,1209 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     });
     this.select(id);
     this.changed();
+  }
+
+  createMcpObject(request: McpCreateObjectRequest): SceneObject {
+    if (request.kind === 'image') throw new Error('Image objects require image data; use lae_import_image.');
+    if (
+      request.kind === 'polygon' ||
+      request.kind === 'polyline' ||
+      request.kind === 'bezier' ||
+      request.kind === 'line' ||
+      request.kind === 'arrow'
+    ) {
+      if (!request.properties || !Array.isArray(request.properties['geometryPoints'])) {
+        throw new Error(`${request.kind} objects require geometryPoints.`);
+      }
+    }
+    const id = crypto.randomUUID();
+    const object: SceneObject = {
+      id,
+      name: request.name?.trim() || this.defaultMcpObjectName(request.kind),
+      kind: request.kind,
+      x: this.project.width / 2,
+      y: this.project.height / 2,
+      width: request.kind === 'circle' ? 180 : 260,
+      height: request.kind === 'circle' ? 180 : 160,
+      scaleX: 1,
+      scaleY: 1,
+      rotation: 0,
+      pivotX: 50,
+      pivotY: 50,
+      pivotLocked: true,
+      lifetimeStart: 0,
+      lifetimeEndLinked: true,
+      fillEnabled: ['rect', 'circle', 'triangle', 'polygon'].includes(request.kind),
+      fillColor: '#8b75ff',
+      strokeEnabled: ['line', 'polyline', 'bezier', 'arrow'].includes(request.kind),
+      strokeColor: '#8b75ff',
+      strokeWidth: 3,
+      strokeStyle: 'solid',
+      opacity: 1,
+      color: '#ffffff',
+      text: request.kind === 'text' ? 'Text' : '',
+      visible: true,
+      locked: false,
+    };
+    if (request.properties) this.applyMcpObjectChanges(object, request.properties);
+    const ownsTransaction = !this.historyIsBusy;
+    if (ownsTransaction) this.beginHistoryTransaction();
+    this.project.objects.push(object);
+    this.setObjectSelection([id], id);
+    this.selectedActionId = null;
+    this.selectedKeyframeId = null;
+    this.changed();
+    if (ownsTransaction) this.endHistoryTransaction();
+    return object;
+  }
+
+  async importMcpImage(name: string, data: string): Promise<SceneObject> {
+    if (!name.trim() || name.length > 200) throw new Error('Image name must contain 1 to 200 characters.');
+    if (data.length > 20_000_000) throw new Error('Image data exceeds the 20 MB MCP import limit.');
+    const match = /^data:(image\/(?:png|jpeg|svg\+xml));base64,([A-Za-z0-9+/=]+)$/.exec(data);
+    if (!match) throw new Error('Image data must be a base64 PNG, JPEG, or SVG data URL.');
+    if (match[1] === 'image/svg+xml') {
+      const svg = atob(match[2]!);
+      if (
+        /<script\b|<foreignObject\b|\bon[a-z]+\s*=|(?:href|src)\s*=\s*["']\s*(?:https?:|\/\/|file:)/i.test(
+          svg,
+        )
+      ) {
+        throw new Error('SVG images with scripts, event handlers, or external references are not accepted.');
+      }
+    }
+    const image = new Image();
+    image.src = data;
+    await image.decode();
+    if (image.width < 1 || image.height < 1 || image.width > 8192 || image.height > 8192)
+      throw new Error('Image dimensions must be between 1 and 8192 pixels.');
+    await this.renderer.loadImage(data);
+    const scale = Math.min(1, 600 / image.width, 600 / image.height);
+    const object: SceneObject = {
+      id: crypto.randomUUID(),
+      name: name.trim(),
+      kind: 'image',
+      x: this.project.width / 2,
+      y: this.project.height / 2,
+      width: image.width,
+      height: image.height,
+      scaleX: scale,
+      scaleY: scale,
+      rotation: 0,
+      lifetimeStart: 0,
+      lifetimeEndLinked: true,
+      opacity: 1,
+      color: '#ffffff',
+      text: '',
+      visible: true,
+      locked: false,
+      src: data,
+    };
+    this.beginHistoryTransaction();
+    try {
+      this.project.objects.push(object);
+      this.setObjectSelection([object.id], object.id);
+      this.changed();
+      this.endHistoryTransaction();
+      return object;
+    } catch (error) {
+      this.cancelHistoryTransaction();
+      throw error;
+    }
+  }
+
+  updateMcpObject(objectId: string, changes: Record<string, unknown>): SceneObject {
+    const object = this.project.objects.find((item) => item.id === objectId);
+    if (!object) throw new Error(`Object ${objectId} does not exist.`);
+    if (Object.keys(changes).length === 0) throw new Error('At least one object property is required.');
+    if (object.locked && !(Object.keys(changes).length === 1 && changes['locked'] === false)) {
+      throw new Error(`Object ${objectId} is locked.`);
+    }
+    const ownsTransaction = !this.historyIsBusy;
+    if (ownsTransaction) this.beginHistoryTransaction();
+    try {
+      this.setObjectSelection([objectId], objectId);
+      const animated = new Map<string, number>();
+      for (const [key, value] of Object.entries(changes)) {
+        if (['x', 'y'].includes(key) && typeof value === 'number' && Number.isFinite(value)) {
+          animated.set(key, value);
+          continue;
+        }
+        if (['rotation', 'scaleX', 'scaleY', 'opacity', 'zIndex'].includes(key)) {
+          if (typeof value !== 'number' || !Number.isFinite(value))
+            throw new Error(`${key} must be a finite number.`);
+          animated.set(key, value);
+          continue;
+        }
+        this.applyMcpObjectChanges(object, { [key]: value });
+      }
+      if (animated.has('x') || animated.has('y'))
+        this.updatePosition({ x: animated.get('x'), y: animated.get('y') });
+      for (const key of ['rotation', 'scaleX', 'scaleY', 'opacity', 'zIndex'] as const) {
+        const value = animated.get(key);
+        if (value !== undefined) this.updateAnimatedProperty(key, value);
+      }
+      if (Object.keys(changes).some((key) => !animated.has(key))) this.changed();
+      if (ownsTransaction) this.endHistoryTransaction();
+      return object;
+    } catch (error) {
+      if (ownsTransaction) this.cancelHistoryTransaction();
+      throw error;
+    }
+  }
+
+  deleteMcpObject(objectId: string): void {
+    const object = this.project.objects.find((item) => item.id === objectId);
+    if (!object) throw new Error(`Object ${objectId} does not exist.`);
+    const ownsTransaction = !this.historyIsBusy;
+    if (ownsTransaction) this.beginHistoryTransaction();
+    const previousSelection = [...this.selectedObjectIds];
+    const removed = new Set([objectId, ...this.descendantIds(objectId)]);
+    for (const candidate of this.project.objects) {
+      if (removed.has(candidate.id)) continue;
+      if (candidate.pathTargetId && removed.has(candidate.pathTargetId)) delete candidate.pathTargetId;
+      if (candidate.textPathTargetId && removed.has(candidate.textPathTargetId))
+        delete candidate.textPathTargetId;
+    }
+    this.project.objects = this.project.objects.filter((item) => !removed.has(item.id));
+    this.project.actions = this.project.actions.filter((action) => !removed.has(action.target));
+    this.setObjectSelection(this.selectedObjectIds.filter((id) => !removed.has(id)));
+    if (previousSelection.some((id) => removed.has(id))) {
+      this.selectedActionId = null;
+      this.selectedKeyframeId = null;
+    }
+    this.changed();
+    if (ownsTransaction) this.endHistoryTransaction();
+  }
+
+  createMcpAnimation(request: McpCreateAnimationRequest): {
+    id: string;
+    kind: Exclude<AnimationKind, 'point'>;
+    target: string;
+  } {
+    const object = this.project.objects.find((item) => item.id === request.objectId);
+    if (!object) throw new Error(`Object ${request.objectId} does not exist.`);
+    if (object.locked) throw new Error(`Object ${request.objectId} is locked.`);
+    const start = request.start ?? this.time;
+    const duration = request.duration ?? Math.min(1, this.project.duration - start);
+    if (
+      !Number.isFinite(start) ||
+      !Number.isFinite(duration) ||
+      start < 0 ||
+      duration <= 0 ||
+      start + duration > this.project.duration
+    ) {
+      throw new Error('Animation start and duration must fit within the composition.');
+    }
+    const ownsTransaction = !this.historyIsBusy;
+    if (ownsTransaction) this.beginHistoryTransaction();
+    this.setObjectSelection([object.id], object.id);
+    try {
+      const action = this.createAnimation(object.id, request.kind, start, duration);
+      if (action.kind === 'point')
+        throw new Error('Point animation creation requires the point editing workflow.');
+      if (action.kind !== 'move') {
+        if (request.from) action.from = [...request.from];
+        if (request.to) action.to = [...request.to];
+        if (request.ease) action.ease = request.ease;
+      } else if (request.from || request.to || request.ease) {
+        throw new Error(
+          'Move animations use position keyframes and do not accept from, to, or easing values.',
+        );
+      }
+      if (request.keyframes) {
+        if (!('keyframes' in action))
+          throw new Error(`Animation ${request.kind} does not support keyframes.`);
+        if (request.keyframes.some((frame) => frame.time < start || frame.time > start + duration)) {
+          throw new Error('Animation keyframe time must fall within the animation range.');
+        }
+        const frames = request.keyframes.map((frame) => ({
+          id: crypto.randomUUID(),
+          time: frame.time,
+          value: [...frame.value],
+        }));
+        frames.sort((first, second) => first.time - second.time);
+        if (new Set(frames.map((frame) => frame.time)).size !== frames.length)
+          throw new Error('Animation keyframe times must be unique.');
+        if (action.kind === 'move') {
+          if (frames.some((frame) => frame.value.length !== 2))
+            throw new Error('Move keyframes require [x, y] values.');
+          action.keyframes = frames.map((frame) => ({
+            ...frame,
+            value: [frame.value[0]!, frame.value[1]!] as [number, number],
+          }));
+        } else {
+          action.keyframes = frames;
+        }
+        action.start = frames[0]!.time;
+        action.duration = frames.at(-1)!.time - frames[0]!.time;
+        if (action.duration <= 0) throw new Error('Keyframes must span a positive duration.');
+      }
+      if (this.reportAnimationConflict(action))
+        throw new Error(this.animationMessage ?? 'The animation conflicts with another animation.');
+      this.project.actions.push(action);
+      this.selectedActionId = action.id;
+      this.selectedKeyframeId = this.isKeyframedAction(action) ? (action.keyframes[0]?.id ?? null) : null;
+      this.time = action.start;
+      this.changed();
+      if (ownsTransaction) this.endHistoryTransaction();
+      return { id: action.id, kind: action.kind, target: action.target };
+    } catch (error) {
+      if (ownsTransaction) this.cancelHistoryTransaction();
+      throw error;
+    }
+  }
+
+  updateMcpAnimation(actionId: string, changes: Record<string, unknown>): Record<string, unknown> {
+    const action = this.project.actions.find((item) => item.id === actionId);
+    if (!action) throw new Error(`Animation ${actionId} does not exist.`);
+    const keys = Object.keys(changes);
+    if (!keys.length) throw new Error('At least one animation property is required.');
+    if (action.locked && !(keys.length === 1 && changes['locked'] === false))
+      throw new Error(`Animation ${actionId} is locked.`);
+    const allowed = new Set(['start', 'duration', 'locked', 'ease', 'from', 'to']);
+    if (keys.some((key) => !allowed.has(key)))
+      throw new Error('Animation updates only accept start, duration, locked, ease, from, and to.');
+    const ownsTransaction = !this.historyIsBusy;
+    if (ownsTransaction) this.beginHistoryTransaction();
+    try {
+      const start = changes['start'] === undefined ? action.start : changes['start'];
+      const duration = changes['duration'] === undefined ? action.duration : changes['duration'];
+      if (
+        typeof start !== 'number' ||
+        typeof duration !== 'number' ||
+        !Number.isFinite(start) ||
+        !Number.isFinite(duration)
+      ) {
+        throw new Error('Animation start and duration must be finite numbers.');
+      }
+      if (start !== action.start || duration !== action.duration) {
+        if (action.kind === 'move' || action.kind === 'point')
+          throw new Error('Move and point animation timing must be edited through their keyframes.');
+        this.changeActionTiming(actionId, start, duration);
+        if (this.animationMessage) throw new Error(this.animationMessage);
+      }
+      if (Object.hasOwn(changes, 'locked')) {
+        if (typeof changes['locked'] !== 'boolean') throw new Error('locked must be a boolean.');
+        if (changes['locked'] !== Boolean(action.locked)) this.togglePositionLock(actionId);
+      }
+      if (action.kind !== 'move' && action.kind !== 'point') {
+        if (changes['ease'] !== undefined) {
+          if (!['linear', 'easeIn', 'easeOut', 'easeInOut'].includes(String(changes['ease'])))
+            throw new Error('ease is not supported.');
+          action.ease = changes['ease'] as EasingKind;
+        }
+        for (const endpoint of ['from', 'to'] as const) {
+          const value = changes[endpoint];
+          if (value === undefined) continue;
+          if (
+            !Array.isArray(value) ||
+            value.length === 0 ||
+            value.some((item) => typeof item !== 'number' || !Number.isFinite(item))
+          ) {
+            throw new Error(`${endpoint} must be a non-empty array of finite numbers.`);
+          }
+          if (endpoint === 'from') action.from = [...value] as number[];
+          else action.to = [...value] as number[];
+          if (action.keyframes?.length) {
+            const frame = endpoint === 'from' ? action.keyframes[0] : action.keyframes.at(-1);
+            if (frame) frame.value = [...value] as number[];
+          }
+        }
+      } else if (
+        changes['ease'] !== undefined ||
+        changes['from'] !== undefined ||
+        changes['to'] !== undefined
+      ) {
+        throw new Error('Move and point animations do not accept easing or from/to values.');
+      }
+      if (keys.some((key) => key !== 'start' && key !== 'duration')) this.changed();
+      if (ownsTransaction) this.endHistoryTransaction();
+      return structuredClone(action) as unknown as Record<string, unknown>;
+    } catch (error) {
+      if (ownsTransaction) this.cancelHistoryTransaction();
+      throw error;
+    }
+  }
+
+  deleteMcpAnimation(actionId: string): void {
+    const action = this.project.actions.find((item) => item.id === actionId);
+    if (!action) throw new Error(`Animation ${actionId} does not exist.`);
+    if (action.locked) throw new Error(`Animation ${actionId} is locked.`);
+    this.removeAction(actionId);
+  }
+
+  updateMcpKeyframe(
+    actionId: string,
+    keyframeId: string,
+    changes: { time?: number; value?: number[] },
+  ): Record<string, unknown> {
+    const action = this.project.actions.find((item) => item.id === actionId);
+    if (!action || !('keyframes' in action) || !action.keyframes)
+      throw new Error(`Animation ${actionId} does not have keyframes.`);
+    const keyframe = action.keyframes.find((item) => item.id === keyframeId);
+    if (!keyframe) throw new Error(`Keyframe ${keyframeId} does not exist in animation ${actionId}.`);
+    if (action.locked) throw new Error(`Animation ${actionId} is locked.`);
+    if (
+      changes.value &&
+      (changes.value.length !== keyframe.value.length ||
+        changes.value.some((value) => !Number.isFinite(value)))
+    ) {
+      throw new Error(`Keyframe value must contain ${keyframe.value.length} finite number(s).`);
+    }
+    const ownsTransaction = !this.historyIsBusy;
+    if (ownsTransaction) this.beginHistoryTransaction();
+    try {
+      this.selectedId = action.target;
+      this.selectedActionId = action.id;
+      this.selectedKeyframeId = keyframe.id;
+      if (changes.time !== undefined && changes.time !== keyframe.time) {
+        this.moveAnimationKeyframe(action.id, keyframe.id, changes.time);
+        if (keyframe.time !== Math.round(changes.time * this.project.fps) / this.project.fps) {
+          throw new Error('Keyframe time conflicts with the animation range or another keyframe.');
+        }
+      }
+      if (changes.value) keyframe.value = [...changes.value] as typeof keyframe.value;
+      if (changes.value) this.changed();
+      if (ownsTransaction) this.endHistoryTransaction();
+      return structuredClone(keyframe) as unknown as Record<string, unknown>;
+    } catch (error) {
+      if (ownsTransaction) this.cancelHistoryTransaction();
+      throw error;
+    }
+  }
+
+  deleteMcpKeyframe(actionId: string, keyframeId: string): void {
+    const action = this.project.actions.find((item) => item.id === actionId);
+    if (
+      !action ||
+      !('keyframes' in action) ||
+      !action.keyframes ||
+      !action.keyframes.some((frame) => frame.id === keyframeId)
+    ) {
+      throw new Error(`Keyframe ${keyframeId} does not exist in animation ${actionId}.`);
+    }
+    if (action.locked) throw new Error(`Animation ${actionId} is locked.`);
+    this.selectedId = action.target;
+    this.selectedActionId = action.id;
+    this.selectedKeyframeId = keyframeId;
+    this.removeSelectedKeyframe();
+  }
+
+  runMcpBatch(commands: unknown[]): unknown {
+    if (commands.length > 50) throw new Error('A batch may contain at most 50 commands.');
+    if (this.historyIsBusy) throw new Error('Another history transaction is already active.');
+    const initialRevision = this.projectRevision;
+    this.beginHistoryTransaction();
+    const objectAliases = new Map<string, string>();
+    const animationAliases = new Map<string, string>();
+    const created: Array<{ alias: string; id: string }> = [];
+    try {
+      const results: unknown[] = [];
+      for (let index = 0; index < commands.length; index += 1) {
+        const command = commands[index];
+        if (!command || typeof command !== 'object' || Array.isArray(command))
+          throw new Error(`Command ${index} must be an object.`);
+        const record = command as Record<string, unknown>;
+        if (record['type'] === 'create_object') {
+          if (typeof record['alias'] !== 'string' || objectAliases.has(record['alias']))
+            throw new Error(`Command ${index} has an invalid or duplicate alias.`);
+          const object = this.createMcpObject({
+            kind: record['kind'] as SceneObjectKind,
+            ...(typeof record['name'] === 'string' ? { name: record['name'] } : {}),
+            ...(record['properties'] &&
+            typeof record['properties'] === 'object' &&
+            !Array.isArray(record['properties'])
+              ? { properties: record['properties'] as Record<string, unknown> }
+              : {}),
+          });
+          objectAliases.set(record['alias'], object.id);
+          created.push({ alias: record['alias'], id: object.id });
+          results.push({ alias: record['alias'], id: object.id });
+        } else if (record['type'] === 'update_object') {
+          if (
+            typeof record['object'] !== 'string' ||
+            !record['changes'] ||
+            typeof record['changes'] !== 'object' ||
+            Array.isArray(record['changes'])
+          )
+            throw new Error(`Command ${index} has invalid update fields.`);
+          const objectId = objectAliases.get(record['object']) ?? record['object'];
+          const object = this.updateMcpObject(objectId, record['changes'] as Record<string, unknown>);
+          results.push({ id: object.id, updated: Object.keys(record['changes']) });
+        } else if (record['type'] === 'create_animation') {
+          const alias = record['alias'];
+          const objectRef = record['object'];
+          const kind = record['kind'];
+          if (typeof alias !== 'string' || objectAliases.has(alias) || animationAliases.has(alias))
+            throw new Error(`Command ${index} has an invalid or duplicate alias.`);
+          if (typeof objectRef !== 'string' || typeof kind !== 'string')
+            throw new Error(`Command ${index} has invalid animation fields.`);
+          const objectId = objectAliases.get(objectRef) ?? objectRef;
+          const numericArray = (value: unknown, key: string): number[] | undefined => {
+            if (value === undefined) return undefined;
+            if (
+              !Array.isArray(value) ||
+              value.some((entry) => typeof entry !== 'number' || !Number.isFinite(entry))
+            )
+              throw new Error(`Command ${index} ${key} must be a finite numeric array.`);
+            return value as number[];
+          };
+          const request: McpCreateAnimationRequest = {
+            objectId,
+            kind: kind as AnimationKind,
+            ...(typeof record['start'] === 'number' ? { start: record['start'] } : {}),
+            ...(typeof record['duration'] === 'number' ? { duration: record['duration'] } : {}),
+            ...(numericArray(record['from'], 'from') ? { from: numericArray(record['from'], 'from') } : {}),
+            ...(numericArray(record['to'], 'to') ? { to: numericArray(record['to'], 'to') } : {}),
+            ...(record['ease'] === 'linear' ||
+            record['ease'] === 'easeIn' ||
+            record['ease'] === 'easeOut' ||
+            record['ease'] === 'easeInOut'
+              ? { ease: record['ease'] }
+              : {}),
+            ...(Array.isArray(record['keyframes'])
+              ? { keyframes: record['keyframes'] as McpCreateAnimationRequest['keyframes'] }
+              : {}),
+          };
+          const animation = this.createMcpAnimation(request);
+          animationAliases.set(alias, animation.id);
+          created.push({ alias, id: animation.id });
+          results.push({ alias, id: animation.id, kind: animation.kind, target: animation.target });
+        } else if (record['type'] === 'update_animation') {
+          if (
+            typeof record['animation'] !== 'string' ||
+            !record['changes'] ||
+            typeof record['changes'] !== 'object' ||
+            Array.isArray(record['changes'])
+          )
+            throw new Error(`Command ${index} has invalid animation update fields.`);
+          const actionId = animationAliases.get(record['animation']) ?? record['animation'];
+          results.push(this.updateMcpAnimation(actionId, record['changes'] as Record<string, unknown>));
+        } else if (record['type'] === 'delete_animation') {
+          if (typeof record['animation'] !== 'string')
+            throw new Error(`Command ${index} has invalid animation reference.`);
+          const actionId = animationAliases.get(record['animation']) ?? record['animation'];
+          this.deleteMcpAnimation(actionId);
+          results.push({ deleted: actionId });
+        } else if (record['type'] === 'delete_object') {
+          if (typeof record['object'] !== 'string')
+            throw new Error(`Command ${index} has an invalid object reference.`);
+          const objectId = objectAliases.get(record['object']) ?? record['object'];
+          this.deleteMcpObject(objectId);
+          results.push({ deleted: objectId });
+        } else throw new Error(`Command ${index} uses an unsupported command type.`);
+      }
+      this.endHistoryTransaction();
+      return { created, results, revision: this.projectRevision };
+    } catch (error) {
+      this.cancelHistoryTransaction();
+      this.projectRevision = initialRevision;
+      throw error;
+    }
+  }
+
+  async renderMcpFrame(
+    time: number,
+    maxWidth: number,
+    maxHeight: number,
+    preserveTransparency: boolean,
+  ): Promise<{ data: string; width: number; height: number }> {
+    validateMcpPreviewSize(maxWidth, maxHeight);
+    const [frame] = await this.renderer.exportFramesAtTimes(this.project, [time]);
+    if (!frame) throw new Error('The renderer did not return a preview frame.');
+    const image = await loadPreviewImage(frame);
+    const scale = Math.min(1, maxWidth / image.width, maxHeight / image.height);
+    const width = Math.max(1, Math.round(image.width * scale));
+    const height = Math.max(1, Math.round(image.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Unable to allocate the preview image canvas.');
+    if (!preserveTransparency) {
+      context.fillStyle = '#000000';
+      context.fillRect(0, 0, width, height);
+    }
+    context.drawImage(image, 0, 0, width, height);
+    return { data: canvas.toDataURL('image/png'), width, height };
+  }
+
+  async renderMcpContactSheet(
+    times: number[],
+    maxWidth: number,
+    maxHeight: number,
+  ): Promise<{ data: string; width: number; height: number; times: number[] }> {
+    validateMcpPreviewSize(maxWidth, maxHeight);
+    const frames = await this.renderer.exportFramesAtTimes(this.project, times);
+    const columns = Math.min(4, frames.length);
+    const rows = Math.ceil(frames.length / columns);
+    const cellWidth = Math.floor(maxWidth / columns);
+    const cellHeight = Math.floor(maxHeight / rows);
+    const labelHeight = Math.min(24, Math.max(18, Math.floor(cellHeight * 0.12)));
+    const canvas = document.createElement('canvas');
+    canvas.width = cellWidth * columns;
+    canvas.height = cellHeight * rows;
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Unable to allocate the contact sheet canvas.');
+    context.fillStyle = '#17171d';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    for (let index = 0; index < frames.length; index += 1) {
+      const frameData = frames[index];
+      if (!frameData) continue;
+      const image = await loadPreviewImage(frameData);
+      const imageWidth = Math.max(1, Math.floor(cellWidth - 8));
+      const imageHeight = Math.max(1, Math.floor(cellHeight - labelHeight - 8));
+      const scale = Math.min(imageWidth / image.width, imageHeight / image.height);
+      const drawWidth = image.width * scale;
+      const drawHeight = image.height * scale;
+      const x = (index % columns) * cellWidth + (cellWidth - drawWidth) / 2;
+      const y = Math.floor(index / columns) * cellHeight + labelHeight + (imageHeight - drawHeight) / 2 + 4;
+      context.drawImage(image, x, y, drawWidth, drawHeight);
+      context.fillStyle = '#eeeeef';
+      context.font = '12px sans-serif';
+      context.fillText(
+        `${times[index]!.toFixed(3)} s`,
+        (index % columns) * cellWidth + 6,
+        Math.floor(index / columns) * cellHeight + 16,
+      );
+    }
+    return {
+      data: canvas.toDataURL('image/png'),
+      width: canvas.width,
+      height: canvas.height,
+      times: [...times],
+    };
+  }
+
+  createMcpProject(settings: McpProjectSettings): Record<string, unknown> {
+    validateMcpProjectSettings(settings);
+    if (this.historyIsBusy) throw new Error('Another history transaction is already active.');
+    this.beginHistoryTransaction();
+    try {
+      if (!this.newProject())
+        throw new Error('Project creation was cancelled because the current project has unsaved changes.');
+      if (settings.name) this.project.name = settings.name.trim();
+      if (settings.width !== undefined) this.project.width = settings.width;
+      if (settings.height !== undefined) this.project.height = settings.height;
+      if (settings.fps !== undefined) this.project.fps = settings.fps;
+      if (settings.duration !== undefined) this.changeProjectDuration(settings.duration);
+      if (settings.backgroundColor !== undefined) this.project.backgroundColor = settings.backgroundColor;
+      this.changed();
+      this.endHistoryTransaction();
+      return this.mcpProjectSummary();
+    } catch (error) {
+      this.cancelHistoryTransaction();
+      throw error;
+    }
+  }
+
+  updateMcpProject(changes: Record<string, unknown>): Record<string, unknown> {
+    const settings = parseMcpProjectChanges(changes);
+    validateMcpProjectSettings(settings);
+    if (this.historyIsBusy) throw new Error('Finish the current editor gesture before updating the project.');
+    this.beginHistoryTransaction();
+    try {
+      if (settings.name !== undefined) this.project.name = settings.name.trim();
+      if (settings.width !== undefined) this.project.width = settings.width;
+      if (settings.height !== undefined) this.project.height = settings.height;
+      if (settings.fps !== undefined) this.project.fps = settings.fps;
+      if (settings.duration !== undefined) this.changeProjectDuration(settings.duration);
+      if (settings.backgroundColor !== undefined) this.project.backgroundColor = settings.backgroundColor;
+      this.changed();
+      this.endHistoryTransaction();
+      return this.mcpProjectSummary();
+    } catch (error) {
+      this.cancelHistoryTransaction();
+      throw error;
+    }
+  }
+
+  async saveMcpProject(): Promise<Record<string, unknown>> {
+    if (!(await this.save()))
+      throw new Error('The project was not saved; check the save dialog or cancel state.');
+    return this.mcpProjectSummary();
+  }
+
+  async openMcpProject(): Promise<Record<string, unknown>> {
+    if (!(await this.open()))
+      throw new Error('Project opening was cancelled or failed; the current project remains active.');
+    return this.mcpProjectSummary();
+  }
+
+  async loadMcpExample(): Promise<Record<string, unknown>> {
+    if (!(await this.openShowcase()))
+      throw new Error('The example project was not loaded; the current project remains active.');
+    return this.mcpProjectSummary();
+  }
+
+  startMcpVideoExport(options: McpVideoExportRequest): { taskId: string; state: McpExportState } {
+    if (
+      [...this.mcpExportTasks.values()].some((task) =>
+        ['starting', 'rendering', 'finalizing'].includes(task.state),
+      )
+    ) {
+      throw new Error('A video export is already running.');
+    }
+    if (options.fileName.length > 200 || /[\\/\0]/.test(options.fileName)) {
+      throw new Error('The export name must not contain path separators and must be at most 200 characters.');
+    }
+    const fps = options.fps ?? this.project.fps;
+    if (!Number.isInteger(fps) || fps < 1 || fps > 240)
+      throw new Error('Export FPS must be an integer between 1 and 240.');
+    const settings: VideoExportSettings = {
+      format: options.format,
+      fileName: options.fileName,
+      quality: options.quality,
+      resolution: options.resolution,
+      fps,
+      backgroundColor: options.backgroundColor ?? this.project.backgroundColor ?? '#000000',
+    };
+    const task: McpExportTask = {
+      id: crypto.randomUUID(),
+      state: 'starting',
+      progress: 0,
+      generatedFrames: 0,
+      totalFrames: this.videoExports.frameCount(this.project.duration, fps),
+      cancelRequested: false,
+    };
+    this.mcpExportTasks.set(task.id, task);
+    const exportProject = structuredClone(this.project);
+    void this.videoExports
+      .export(
+        exportProject,
+        this.renderer,
+        settings,
+        (outputPath, width, height, frameCount) => {
+          task.state = 'rendering';
+          task.outputPath = outputPath;
+          task.totalFrames = frameCount;
+          task.width = width;
+          task.height = height;
+        },
+        (progress) => {
+          task.state = progress.percent >= 99 ? 'finalizing' : 'rendering';
+          task.progress = progress.percent;
+          task.generatedFrames = progress.generatedFrames;
+          task.totalFrames = progress.totalFrames;
+        },
+      )
+      .then((result) => {
+        if (!result) task.state = 'cancelled';
+        else {
+          task.state = 'succeeded';
+          task.progress = 100;
+          task.generatedFrames = result.frameCount;
+          task.totalFrames = result.frameCount;
+          task.result = result;
+        }
+      })
+      .catch((error: unknown) => {
+        task.state =
+          task.cancelRequested || (error instanceof DOMException && error.name === 'AbortError')
+            ? 'cancelled'
+            : 'failed';
+        task.error =
+          task.state === 'cancelled'
+            ? undefined
+            : error instanceof Error
+              ? error.message
+              : 'Video export failed.';
+      });
+    return { taskId: task.id, state: task.state };
+  }
+
+  createMcpPointAnimation(request: McpPointAnimationRequest): Record<string, unknown> {
+    const object = this.project.objects.find((item) => item.id === request.objectId);
+    const point = object?.geometryPoints?.find((item) => item.id === request.pointId);
+    if (!object || !point) throw new Error('The requested geometry point does not exist.');
+    if (object.locked) throw new Error(`Object ${object.id} is locked.`);
+    if (request.property !== 'position') {
+      const handle = point[request.property];
+      if (!handle || handle.id !== request.handleId)
+        throw new Error('The requested tangent handle does not exist on the geometry point.');
+    }
+    const start = request.start ?? this.time;
+    const duration = request.duration ?? Math.min(1, this.project.duration - start);
+    if (
+      !Number.isFinite(start) ||
+      !Number.isFinite(duration) ||
+      start < 0 ||
+      duration <= 0 ||
+      start + duration > this.project.duration
+    ) {
+      throw new Error('Point animation start and duration must fit within the composition.');
+    }
+    if (request.keyframes?.some((frame) => frame.time < start || frame.time > start + duration)) {
+      throw new Error('Point keyframe times must fall within the animation range.');
+    }
+    const ownsTransaction = !this.historyIsBusy;
+    if (ownsTransaction) this.beginHistoryTransaction();
+    try {
+      this.setObjectSelection([object.id], object.id);
+      this.selectedGeometryPointId = point.id;
+      const previousActionIds = new Set(this.project.actions.map((action) => action.id));
+      this.addPointAnimation({
+        property: request.property,
+        ...(request.handleId ? { handleId: request.handleId } : {}),
+      });
+      const action = this.project.actions.find(
+        (item) =>
+          item.kind === 'point' &&
+          item.target === object.id &&
+          item.pointId === point.id &&
+          !previousActionIds.has(item.id),
+      );
+      if (!action || action.kind !== 'point')
+        throw new Error('LAE did not create the requested point animation.');
+      const firstValue = action.keyframes[0]?.value ?? [point.x, point.y];
+      action.start = start;
+      action.duration = duration;
+      action.keyframes = request.keyframes
+        ? request.keyframes
+            .map((frame) => ({
+              id: crypto.randomUUID(),
+              time: frame.time,
+              value: [...frame.value] as [number, number],
+            }))
+            .sort((a, b) => a.time - b.time)
+        : createAnimationKeyframePair(start, start + duration, firstValue, firstValue);
+      if (new Set(action.keyframes.map((frame) => frame.time)).size !== action.keyframes.length)
+        throw new Error('Point animation keyframe times must be unique.');
+      if (this.reportAnimationConflict(action))
+        throw new Error(this.animationMessage ?? 'The point animation conflicts with another animation.');
+      this.selectedActionId = action.id;
+      this.selectedKeyframeId = action.keyframes[0]?.id ?? null;
+      this.time = start;
+      this.changed();
+      if (ownsTransaction) this.endHistoryTransaction();
+      return structuredClone(action) as unknown as Record<string, unknown>;
+    } catch (error) {
+      if (ownsTransaction) this.cancelHistoryTransaction();
+      throw error;
+    }
+  }
+
+  getMcpVideoExport(taskId: string): Record<string, unknown> {
+    const task = this.mcpExportTasks.get(taskId);
+    if (!task) throw new Error(`Video export task ${taskId} does not exist.`);
+    return structuredClone(task) as unknown as Record<string, unknown>;
+  }
+
+  async cancelMcpVideoExport(taskId: string): Promise<Record<string, unknown>> {
+    const task = this.mcpExportTasks.get(taskId);
+    if (!task) throw new Error(`Video export task ${taskId} does not exist.`);
+    if (!['starting', 'rendering', 'finalizing'].includes(task.state)) return this.getMcpVideoExport(taskId);
+    task.cancelRequested = true;
+    if (window.lae) await window.lae.cancelVideoExport();
+    else await this.videoExports.cancelBrowserExport();
+    task.state = 'cancelled';
+    return this.getMcpVideoExport(taskId);
+  }
+
+  private mcpProjectSummary(): Record<string, unknown> {
+    return {
+      projectId: this.projectSessionId,
+      revision: this.projectRevision,
+      name: this.project.name,
+      width: this.project.width,
+      height: this.project.height,
+      fps: this.project.fps,
+      duration: this.project.duration,
+      backgroundColor: this.project.backgroundColor ?? null,
+      dirty: this.dirty,
+    };
+  }
+
+  seekMcpTime(time: number): void {
+    this.playing = false;
+    this.seek(time);
+  }
+
+  performMcpSceneOperation(request: McpSceneOperationRequest): Record<string, unknown> {
+    const ids = request.objectIds ?? this.selectedObjectIds;
+    for (const id of ids) {
+      if (!this.project.objects.some((object) => object.id === id))
+        throw new Error(`Object ${id} does not exist.`);
+    }
+    if (request.operation !== 'paste') this.setObjectSelection(ids, ids.at(-1));
+    const revision = this.projectRevision;
+    if (request.operation === 'select') return { selectedObjectIds: [...this.selectedObjectIds] };
+    if (request.operation === 'duplicate') {
+      this.duplicateSelected();
+      return { selectedObjectIds: [...this.selectedObjectIds], revision: this.projectRevision };
+    }
+    if (request.operation === 'copy') {
+      this.copySelectedObjects();
+      return { copied: ids.length };
+    }
+    if (request.operation === 'paste') {
+      this.pasteObjects();
+      return { selectedObjectIds: [...this.selectedObjectIds], revision: this.projectRevision };
+    }
+    if (request.operation === 'delete') {
+      this.removeSelectedObjects();
+      return { selectedObjectIds: [...this.selectedObjectIds], revision: this.projectRevision };
+    }
+    if (request.operation === 'align') {
+      if (request.reference) this.setAlignmentReference(request.reference);
+      this.alignSelectedObjects(request.alignment);
+    } else if (request.operation === 'distribute') {
+      this.distributeSelectedObjects(request.axis);
+    } else if (request.operation === 'stack') {
+      this.changeStacking(request.direction);
+    } else if (request.operation === 'group') {
+      if (request.groupOperation === 'create') this.groupSelectedObjects();
+      else if (request.groupOperation === 'dissolve') this.dissolveSelectedGroup();
+      else if (request.groupOperation === 'remove-from-group') this.removeSelectedFromGroup();
+      else {
+        if (ids.length !== 1 || !request.parentId)
+          throw new Error('Reparent requires exactly one objectId and a parentId.');
+        this.moveMemberIntoGroup({ id: ids[0]!, parentId: request.parentId });
+        if (this.animationMessage) throw new Error(this.animationMessage);
+      }
+    }
+    if (
+      this.projectRevision === revision &&
+      request.operation !== 'align' &&
+      request.operation !== 'distribute' &&
+      request.operation !== 'stack'
+    ) {
+      throw new Error(
+        `LAE could not perform the requested ${request.operation} operation in the current selection.`,
+      );
+    }
+    return { selectedObjectIds: [...this.selectedObjectIds], revision: this.projectRevision };
+  }
+
+  describeMcpGeometry(objectId: string, requestedTime?: number): Record<string, unknown> {
+    const object = this.project.objects.find((item) => item.id === objectId);
+    if (!object) throw new Error(`Object ${objectId} does not exist.`);
+    const time = requestedTime ?? this.time;
+    if (!Number.isFinite(time) || time < 0 || time > this.project.duration)
+      throw new Error('Geometry time is outside the composition.');
+    const evaluated = evaluateScene(this.project, time).find((item) => item.id === objectId);
+    if (!evaluated) throw new Error(`Object ${objectId} is not present at this time.`);
+    const bounds = this.compositionBounds(evaluated);
+    return {
+      objectId,
+      time,
+      closed: isClosedPathSupport(evaluated),
+      length: isPathSupport(evaluated) ? pathLengthForObject(evaluated) : null,
+      bounds,
+      points: structuredClone(evaluated.geometryPoints ?? []),
+    };
+  }
+
+  performMcpGeometryOperation(request: McpGeometryOperationRequest): Record<string, unknown> {
+    const object = this.project.objects.find((item) => item.id === request.objectId);
+    if (!object) throw new Error(`Object ${request.objectId} does not exist.`);
+    if (!object.geometryPoints)
+      throw new Error(`Object ${object.id} does not have editable geometry points.`);
+    if (object.locked) throw new Error(`Object ${object.id} is locked.`);
+    this.setObjectSelection([object.id], object.id);
+    const revision = this.projectRevision;
+    if (request.operation === 'set-point') {
+      if (!object.geometryPoints.some((point) => point.id === request.pointId))
+        throw new Error(`Geometry point ${request.pointId} does not exist.`);
+      this.selectedGeometryPointId = request.pointId;
+      const action = this.pointAnimationFor(object.id, request.pointId, 'position');
+      this.selectedActionId = action?.id ?? null;
+      this.selectedKeyframeId = action ? (this.keyframeAtTime(action, this.time)?.id ?? null) : null;
+      this.updateSelectedPoint({
+        ...(request.x === undefined ? {} : { x: request.x }),
+        ...(request.y === undefined ? {} : { y: request.y }),
+      });
+      if (this.projectRevision === revision)
+        throw new Error('The point was not changed; check its animation lock and the requested value.');
+    } else if (request.operation === 'set-tangent') {
+      const point = object.geometryPoints.find((item) => item.id === request.pointId);
+      if (point?.[request.property]?.id !== request.handleId)
+        throw new Error(`Tangent handle ${request.handleId} does not belong to point ${request.pointId}.`);
+      this.selectedGeometryPointId = request.pointId;
+      const action = this.tangentAnimationFor(object.id, point, request.property);
+      this.selectedActionId = action?.id ?? null;
+      this.selectedKeyframeId = action ? (this.keyframeAtTime(action, this.time)?.id ?? null) : null;
+      this.updateSelectedTangent({
+        handleId: request.handleId,
+        property: request.property,
+        ...(request.x === undefined ? {} : { x: request.x }),
+        ...(request.y === undefined ? {} : { y: request.y }),
+      });
+      if (this.projectRevision === revision)
+        throw new Error('The tangent was not changed; check its animation lock and the requested value.');
+    } else if (request.operation === 'insert-point') {
+      if (!['line', 'arrow', 'polyline', 'bezier', 'polygon'].includes(object.kind))
+        throw new Error(`Point insertion is not supported for ${object.kind}.`);
+      this.pointContextMenu = {
+        left: 0,
+        top: 0,
+        kind: 'segment',
+        segment: {
+          startPointId: request.startPointId,
+          endPointId: request.endPointId,
+          progress: request.progress,
+        },
+      };
+      this.insertGeometryPoint();
+      if (this.projectRevision === revision)
+        throw new Error(this.pointEditMessage || 'The point could not be inserted in the current geometry.');
+    } else if (request.operation === 'delete-point') {
+      if (!['polyline', 'bezier', 'polygon'].includes(object.kind))
+        throw new Error(`Point deletion is not supported for ${object.kind}.`);
+      if (!object.geometryPoints.some((point) => point.id === request.pointId))
+        throw new Error(`Geometry point ${request.pointId} does not exist.`);
+      const point = object.geometryPoints.find((item) => item.id === request.pointId)!;
+      const pointAndHandleIds = new Set([point.id, point.incomingTangent?.id, point.outgoingTangent?.id]);
+      const pointActions = this.project.actions.filter(
+        (action) =>
+          action.kind === 'point' &&
+          action.target === object.id &&
+          (action.pointId === point.id ||
+            (action.handleId !== undefined && pointAndHandleIds.has(action.handleId))),
+      );
+      if (pointActions.some((action) => action.locked))
+        throw new Error('The geometry point has a locked animation.');
+      if (pointActions.length && !request.removePointAnimations)
+        throw new Error('The point has animations; set removePointAnimations to true to delete them too.');
+      this.removeGeometryPoint(request.pointId);
+      if (this.projectRevision === revision)
+        throw new Error(this.pointEditMessage || 'The point could not be deleted.');
+    } else {
+      const point = object.geometryPoints.find((item) => item.id === request.pointId);
+      if (!point) throw new Error(`Geometry point ${request.pointId} does not exist.`);
+      if (!point.incomingTangent || !point.outgoingTangent)
+        throw new Error('Tangent mode requires a point with both tangent handles.');
+      this.selectedGeometryPointId = request.pointId;
+      this.requestTangentModeChange(request.mode);
+      if (this.tangentModeConfirmation) {
+        if (!request.confirmAnimatedChange) {
+          this.cancelTangentModeChange();
+          throw new Error(
+            'Changing this tangent mode affects animated tangents; set confirmAnimatedChange to true.',
+          );
+        }
+        this.confirmTangentModeChange();
+      }
+      if (this.projectRevision === revision) throw new Error('Tangent mode was not changed.');
+    }
+    this.render();
+    this.changeDetector.detectChanges();
+    return {
+      objectId: object.id,
+      revision: this.projectRevision,
+      geometry: this.describeMcpGeometry(object.id),
+    };
+  }
+
+  private defaultMcpObjectName(kind: SceneObjectKind): string {
+    const names: Record<SceneObjectKind, string> = {
+      empty: 'Empty layer',
+      rect: 'Rectangle',
+      circle: 'Ellipse',
+      triangle: 'Triangle',
+      polygon: 'Polygon',
+      line: 'Line',
+      polyline: 'Polyline',
+      bezier: 'Bezier curve',
+      arrow: 'Arrow',
+      text: 'Text',
+      image: 'Image',
+      group: 'Group',
+    };
+    return names[kind];
+  }
+
+  private applyMcpObjectChanges(object: SceneObject, changes: Record<string, unknown>): void {
+    const allowed = new Set([
+      'name',
+      'x',
+      'y',
+      'width',
+      'height',
+      'rotation',
+      'scaleX',
+      'scaleY',
+      'opacity',
+      'zIndex',
+      'pivotX',
+      'pivotY',
+      'pivotLocked',
+      'fillEnabled',
+      'fillColor',
+      'strokeEnabled',
+      'strokeColor',
+      'strokeWidth',
+      'strokeStyle',
+      'strokeProgress',
+      'strokeDirection',
+      'text',
+      'color',
+      'fontFamily',
+      'visible',
+      'locked',
+      'lifetimeStart',
+      'lifetimeEnd',
+      'lifetimeEndLinked',
+      'geometryPoints',
+      'textAnimation',
+      'pathTargetId',
+      'pathProgress',
+      'pathDirection',
+      'pathOrientation',
+      'textPathTargetId',
+      'textPathAlignment',
+      'textPathOffset',
+      'textPathDistance',
+      'textPathSpacing',
+      'textPathReverse',
+    ]);
+    for (const [key, value] of Object.entries(changes)) {
+      if (!allowed.has(key))
+        throw new Error(
+          `Property ${key} is not available for MCP updates; use the explicit transform operations for animated properties.`,
+        );
+      if (
+        [
+          'name',
+          'fillColor',
+          'strokeColor',
+          'strokeStyle',
+          'strokeDirection',
+          'text',
+          'color',
+          'fontFamily',
+          'pathDirection',
+          'pathOrientation',
+          'textPathAlignment',
+        ].includes(key)
+      ) {
+        if (typeof value !== 'string') throw new Error(`${key} must be a string.`);
+        if (key === 'name') object.name = value;
+        else if (key === 'fillColor') object.fillColor = value;
+        else if (key === 'strokeColor') object.strokeColor = value;
+        else if (key === 'strokeStyle') {
+          if (!['solid', 'dashed', 'dotted'].includes(value)) throw new Error('strokeStyle is invalid.');
+          object.strokeStyle = value as SceneObject['strokeStyle'];
+        } else if (key === 'strokeDirection') {
+          if (!['normal', 'reverse'].includes(value)) throw new Error('strokeDirection is invalid.');
+          object.strokeDirection = value as SceneObject['strokeDirection'];
+        } else if (key === 'text') object.text = value;
+        else if (key === 'color') object.color = value;
+        else if (key === 'fontFamily') object.fontFamily = value;
+        else if (key === 'pathDirection') {
+          if (!['normal', 'reverse'].includes(value)) throw new Error('pathDirection is invalid.');
+          object.pathDirection = value as SceneObject['pathDirection'];
+        } else if (key === 'pathOrientation') {
+          if (!['fixed', 'tangent'].includes(value)) throw new Error('pathOrientation is invalid.');
+          object.pathOrientation = value as SceneObject['pathOrientation'];
+        } else {
+          if (!['start', 'center', 'end'].includes(value)) throw new Error('textPathAlignment is invalid.');
+          object.textPathAlignment = value as SceneObject['textPathAlignment'];
+        }
+        continue;
+      }
+      if (
+        [
+          'pivotLocked',
+          'fillEnabled',
+          'strokeEnabled',
+          'visible',
+          'locked',
+          'lifetimeEndLinked',
+          'textPathReverse',
+        ].includes(key)
+      ) {
+        if (typeof value !== 'boolean') throw new Error(`${key} must be a boolean.`);
+        if (key === 'pivotLocked') object.pivotLocked = value;
+        else if (key === 'fillEnabled') object.fillEnabled = value;
+        else if (key === 'strokeEnabled') object.strokeEnabled = value;
+        else if (key === 'visible') object.visible = value;
+        else if (key === 'locked') object.locked = value;
+        else if (key === 'lifetimeEndLinked') object.lifetimeEndLinked = value;
+        else object.textPathReverse = value;
+        continue;
+      }
+      if (typeof value === 'number') {
+        if (!Number.isFinite(value)) throw new Error(`${key} must be finite.`);
+        if (
+          ['width', 'height', 'strokeWidth', 'strokeProgress', 'textPathSpacing'].includes(key) &&
+          value < 0
+        )
+          throw new Error(`${key} cannot be negative.`);
+        if (['scaleX', 'scaleY'].includes(key) && value <= 0)
+          throw new Error(`${key} must be greater than zero.`);
+        if (key === 'opacity' && (value < 0 || value > 1))
+          throw new Error('opacity must be between zero and one.');
+        if (key === 'zIndex' && !Number.isInteger(value)) throw new Error('zIndex must be an integer.');
+        if (key === 'x') object.x = value;
+        else if (key === 'y') object.y = value;
+        else if (key === 'width') object.width = value;
+        else if (key === 'height') object.height = value;
+        else if (key === 'rotation') object.rotation = value;
+        else if (key === 'scaleX') object.scaleX = value;
+        else if (key === 'scaleY') object.scaleY = value;
+        else if (key === 'opacity') object.opacity = value;
+        else if (key === 'zIndex') object.zIndex = value;
+        else if (key === 'pivotX') object.pivotX = value;
+        else if (key === 'pivotY') object.pivotY = value;
+        else if (key === 'strokeWidth') object.strokeWidth = value;
+        else if (key === 'strokeProgress') object.strokeProgress = value;
+        else if (key === 'lifetimeStart') object.lifetimeStart = value;
+        else if (key === 'lifetimeEnd') object.lifetimeEnd = value;
+        else if (key === 'textPathOffset') object.textPathOffset = value;
+        else if (key === 'textPathDistance') object.textPathDistance = value;
+        else if (key === 'textPathSpacing') object.textPathSpacing = value;
+        else if (key === 'pathProgress') object.pathProgress = value;
+        else throw new Error(`Property ${key} requires a different value type.`);
+        continue;
+      }
+      if (key === 'geometryPoints' && Array.isArray(value)) {
+        const ids = new Set<string>();
+        for (const point of value) {
+          if (!point || typeof point !== 'object' || Array.isArray(point))
+            throw new Error('geometryPoints must contain point objects.');
+          const candidate = point as Record<string, unknown>;
+          if (
+            typeof candidate['id'] !== 'string' ||
+            ids.has(candidate['id']) ||
+            typeof candidate['x'] !== 'number' ||
+            !Number.isFinite(candidate['x']) ||
+            typeof candidate['y'] !== 'number' ||
+            !Number.isFinite(candidate['y'])
+          )
+            throw new Error('Each geometry point needs a unique stable id and finite x/y coordinates.');
+          ids.add(candidate['id']);
+        }
+        object.geometryPoints = structuredClone(value) as SceneObject['geometryPoints'];
+        continue;
+      }
+      if (key === 'textAnimation' && value && typeof value === 'object' && !Array.isArray(value)) {
+        object.textAnimation = structuredClone(value) as SceneObject['textAnimation'];
+        continue;
+      }
+      if (key === 'pathTargetId' || key === 'textPathTargetId') {
+        if (value !== null && typeof value !== 'string')
+          throw new Error(`${key} must be an object ID or null.`);
+        const target =
+          typeof value === 'string' ? this.project.objects.find((item) => item.id === value) : undefined;
+        if (typeof value === 'string' && !target) throw new Error(`Path target ${value} does not exist.`);
+        if (target && !isPathSupport(target))
+          throw new Error(`Object ${value as string} is not a path support.`);
+        if (key === 'pathTargetId') {
+          if (typeof value === 'string' && pathAssociationWouldCycle(this.project.objects, object.id, value))
+            throw new Error('The path association would create a dependency cycle.');
+          if (value === null) delete object.pathTargetId;
+          else object.pathTargetId = value as string;
+        } else {
+          if (object.kind !== 'text') throw new Error('Text on Path associations require a text object.');
+          if (value === null) delete object.textPathTargetId;
+          else object.textPathTargetId = value as string;
+        }
+        continue;
+      }
+      throw new Error(`Property ${key} has an invalid value.`);
+    }
   }
   addText() {
     this.addObject('text');
@@ -6973,6 +8337,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.objectClipboard = null;
     this.selectedGeometryPointId = null;
     this.project = this.createBlankProject();
+    this.projectSessionId = crypto.randomUUID();
+    this.projectRevision = 0;
     this.selectedId = null;
     this.selectedActionId = null;
     this.selectedKeyframeId = null;
@@ -6996,6 +8362,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       this.clearManualGuides();
       await this.renderer.prepareImages(project);
       this.project = project;
+      this.projectSessionId = crypto.randomUUID();
+      this.projectRevision = 0;
       this.objectClipboard = null;
       this.time = Math.min(this.time, project.duration);
       this.selectedId = this.project.objects[0]?.id || null;
@@ -7017,17 +8385,19 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       return false;
     }
   }
-  async save() {
+  async save(): Promise<boolean> {
     this.finishTextEditing(true);
     try {
       if (await this.projectFiles.saveProject(this.project)) {
         this.dirty = false;
         this.changeDetector.detectChanges();
+        return true;
       }
     } catch (error) {
       console.error('Unable to save the project.', error);
       alert(this.i18n.translate('errors.save'));
     }
+    return false;
   }
   async saveAs() {
     await this.save();
@@ -7132,4 +8502,80 @@ function isStrokeProgressObject(object: SceneObject | undefined): boolean {
     !!object &&
     ['line', 'arrow', 'polyline', 'bezier', 'rect', 'circle', 'triangle', 'polygon'].includes(object.kind)
   );
+}
+
+function validateMcpPreviewSize(width: number, height: number): void {
+  if (
+    !Number.isInteger(width) ||
+    !Number.isInteger(height) ||
+    width < 64 ||
+    width > 1280 ||
+    height < 64 ||
+    height > 720
+  ) {
+    throw new Error('MCP preview dimensions must be between 64×64 and 1280×720.');
+  }
+}
+
+async function loadPreviewImage(data: string): Promise<HTMLImageElement> {
+  const image = new Image();
+  image.src = data;
+  await image.decode();
+  return image;
+}
+
+function parseMcpProjectChanges(changes: Record<string, unknown>): McpProjectSettings {
+  const allowed = new Set(['name', 'width', 'height', 'fps', 'duration', 'backgroundColor']);
+  if (!Object.keys(changes).length || Object.keys(changes).some((key) => !allowed.has(key))) {
+    throw new Error('Project updates require one or more supported project settings.');
+  }
+  const settings: McpProjectSettings = {};
+  if (changes['name'] !== undefined) {
+    if (typeof changes['name'] !== 'string') throw new Error('Project name must be a string.');
+    settings.name = changes['name'];
+  }
+  for (const key of ['width', 'height', 'fps', 'duration'] as const) {
+    if (changes[key] === undefined) continue;
+    if (typeof changes[key] !== 'number' || !Number.isFinite(changes[key]))
+      throw new Error(`${key} must be a finite number.`);
+    settings[key] = changes[key];
+  }
+  if (Object.hasOwn(changes, 'backgroundColor')) {
+    const color = changes['backgroundColor'];
+    if (color !== null && typeof color !== 'string')
+      throw new Error('backgroundColor must be a hex color or null.');
+    settings.backgroundColor = color;
+  }
+  return settings;
+}
+
+function validateMcpProjectSettings(settings: McpProjectSettings): void {
+  if (settings.name !== undefined && (!settings.name.trim() || settings.name.trim().length > 200)) {
+    throw new Error('Project name must contain between 1 and 200 characters.');
+  }
+  for (const key of ['width', 'height'] as const) {
+    const value = settings[key];
+    if (value !== undefined && (!Number.isInteger(value) || value < 1 || value > 8192)) {
+      throw new Error(`${key} must be an integer between 1 and 8192 pixels.`);
+    }
+  }
+  if (
+    settings.fps !== undefined &&
+    (!Number.isInteger(settings.fps) || settings.fps < 1 || settings.fps > 240)
+  ) {
+    throw new Error('FPS must be an integer between 1 and 240.');
+  }
+  if (
+    settings.duration !== undefined &&
+    (!Number.isFinite(settings.duration) || settings.duration <= 0 || settings.duration > 3600)
+  ) {
+    throw new Error('Project duration must be greater than zero and at most 3600 seconds.');
+  }
+  if (
+    settings.backgroundColor !== undefined &&
+    settings.backgroundColor !== null &&
+    !/^#[0-9a-f]{6}$/i.test(settings.backgroundColor)
+  ) {
+    throw new Error('Project background must be a six-digit hex color or transparent.');
+  }
 }

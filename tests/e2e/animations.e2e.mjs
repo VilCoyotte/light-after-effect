@@ -296,6 +296,60 @@ try {
       `Help displays ${selector}`,
     );
   };
+  await page.evaluate(`(() => {
+    const app = window.ng.getComponent(document.querySelector('lae-root'));
+    app.mcpAccessEnabled = true;
+    app.mcpAccessToken = 'mcp-token-test-value-12345678901234567890';
+    app.mcpTokenVisible = false;
+    app.mcpCopyFeedback = '';
+    app.changeDetector.detectChanges();
+  })()`);
+  await openHelpMenuItem('.mcp-preferences [data-mcp-token-field]');
+  assert.deepEqual(
+    await page.evaluate(
+      `(() => { const input = document.querySelector('[data-mcp-token-field]'); return { type: input.type, value: input.value }; })()`,
+    ),
+    { type: 'password', value: 'mcp-token-test-value-12345678901234567890' },
+    'the MCP token starts masked in Help preferences',
+  );
+  await page.evaluate(`(() => {
+    window.__mcpClipboardWrites = [];
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value) => window.__mcpClipboardWrites.push(value) } });
+  })()`);
+  await click('.mcp-token-actions > button:last-child');
+  await waitForEditorState(
+    `window.__mcpClipboardWrites?.length === 1 && document.querySelector('.mcp-copy-feedback')?.textContent.includes('copié')`,
+    'copy works while the token is hidden and confirms success',
+  );
+  assert.equal(
+    await page.evaluate(`window.__mcpClipboardWrites[0]`),
+    'mcp-token-test-value-12345678901234567890',
+    'the clipboard receives the original token without revealing it',
+  );
+  await click('.mcp-token-visibility');
+  assert.equal(await page.evaluate(`document.querySelector('[data-mcp-token-field]').type`), 'text');
+  assert.equal(
+    await page.evaluate(
+      `(() => { const field = document.querySelector('[data-mcp-token-field]'); field.focus(); const event = new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true, cancelable: true }); field.dispatchEvent(event); return event.defaultPrevented; })()`,
+    ),
+    false,
+    'the global Ctrl+C handler does not intercept copy while the token field has focus',
+  );
+  await page.evaluate(`(() => {
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw new Error('clipboard unavailable'); } } });
+    document.execCommand = () => true;
+  })()`);
+  await click('.mcp-token-actions > button:last-child');
+  await waitForEditorState(
+    `document.querySelector('.mcp-copy-feedback')?.textContent.includes('copié')`,
+    'the compatibility copy fallback confirms success',
+  );
+  await page.evaluate(`document.execCommand = () => false`);
+  await click('.mcp-token-actions > button:last-child');
+  await waitForEditorState(
+    `document.querySelector('.mcp-copy-feedback')?.textContent.includes('Impossible de copier')`,
+    'copy failure displays an explicit manual-copy instruction',
+  );
   const reloadEditor = async () => {
     const loaded = page.waitForEvent('Page.loadEventFired');
     await page.command('Page.reload');
@@ -1096,6 +1150,10 @@ try {
     new Set(state.selectedIds),
     new Set([firstLayerId, secondLayerId]),
     'Ctrl-click in the timeline adds a second object',
+  );
+  await waitForEditorState(
+    `document.querySelector('lae-inspector-panel .panel-title')?.textContent.includes('2 OBJETS SÉLECTIONNÉS')`,
+    'the inspector renders the confirmed two-object selection',
   );
   assert.match(
     await page.evaluate(`document.querySelector('lae-inspector-panel .panel-title').textContent`),
@@ -2987,7 +3045,10 @@ try {
 
   const createByClicks = async (label, points) => {
     await click(shapeButton);
-    await delay(50);
+    await waitForEditorState(
+      `[...document.querySelectorAll('.shape-tool-menu button')].some(button => button.textContent.includes(${JSON.stringify(label)}))`,
+      `shape menu renders ${label}`,
+    );
     const index = await page.evaluate(
       `([...document.querySelectorAll('.shape-tool-menu button')].findIndex(button => button.textContent.includes(${JSON.stringify(label)})))`,
     );

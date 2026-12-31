@@ -160,6 +160,71 @@
   font-size: 12px;
 }
 
+.mcp-preferences {
+  display: grid;
+  gap: 5px;
+  width: min(320px, calc(100vw - 32px));
+  margin-top: 6px;
+  padding: 8px;
+  border-top: 1px solid #44434f;
+}
+
+.mcp-preferences .mcp-token-label {
+  display: grid;
+  gap: 4px;
+  align-items: stretch;
+}
+
+.mcp-preferences .mcp-token-label input[type='text'],
+.mcp-preferences .mcp-token-label input[type='password'] {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  user-select: text;
+}
+
+.mcp-token-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mcp-token-visibility {
+  display: grid;
+  width: 34px;
+  min-width: 34px;
+  height: 34px;
+  place-items: center;
+  padding: 6px;
+}
+
+.mcp-token-visibility svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.mcp-copy-feedback {
+  color: #69d6a5;
+  font-size: 11px;
+}
+
+.mcp-preferences input[type='password'],
+.mcp-preferences select {
+  min-width: 0;
+  width: 100%;
+}
+
+.mcp-connection {
+  color: #d7a24e;
+}
+
+.mcp-connection.connected {
+  color: #69d6a5;
+}
+
 .shape-tool-menu {
   position: fixed;
   z-index: 5;

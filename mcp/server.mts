@@ -1,0 +1,1020 @@
+import { McpServer } from '@modelcontextprotocol/server';
+import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
+import { z } from 'zod';
+import { LocalAppBridge, type BridgeError } from './transport/local-app-bridge.mjs';
+
+const VERSION = '0.1.0';
+const bridge = new LocalAppBridge({
+  token: process.env['LAE_MCP_TOKEN'] ?? '',
+  port: Number(process.env['LAE_MCP_BRIDGE_PORT'] ?? 18765),
+  allowedOrigins: (
+    process.env['LAE_MCP_ALLOWED_ORIGINS'] ?? 'http://localhost:4200,http://127.0.0.1:4200,null'
+  )
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean),
+});
+
+const server = new McpServer({
+  name: 'light-after-effect',
+  version: VERSION,
+});
+const objectKinds = [
+  'empty',
+  'rect',
+  'circle',
+  'triangle',
+  'polygon',
+  'line',
+  'polyline',
+  'bezier',
+  'arrow',
+  'text',
+  'image',
+  'group',
+] as const;
+const animationKinds = [
+  'move',
+  'zIndex',
+  'rotate',
+  'scale',
+  'fade',
+  'bounce',
+  'pulse',
+  'shake',
+  'typewriter',
+  'stroke',
+  'textProgress',
+  'pathProgress',
+  'textPathOffset',
+  'textPathDistance',
+  'textPathSpacing',
+] as const;
+const creatableObjectKinds = [
+  'empty',
+  'rect',
+  'circle',
+  'triangle',
+  'polygon',
+  'line',
+  'polyline',
+  'bezier',
+  'arrow',
+  'text',
+  'group',
+] as const;
+
+function result(value: unknown) {
+  return { content: [{ type: 'text' as const, text: JSON.stringify(value) }] };
+}
+
+function imageResult(value: unknown) {
+  if (!value || typeof value !== 'object' || !('data' in value) || typeof value.data !== 'string') {
+    return failure({ code: 'LAE_INVALID_IMAGE_RESULT', message: 'LAE returned an invalid preview image.' });
+  }
+  const image = value as { data: string; width: number; height: number; time?: number; times?: number[] };
+  const match = /^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(image.data);
+  if (!match)
+    return failure({ code: 'LAE_INVALID_IMAGE_RESULT', message: 'LAE preview is not a PNG image.' });
+  return {
+    content: [
+      { type: 'image' as const, data: match[1]!, mimeType: 'image/png' as const },
+      {
+        type: 'text' as const,
+        text: JSON.stringify({
+          width: image.width,
+          height: image.height,
+          ...(image.time !== undefined ? { time: image.time } : {}),
+          ...(image.times ? { times: image.times } : {}),
+        }),
+      },
+    ],
+  };
+}
+
+function failure(error: unknown) {
+  const known = error as Partial<BridgeError>;
+  return {
+    isError: true,
+    content: [
+      {
+        type: 'text' as const,
+        text: JSON.stringify({
+          code: known.code ?? 'LAE_MCP_INTERNAL',
+          message: error instanceof Error ? error.message : 'The MCP operation failed.',
+          ...(known.details ? { details: known.details } : {}),
+        }),
+      },
+    ],
+  };
+}
+
+async function appCommand<T>(
+  method: string,
+  params: Record<string, unknown> = {},
+  write = false,
+): Promise<T> {
+  return bridge.request<T>(method, params, write);
+}
+
+server.registerTool(
+  'lae_get_status',
+  {
+    description:
+      'Report the MCP server and currently connected Light After Effect instances. This works when LAE is closed.',
+    inputSchema: z.object({}),
+  },
+  async () => result({ server: { name: 'light-after-effect', version: VERSION }, ...bridge.status() }),
+);
+
+server.registerTool(
+  'lae_get_capabilities',
+  {
+    description:
+      'Describe the current LAE data model, supported object and animation kinds, units, and implemented MCP operations.',
+    inputSchema: z.object({}),
+  },
+  async () =>
+    result({
+      coordinateSpace: 'composition pixels; origin at top left; positive y downward',
+      time: 'seconds; fps is project-specific',
+      rotation: 'degrees, cumulative values are preserved',
+      objectKinds,
+      animationKinds,
+      pointAnimationProperties: ['position', 'incomingTangent', 'outgoingTangent'],
+      implementedOperations: [
+        'project and scene inspection',
+        'object creation, property updates and deletion',
+        'animation creation and listing',
+        'timeline seeking',
+        'undo and redo',
+        'single-frame and contact-sheet previews',
+        'atomic object and animation batch with temporary aliases',
+        'selection, duplication, grouping, stacking, alignment, and distribution operations',
+        'playback control and imported-image resource inventory',
+        'geometry inspection and stable-ID point/tangent edits',
+      ],
+      limitations: [
+        'MCP image import accepts base64 PNG, JPEG, and restricted SVG data up to 20 MB; project open/save dialogs remain user-driven. PNG sequence export is not exposed through MCP.',
+      ],
+    }),
+);
+
+server.registerTool(
+  'lae_get_project',
+  {
+    description:
+      'Read the active project summary, including its stable session ID, dimensions, FPS, duration, and dirty state.',
+    inputSchema: z.object({ instanceId: z.string().optional() }),
+  },
+  async ({ instanceId }) => {
+    try {
+      return result(await appCommand('project.get', { instanceId }));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_create_project',
+  {
+    description:
+      'Create a new project through LAE’s existing new-project workflow. Unsaved-project protection remains active.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      name: z.string().min(1).max(200).optional(),
+      width: z.number().int().min(1).max(8192).optional(),
+      height: z.number().int().min(1).max(8192).optional(),
+      fps: z.number().int().min(1).max(240).optional(),
+      duration: z.number().positive().max(3600).optional(),
+      backgroundColor: z
+        .string()
+        .regex(/^#[0-9a-fA-F]{6}$/)
+        .nullable()
+        .optional(),
+    }),
+  },
+  async ({ instanceId, expectedRevision, ...settings }) => {
+    try {
+      return result(await appCommand('project.create', { instanceId, expectedRevision, settings }, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_update_project',
+  {
+    description:
+      'Update the active project name, dimensions, FPS, duration, or background. Composition dimensions are integer pixels; duration is seconds.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      changes: z
+        .object({
+          name: z.string().min(1).max(200).optional(),
+          width: z.number().int().min(1).max(8192).optional(),
+          height: z.number().int().min(1).max(8192).optional(),
+          fps: z.number().int().min(1).max(240).optional(),
+          duration: z.number().positive().max(3600).optional(),
+          backgroundColor: z
+            .string()
+            .regex(/^#[0-9a-fA-F]{6}$/)
+            .nullable()
+            .optional(),
+        })
+        .strict(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('project.update', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_open_project',
+  {
+    description:
+      'Open a project using the existing LAE file picker and unsaved-project protection. The tool does not accept a filesystem path.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('project.open', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_save_project',
+  {
+    description:
+      'Save the active project using LAE’s existing save workflow and file picker. The tool does not accept arbitrary output paths or overwrite options.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('project.save', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_load_example_project',
+  {
+    description:
+      'Load the existing localized showcase project through LAE’s normal unsaved-change protection. Does not launch the tutorial.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('project.example', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_start_video_export',
+  {
+    description:
+      'Start a video export through LAE’s existing export service and file picker. Returns a task ID for progress polling. MOV and MP4 are supported by the current application.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      format: z.enum(['mov', 'mp4']),
+      fileName: z.string().min(1).max(200).default('composition'),
+      quality: z.enum(['standard', 'high', 'maximum']).default('high'),
+      resolution: z.enum(['hd', 'fullHd', 'qhd', 'uhd']).default('fullHd'),
+      fps: z.number().int().min(1).max(240).optional(),
+      backgroundColor: z
+        .string()
+        .regex(/^#[0-9a-fA-F]{6}$/)
+        .optional(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('export.start', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_get_export_status',
+  {
+    description: 'Get the state, progress, and output details for a video export task.',
+    inputSchema: z.object({ instanceId: z.string().optional(), taskId: z.string() }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('export.status', args));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_cancel_video_export',
+  {
+    description: 'Cancel an active video export task through the existing LAE export service.',
+    inputSchema: z.object({ instanceId: z.string().optional(), taskId: z.string() }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('export.cancel', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_get_scene',
+  {
+    description:
+      'Read the active scene summary and evaluated objects at the current or requested time. Time is in seconds.',
+    inputSchema: z.object({ instanceId: z.string().optional(), time: z.number().nonnegative().optional() }),
+  },
+  async ({ instanceId, time }) => {
+    try {
+      return result(await appCommand('scene.get', { instanceId, time }));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_list_objects',
+  {
+    description: 'List scene objects with stable IDs. Optional parentId and kind filters reduce the result.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      parentId: z.string().nullable().optional(),
+      kind: z.enum(objectKinds).optional(),
+      offset: z.number().int().nonnegative().default(0),
+      limit: z.number().int().min(1).max(500).default(100),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('objects.list', args));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_get_object',
+  {
+    description:
+      'Read one object by stable ID, including base properties, evaluated properties, geometry, associations, and related animations.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      objectId: z.string(),
+      time: z.number().nonnegative().optional(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('objects.get', args));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_create_object',
+  {
+    description:
+      'Create a supported scene object using LAE project data. Coordinates and dimensions are composition pixels. Returns the generated stable ID.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      kind: z.enum(creatableObjectKinds),
+      name: z.string().min(1).max(200).optional(),
+      properties: z.record(z.string(), z.unknown()).optional(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('objects.create', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_update_object',
+  {
+    description:
+      'Update allowlisted base properties on an existing object by stable ID. This is one undoable LAE operation.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      objectId: z.string(),
+      changes: z.record(z.string(), z.unknown()),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('objects.update', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_delete_object',
+  {
+    description:
+      'Delete an object by stable ID using LAE dependency handling. This is one undoable operation.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      objectId: z.string(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('objects.delete', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_list_resources',
+  {
+    description:
+      'List image resources embedded in the active project. Resources are identified by their owning object IDs; no file-system paths are returned.',
+    inputSchema: z.object({ instanceId: z.string().optional() }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('resources.list', args));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_import_image',
+  {
+    description:
+      'Import PNG, JPEG, or SVG image data supplied by the caller into the active project, using LAE’s renderer and embedded-resource model. Supply a base64 data URL, not a local path or remote URL. Maximum encoded payload is 20 MB.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      name: z.string().min(1).max(200),
+      data: z.string().min(32).max(20_000_000),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('resources.importImage', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_describe_geometry',
+  {
+    description:
+      'Inspect evaluated geometry by stable object ID, returning point IDs, transformed path length in composition pixels, closed-path status, and composition-space bounds at the requested time.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      objectId: z.string(),
+      time: z.number().nonnegative().optional(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('geometry.describe', args));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_edit_geometry',
+  {
+    description:
+      'Edit path geometry by stable object, point, and handle IDs using existing editor point-edit operations. Supports point/tangent movement, insertion at segment progress from 0 to 1, deletion with an explicit animation-removal flag, and tangent mode changes.',
+    inputSchema: z
+      .object({
+        instanceId: z.string().optional(),
+        expectedRevision: z.number().int().nonnegative().optional(),
+        operation: z.enum(['set-point', 'set-tangent', 'insert-point', 'delete-point', 'set-tangent-mode']),
+        objectId: z.string(),
+        pointId: z.string().optional(),
+        x: z.number().optional(),
+        y: z.number().optional(),
+        handleId: z.string().optional(),
+        property: z.enum(['incomingTangent', 'outgoingTangent']).optional(),
+        startPointId: z.string().optional(),
+        endPointId: z.string().optional(),
+        progress: z.number().min(0).max(1).optional(),
+        removePointAnimations: z.boolean().default(false),
+        mode: z.enum(['symmetric', 'aligned', 'independent']).optional(),
+        confirmAnimatedChange: z.boolean().default(false),
+      })
+      .superRefine((args, context) => {
+        if (
+          args.operation === 'set-point' &&
+          (!args.pointId || (args.x === undefined && args.y === undefined))
+        )
+          context.addIssue({ code: 'custom', message: 'set-point requires pointId and x or y.' });
+        if (
+          args.operation === 'set-tangent' &&
+          (!args.pointId ||
+            !args.handleId ||
+            !args.property ||
+            (args.x === undefined && args.y === undefined))
+        )
+          context.addIssue({
+            code: 'custom',
+            message: 'set-tangent requires pointId, handleId, property, and x or y.',
+          });
+        if (
+          args.operation === 'insert-point' &&
+          (!args.startPointId || !args.endPointId || args.progress === undefined)
+        )
+          context.addIssue({
+            code: 'custom',
+            message: 'insert-point requires both endpoint IDs and progress.',
+          });
+        if (['delete-point', 'set-tangent-mode'].includes(args.operation) && !args.pointId)
+          context.addIssue({
+            code: 'custom',
+            message: `${args.operation} requires pointId.`,
+          });
+        if (args.operation === 'set-tangent-mode' && !args.mode)
+          context.addIssue({ code: 'custom', message: 'set-tangent-mode requires mode.' });
+      }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('geometry.operation', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_scene_operation',
+  {
+    description:
+      'Perform a semantic scene operation using existing LAE commands: set selection, duplicate/copy/paste/delete, align/distribute, change stacking, or group/reparent. IDs are stable object IDs; no UI events are simulated.',
+    inputSchema: z
+      .object({
+        instanceId: z.string().optional(),
+        expectedRevision: z.number().int().nonnegative().optional(),
+        operation: z.enum([
+          'select',
+          'duplicate',
+          'copy',
+          'paste',
+          'delete',
+          'align',
+          'distribute',
+          'stack',
+          'group',
+        ]),
+        objectIds: z.array(z.string()).max(500).optional(),
+        alignment: z.enum(['left', 'centerX', 'right', 'top', 'centerY', 'bottom']).optional(),
+        reference: z.enum(['selection', 'composition', 'parent']).optional(),
+        axis: z.enum(['horizontal', 'vertical']).optional(),
+        direction: z.enum(['front', 'up', 'down', 'back']).optional(),
+        groupOperation: z.enum(['create', 'dissolve', 'remove-from-group', 'reparent']).optional(),
+        parentId: z.string().optional(),
+      })
+      .superRefine((value, context) => {
+        if (
+          ['align', 'distribute', 'stack'].includes(value.operation) &&
+          (!value.objectIds || value.objectIds.length === 0)
+        )
+          context.addIssue({ code: 'custom', message: 'This operation requires objectIds.' });
+        if (value.operation === 'align' && !value.alignment)
+          context.addIssue({ code: 'custom', message: 'align requires alignment.' });
+        if (value.operation === 'distribute' && !value.axis)
+          context.addIssue({ code: 'custom', message: 'distribute requires axis.' });
+        if (value.operation === 'stack' && !value.direction)
+          context.addIssue({ code: 'custom', message: 'stack requires direction.' });
+        if (value.operation === 'group' && !value.groupOperation)
+          context.addIssue({ code: 'custom', message: 'group requires groupOperation.' });
+      }),
+  },
+  async (args) => {
+    try {
+      return result(
+        await appCommand('scene.operation', args, args.operation !== 'select' && args.operation !== 'copy'),
+      );
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_list_animations',
+  {
+    description:
+      'List animations, optionally filtered by object ID or animation kind. Times and durations are in seconds.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      objectId: z.string().optional(),
+      kind: z.enum(animationKinds).optional(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('animations.list', args));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_create_animation',
+  {
+    description:
+      'Create a supported animation on an object. Start and duration are seconds; rotations are cumulative degrees. Optional keyframes replace the generated defaults.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      objectId: z.string(),
+      kind: z.enum(animationKinds),
+      start: z.number().nonnegative().optional(),
+      duration: z.number().positive().optional(),
+      from: z.array(z.number()).optional(),
+      to: z.array(z.number()).optional(),
+      ease: z.enum(['linear', 'easeIn', 'easeOut', 'easeInOut']).optional(),
+      keyframes: z
+        .array(z.object({ time: z.number().nonnegative(), value: z.array(z.number()) }))
+        .min(2)
+        .max(100)
+        .optional(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('animations.create', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_create_point_animation',
+  {
+    description:
+      'Create a position or tangent animation for one stable geometry point ID, reusing LAE’s point-animation validation and timeline data.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      objectId: z.string(),
+      pointId: z.string(),
+      property: z.enum(['position', 'incomingTangent', 'outgoingTangent']),
+      handleId: z.string().optional(),
+      start: z.number().nonnegative().optional(),
+      duration: z.number().positive().optional(),
+      keyframes: z
+        .array(z.object({ time: z.number().nonnegative(), value: z.tuple([z.number(), z.number()]) }))
+        .min(2)
+        .max(100)
+        .optional(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('animations.createPoint', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_update_animation',
+  {
+    description:
+      'Update the timing, lock state, easing, or endpoint values of one animation. Use stable animation IDs.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      actionId: z.string(),
+      changes: z.record(z.string(), z.unknown()),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('animations.update', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_delete_animation',
+  {
+    description: 'Delete one unlocked animation by stable ID.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      actionId: z.string(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('animations.delete', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_update_keyframe',
+  {
+    description:
+      'Move or update one existing animation keyframe by stable IDs. Values are numeric property values; move uses [x, y].',
+    inputSchema: z
+      .object({
+        instanceId: z.string().optional(),
+        expectedRevision: z.number().int().nonnegative().optional(),
+        actionId: z.string(),
+        keyframeId: z.string(),
+        time: z.number().nonnegative().optional(),
+        value: z.array(z.number()).optional(),
+      })
+      .refine(
+        (value) => value.time !== undefined || value.value !== undefined,
+        'At least one keyframe field must be provided.',
+      ),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('keyframes.update', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_delete_keyframe',
+  {
+    description:
+      'Delete one keyframe by stable animation and keyframe IDs, preserving the animation’s remaining keyframes.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      actionId: z.string(),
+      keyframeId: z.string(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('keyframes.delete', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_set_time',
+  {
+    description: 'Move the editor playhead without changing project data or history. Time is in seconds.',
+    inputSchema: z.object({ instanceId: z.string().optional(), time: z.number().nonnegative() }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('timeline.seek', args));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_set_playback',
+  {
+    description:
+      'Start, pause, or stop playback in the active editor. Stop returns the playhead to zero; state is shared with the visible timeline.',
+    inputSchema: z.object({ instanceId: z.string().optional(), state: z.enum(['play', 'pause', 'stop']) }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('timeline.playback', args));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_history',
+  {
+    description:
+      'Inspect undo/redo availability or execute one undo or redo operation in the active LAE instance.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      operation: z.enum(['status', 'undo', 'redo']),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('history.' + args.operation, args, args.operation !== 'status'));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_render_frame',
+  {
+    description:
+      'Render one actual composition frame using the LAE PixiJS output renderer. Returns a PNG image without editor overlays. Resolution is capped at 1280×720; time is in seconds.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      time: z.number().nonnegative(),
+      maxWidth: z.number().int().min(64).max(1280).default(1280),
+      maxHeight: z.number().int().min(64).max(720).default(720),
+      preserveTransparency: z.boolean().default(true),
+    }),
+  },
+  async (args) => {
+    try {
+      return imageResult(await appCommand('render.frame', args));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_render_contact_sheet',
+  {
+    description:
+      'Render and label up to 16 selected composition times as one PNG contact sheet using the LAE PixiJS output renderer. Time values are seconds.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      times: z.array(z.number().nonnegative()).min(1).max(16),
+      maxWidth: z.number().int().min(160).max(1280).default(1280),
+      maxHeight: z.number().int().min(120).max(720).default(720),
+    }),
+  },
+  async (args) => {
+    try {
+      return imageResult(await appCommand('render.contactSheet', args));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_execute_batch',
+  {
+    description:
+      'Atomically create/update/delete objects and create/update/delete animations in up to 50 ordered commands. Temporary object and animation aliases can be referenced later in the same batch. All changes form one undo action; file operations and exports are not included.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      commands: z
+        .array(
+          z.discriminatedUnion('type', [
+            z.object({
+              type: z.literal('create_object'),
+              alias: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,39}$/),
+              kind: z.enum(creatableObjectKinds),
+              name: z.string().min(1).max(200).optional(),
+              properties: z.record(z.string(), z.unknown()).optional(),
+            }),
+            z.object({
+              type: z.literal('update_object'),
+              object: z.string(),
+              changes: z.record(z.string(), z.unknown()),
+            }),
+            z.object({
+              type: z.literal('delete_object'),
+              object: z.string(),
+            }),
+            z.object({
+              type: z.literal('create_animation'),
+              alias: z.string().regex(/^[A-Za-z][A-Za-z0-9_-]{0,39}$/),
+              object: z.string(),
+              kind: z.enum(animationKinds),
+              start: z.number().nonnegative().optional(),
+              duration: z.number().positive().optional(),
+              from: z.array(z.number()).optional(),
+              to: z.array(z.number()).optional(),
+              ease: z.enum(['linear', 'easeIn', 'easeOut', 'easeInOut']).optional(),
+              keyframes: z
+                .array(z.object({ time: z.number().nonnegative(), value: z.array(z.number()) }))
+                .min(2)
+                .max(100)
+                .optional(),
+            }),
+            z.object({
+              type: z.literal('update_animation'),
+              animation: z.string(),
+              changes: z.record(z.string(), z.unknown()),
+            }),
+            z.object({
+              type: z.literal('delete_animation'),
+              animation: z.string(),
+            }),
+          ]),
+        )
+        .min(1)
+        .max(50),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('batch.execute', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+const docs = `Light After Effect MCP guide\n\nCoordinates: composition pixels, origin top-left, positive y downward. Time: seconds. Rotation: cumulative degrees.\n\nWorkflow: inspect status and project; list objects; create or update; create animations; inspect evaluated state; undo/redo if needed; save from the LAE interface.\n\nWrites require LAE MCP access enabled in Preferences and read/write mode. No file paths or shell commands are accepted by this server.\n`;
+server.registerTool(
+  'lae_get_guide',
+  {
+    description:
+      'Return the concise MCP workflow and security guide for clients that do not support MCP resources.',
+    inputSchema: z.object({}),
+  },
+  async () => result({ guide: docs }),
+);
+server.registerResource(
+  'lae://guide',
+  'LAE MCP guide',
+  { mimeType: 'text/markdown', description: 'Units, permissions, and a concise recommended workflow.' },
+  async () => ({
+    contents: [{ uri: 'lae://guide', mimeType: 'text/markdown', text: docs }],
+  }),
+);
+
+await bridge.start();
+const transport = new StdioServerTransport();
+await server.connect(transport);
+process.stderr.write(
+  `Light After Effect MCP server ${VERSION} ready on loopback bridge port ${bridge.port}.\n`,
+);
+
+const shutdown = async () => {
+  await bridge.close();
+  await server.close();
+};
+process.on('SIGINT', () => {
+  void shutdown();
+});
+process.on('SIGTERM', () => {
+  void shutdown();
+});

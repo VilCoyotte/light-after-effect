@@ -74,6 +74,7 @@ examples/
 - Commenter les décisions non évidentes et les algorithmes complexes, pas les instructions triviales.
 - Supprimer le code mort, les imports inutilisés et les traces de débogage ajoutées pendant la tâche.
 - Respecter ESLint et Prettier lorsqu’ils sont configurés ; pour un nouveau projet, mettre en place une configuration simple et cohérente. Ne pas reformater massivement les fichiers sans rapport avec la tâche.
+- Toute nouvelle fonctionnalité métier de LAE doit prendre en compte son exposition via MCP, ainsi que les tests et la documentation associés.
 
 ## Contraintes métier essentielles
 

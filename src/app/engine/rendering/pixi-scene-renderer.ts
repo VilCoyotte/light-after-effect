@@ -671,6 +671,18 @@ export class PixiSceneRenderer {
   }
 
   async exportFrames(project: Project, frameCount: number): Promise<string[]> {
+    if (!Number.isInteger(frameCount) || frameCount < 0)
+      throw new Error('Frame count must be a non-negative integer.');
+    return this.exportFramesAtTimes(
+      project,
+      Array.from({ length: frameCount }, (_, index) => index / project.fps),
+    );
+  }
+
+  async exportFramesAtTimes(project: Project, times: readonly number[]): Promise<string[]> {
+    if (times.some((time) => !Number.isFinite(time) || time < 0 || time > project.duration)) {
+      throw new Error('Preview times must fall within the composition duration.');
+    }
     await this.prepareImages(project);
     await prepareTextFonts(project);
     const canvas = document.createElement('canvas');
@@ -691,7 +703,7 @@ export class PixiSceneRenderer {
     const frames: string[] = [];
 
     try {
-      for (let index = 0; index < frameCount; index += 1) {
+      for (const time of times) {
         exportRoot.removeChildren();
         sceneBackground.clear();
         if (project.backgroundColor) {
@@ -700,7 +712,7 @@ export class PixiSceneRenderer {
             .fill({ color: Number.parseInt(project.backgroundColor.slice(1), 16) });
         }
         exportRoot.addChild(sceneBackground);
-        for (const object of evaluateScene(project, index / project.fps)) {
+        for (const object of evaluateScene(project, time)) {
           if (!object.visible || object.kind === 'empty' || object.kind === 'group') continue;
           let record = records.get(object.id);
           if (
