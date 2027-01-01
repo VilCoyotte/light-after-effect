@@ -14,7 +14,7 @@ async function main() {
       path.join(appDirectory, 'index.cjs'),
       `require(${JSON.stringify(path.resolve(__dirname, '../tests/electron/mcp.integration.cjs'))});\n`,
     );
-    const child = spawn(electronPath, [appDirectory], {
+    const child = spawn(electronPath, ['--no-sandbox', appDirectory], {
       cwd: path.join(__dirname, '..'),
       env,
       stdio: ['ignore', 'pipe', 'pipe'],

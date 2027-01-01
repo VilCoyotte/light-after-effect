@@ -1,0 +1,255 @@
+<section class="library" aria-label="{{ 'library.panelTitle' | translate }}" (keydown)="handleLibraryKey($event)" (click)="menuClipId && closeClipMenu()">
+  <header class="library-header">
+    <svg class="header-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 1 4 17.5z" />
+      <path d="M4 6h13v14M8 7.5h5M8 11h5" />
+    </svg>
+    <strong>{{ 'library.panelTitle' | translate }}</strong>
+    <button
+      class="close-button"
+      type="button"
+      [attr.title]="'library.close' | translate"
+      (click)="close.emit()"
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18" /></svg>
+    </button>
+  </header>
+
+  <label class="search-box">
+    <svg viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="10.8" cy="10.8" r="6.3" />
+      <path d="m16 16 4.2 4.2" />
+    </svg>
+    <input
+      type="search"
+      [placeholder]="'library.search' | translate"
+      [(ngModel)]="query"
+      (ngModelChange)="onSearchChange()"
+    />
+    <button *ngIf="query" type="button" [attr.title]="'library.clearSearch' | translate" (click)="query = ''">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 7 10 10M17 7 7 17" /></svg>
+    </button>
+  </label>
+
+  <div class="folder-navigation">
+    <button
+      class="parent-button"
+      type="button"
+      [disabled]="!currentFolder"
+      [attr.title]="'library.parentFolder' | translate"
+      (click)="goToParent()"
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m14.5 5-7 7 7 7" /></svg>
+    </button>
+    <svg class="folder-icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        d="M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2h7.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"
+      />
+    </svg>
+    <span class="folder-label" [title]="currentFolder?.name || ('library.root' | translate)">{{
+      currentFolder?.name || ('library.root' | translate)
+    }}</span>
+    <button
+      class="new-folder-button"
+      type="button"
+      [attr.title]="'library.newFolder' | translate"
+      (click)="newFolder()"
+    >
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v3M12 14v7m-3.5-3.5h7" />
+      </svg>
+    </button>
+  </div>
+
+  <div class="library-content">
+    <div class="folder-grid" *ngIf="currentFolders.length">
+      <button
+        class="folder-card"
+        *ngFor="let folder of currentFolders; trackBy: trackById"
+        type="button"
+        (click)="openFolder(folder.id)"
+        (contextmenu)="folderMenu($event, folder.id, folder.name)"
+      >
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path
+            d="M3 6.5A1.5 1.5 0 0 1 4.5 5H10l2 2h7.5A1.5 1.5 0 0 1 21 8.5v9a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"
+          />
+        </svg>
+        <span [title]="folder.name">{{ folder.name }}</span>
+      </button>
+    </div>
+
+    <div class="clip-grid" *ngIf="visibleClips.length; else emptyState">
+      <div
+        class="clip-card"
+        *ngFor="let clip of visibleClips; trackBy: trackById"
+        role="button"
+        tabindex="0"
+        draggable="true"
+        [class.selected]="selectedClipId === clip.id"
+        [attr.aria-pressed]="selectedClipId === clip.id"
+        [attr.title]="clip.name"
+        (click)="selectClip(clip.id)"
+        (keydown.enter)="selectClip(clip.id)"
+        (keydown.space)="$event.preventDefault(); selectClip(clip.id)"
+        (dblclick)="insert.emit(clip.id)"
+        (pointerenter)="startPreview(clip.id)"
+        (pointerleave)="shouldStopHoverPreview(clip.id) && stopPreview()"
+        (dragstart)="dragClip($event, clip.id)"
+        (contextmenu)="clipMenu($event, clip.id)"
+      >
+        <button class="clip-menu-trigger" type="button" [attr.aria-label]="'library.clipActions' | translate" [attr.aria-haspopup]="'menu'" [attr.aria-expanded]="menuClipId === clip.id" (click)="$event.stopPropagation(); openClipMenu($event, clip.id)" (dblclick)="$event.stopPropagation(); $event.preventDefault()" (dragstart)="$event.stopPropagation(); $event.preventDefault()" (pointerdown)="$event.stopPropagation()">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
+        </button>
+        <span class="clip-preview" [class.previewing]="!!previews[clip.id]">
+          <img
+            *ngIf="previews[clip.id] || library.thumbnails()[clip.id]"
+            [src]="previews[clip.id] || library.thumbnails()[clip.id]"
+            alt=""
+          />
+          <span
+            class="thumbnail-loading"
+            *ngIf="!library.thumbnails()[clip.id] && library.thumbnailStates()[clip.id] === 'generating'"
+            aria-hidden="true"
+          >
+            <span class="spinner"></span>{{ 'library.generatingThumbnail' | translate }}
+          </span>
+          <span
+            class="thumbnail-failed"
+            *ngIf="!library.thumbnails()[clip.id] && library.thumbnailStates()[clip.id] === 'error'"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                d="M12 8v5m0 3h.01M10.3 3.8 2.7 17a2 2 0 0 0 1.8 3h15a2 2 0 0 0 1.8-3L13.7 3.8a2 2 0 0 0-3.4 0z"
+              />
+            </svg>
+            <span>{{ 'library.thumbnailFailed' | translate }}</span>
+            <span class="retry-link" (click)="$event.stopPropagation(); generateThumbnail(clip.id, true)">{{
+              'library.retry' | translate
+            }}</span>
+          </span>
+          <span
+            class="thumbnail-empty"
+            *ngIf="
+              !library.thumbnails()[clip.id] &&
+              library.thumbnailStates()[clip.id] !== 'generating' &&
+              library.thumbnailStates()[clip.id] !== 'error'
+            "
+          >
+            {{ 'library.thumbnailUnavailable' | translate }}
+          </span>
+          <span class="preview-error" *ngIf="previewErrorId === clip.id">{{
+            'library.previewFailed' | translate
+          }}</span>
+        </span>
+        <span class="clip-details"
+          ><span class="clip-name">{{ clip.name }}</span
+          ><small>{{ clip.duration | number: '1.1-1' }} {{ 'library.seconds' | translate }}</small></span
+        >
+      </div>
+    </div>
+
+    <ng-template #emptyState>
+      <div class="empty-state">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v17H6.5A2.5 2.5 0 0 1 4 17.5z" />
+          <path d="M4 6h13v14M10 9v5l4-2.5z" />
+        </svg>
+        <strong>{{
+          query
+            ? ('library.noSearchResults' | translate)
+            : currentFolders.length
+              ? ('library.folderEmpty' | translate)
+              : ('library.empty' | translate)
+        }}</strong>
+        <span *ngIf="!query">{{ 'library.emptyHint' | translate }}</span>
+      </div>
+    </ng-template>
+    <p *ngIf="errorMessage" class="error-message" role="status">{{ errorMessage }}</p>
+  </div>
+
+  <div class="clip-context-menu" *ngIf="menuClipId" role="menu" tabindex="-1" [style.left.px]="menuPosition.x" [style.top.px]="menuPosition.y" (keydown)="handleLibraryKey($event)" (click)="$event.stopPropagation()">
+    <button role="menuitem" tabindex="0" (click)="performClipAction('insert')">{{ 'library.insert' | translate }}</button>
+    <button role="menuitem" tabindex="-1" (click)="performClipAction('preview')">{{ 'library.preview' | translate }}</button>
+    <div class="menu-separator"></div>
+    <button role="menuitem" tabindex="-1" (click)="performClipAction('rename')">{{ 'library.rename' | translate }} <small>F2</small></button>
+    <button role="menuitem" tabindex="-1" (click)="performClipAction('duplicate')">{{ 'library.duplicate' | translate }}</button>
+    <button role="menuitem" tabindex="-1" (click)="performClipAction('move')">{{ 'library.moveTo' | translate }}</button>
+    <div class="menu-separator"></div>
+    <button role="menuitem" tabindex="-1" (click)="performClipAction('export')">{{ 'library.export' | translate }}</button>
+    <button role="menuitem" tabindex="-1" (click)="performClipAction('properties')">{{ 'library.properties' | translate }}</button>
+    <div class="menu-separator"></div>
+    <button class="danger-item" role="menuitem" tabindex="-1" (click)="performClipAction('delete')">{{ 'library.delete' | translate }} <small>Del</small></button>
+  </div>
+
+  <div class="library-dialog-backdrop" *ngIf="dialog" (click)="closeDialog()">
+    <form class="library-dialog" role="dialog" aria-modal="true" [attr.aria-label]="('library.' + dialog) | translate" (click)="$event.stopPropagation()" (submit)="$event.preventDefault(); dialog !== 'delete' && confirmDialog()">
+      <strong>{{ ('library.' + dialog) | translate }}</strong>
+      <ng-container [ngSwitch]="dialog">
+        <label *ngSwitchCase="'rename'">{{ 'library.clipName' | translate }}<input autofocus name="clipName" type="text" maxlength="200" [(ngModel)]="dialogName" (focus)="$any($event.target).select()" /></label>
+        <label *ngSwitchCase="'move'">{{ 'library.destination' | translate }}<select [(ngModel)]="dialogFolderId" name="destination"><option [ngValue]="null">{{ 'library.root' | translate }}</option><option *ngFor="let folder of folderChoices" [ngValue]="folder.id">{{ folder.label }}</option></select></label>
+        <div *ngSwitchCase="'properties'" class="properties-content"><span>{{ 'library.clipName' | translate }}: {{ dialogEntry?.name }}</span><span>{{ 'library.duration' | translate }}: {{ dialogEntry?.duration | number:'1.2-2' }} {{ 'library.seconds' | translate }}</span><span>{{ 'library.dimensions' | translate }}: {{ propertyContent?.width || '…' }} × {{ propertyContent?.height || '…' }}</span><span>{{ 'library.objectCount' | translate }}: {{ propertyContent?.objects?.length ?? '…' }}</span><span>{{ 'library.animationCount' | translate }}: {{ propertyContent?.actions?.length ?? '…' }}</span><span>{{ 'library.size' | translate }}: {{ propertyJsonSize ? (propertyJsonSize | number) + ' B' : '…' }}</span><span>{{ 'library.folder' | translate }}: {{ library.folderPath(dialogEntry?.folderId ?? null) || ('library.root' | translate) }}</span></div>
+        <p *ngSwitchCase="'delete'">{{ 'library.deleteConfirm' | translate }}</p>
+      </ng-container>
+      <p *ngIf="dialogError" class="error-message" role="alert">{{ dialogError }}</p>
+      <div class="dialog-actions"><button type="button" [attr.autofocus]="dialog === 'delete' ? '' : null" (click)="closeDialog()">{{ 'common.cancel' | translate }}</button><button *ngIf="dialog !== 'properties' && dialog !== 'delete'" type="submit" [disabled]="dialog === 'rename' && !dialogName.trim() || dialog === 'move' && dialogFolderId === dialogEntry?.folderId">{{ (dialog === 'move' ? 'library.moveTo' : 'common.save') | translate }}</button><button *ngIf="dialog === 'delete'" type="button" class="danger-item" (click)="confirmDialog()">{{ 'library.delete' | translate }}</button><button *ngIf="dialog === 'properties'" type="button" (click)="closeDialog()">{{ 'common.close' | translate }}</button></div>
+    </form>
+  </div>
+  <div *ngIf="toast" class="library-toast" role="status">{{ toast }}</div>
+
+  <footer class="library-footer">
+    <div class="add-menu" *ngIf="addMenuOpen" role="menu">
+      <button type="button" role="menuitem" [disabled]="!canAddComposition" (click)="beginAdd('composition')">
+        {{ 'library.addComposition' | translate }}
+      </button>
+      <button type="button" role="menuitem" [disabled]="!hasSelection" (click)="beginAdd('selection')">
+        {{ 'library.addSelection' | translate }}
+      </button>
+      <button type="button" role="menuitem" (click)="addMenuOpen = false; importClip.emit()">
+        {{ 'library.import' | translate }}
+      </button>
+    </div>
+    <button
+      class="add-clip-button"
+      type="button"
+      [attr.aria-expanded]="addMenuOpen"
+      (click)="addMenuOpen = !addMenuOpen"
+    >
+      <svg class="add-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+      <span>{{ 'library.addClip' | translate }}</span>
+      <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5" /></svg>
+    </button>
+  </footer>
+
+  <div class="name-dialog-backdrop" *ngIf="pendingAdd" (click)="cancelAdd()">
+    <form
+      class="name-dialog"
+      role="dialog"
+      aria-modal="true"
+      [attr.aria-label]="'library.nameDialogTitle' | translate"
+      (submit)="$event.preventDefault(); confirmAdd()"
+      (click)="$event.stopPropagation()"
+    >
+      <strong>{{ 'library.nameDialogTitle' | translate }}</strong>
+      <label
+        >{{ 'library.clipName' | translate
+        }}<input autofocus type="text" [(ngModel)]="nameDraft" name="libraryClipName" maxlength="200"
+      /></label>
+      <div>
+        <button type="button" (click)="cancelAdd()">{{ 'common.cancel' | translate }}</button><button
+          type="submit"
+          [disabled]="!nameDraft.trim()"
+        >
+          {{ 'library.addClip' | translate }}
+        </button>
+      </div>
+    </form>
+  </div>
+
+  <div
+    class="resize-edge"
+    role="separator"
+    aria-orientation="vertical"
+    (pointerdown)="beginResize($event)"
+  ></div>
+</section>

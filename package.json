@@ -23,6 +23,7 @@
     "test:e2e:performance": "node tests/e2e/performance-diagnostics.e2e.mjs",
     "test:e2e:files": "node tests/e2e/project-files.e2e.mjs",
     "test:electron:files": "node scripts/run-electron-project-file-test.cjs",
+    "test:electron:clip-library": "node scripts/run-electron-clip-library-test.cjs",
     "test:electron:mcp": "npm run build:mcp && node scripts/run-electron-mcp-test.cjs",
     "benchmark:preview": "node scripts/benchmark-preview.mjs"
   },

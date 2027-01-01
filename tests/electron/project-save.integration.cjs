@@ -14,6 +14,9 @@ const saveDialogOptions = [];
 
 async function main() {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'lae-electron-project-save-'));
+  const projectDirectory = path.join(directory, 'project-files');
+  await fs.mkdir(projectDirectory);
+  const originalUserDataPath = app.getPath('userData');
   const originalSaveDialog = dialog.showSaveDialog;
   const originalOpenDialog = dialog.showOpenDialog;
   dialog.showSaveDialog = async (_window, options) => {
@@ -25,6 +28,7 @@ async function main() {
 
   try {
     await app.whenReady();
+    app.setPath('userData', directory);
     testWindow = new BrowserWindow({
       show: false,
       webPreferences: {
@@ -49,8 +53,8 @@ async function main() {
       'function',
     );
 
-    const firstPath = path.join(directory, 'Systeme-solaire.json');
-    const secondPath = path.join(directory, 'Systeme-solaire-v2.json');
+    const firstPath = path.join(projectDirectory, 'Systeme-solaire.json');
+    const secondPath = path.join(projectDirectory, 'Systeme-solaire-v2.json');
     const firstProject = JSON.stringify({
       version: 4,
       name: 'Systeme-solaire',
@@ -104,16 +108,19 @@ async function main() {
     saveChoices.push({ canceled: true });
     assert.deepEqual(await saveAs(firstProject, 'Canceled.json'), { status: 'cancelled' });
     const arbitraryPath = await testWindow.webContents.executeJavaScript(
-      `window.lae.saveProject(${JSON.stringify(path.join(directory, 'arbitrary.json'))}, ${JSON.stringify(firstProject)})`,
+      `window.lae.saveProject(${JSON.stringify(path.join(projectDirectory, 'arbitrary.json'))}, ${JSON.stringify(firstProject)})`,
     );
     assert.deepEqual(arbitraryPath, { status: 'destination-required' });
 
-    saveChoices.push({ canceled: false, filePath: path.join(directory, 'missing-folder', 'failed.json') });
+    saveChoices.push({
+      canceled: false,
+      filePath: path.join(projectDirectory, 'missing-folder', 'failed.json'),
+    });
     assert.deepEqual(await saveAs(firstProject, 'failed.json'), {
       status: 'error',
       reason: 'destination-lost',
     });
-    assert.deepEqual((await fs.readdir(directory)).sort(), [
+    assert.deepEqual((await fs.readdir(projectDirectory)).sort(), [
       'Systeme-solaire-v2.json',
       'Systeme-solaire.json',
     ]);
@@ -161,7 +168,7 @@ async function main() {
         ],
       },
     });
-    const clipPath = path.join(directory, 'Haricot spatial.laeclip');
+    const clipPath = path.join(projectDirectory, 'Haricot spatial.laeclip');
     saveChoices.push({ canceled: false, filePath: clipPath });
     const clipSave = await testWindow.webContents.executeJavaScript(
       `window.lae.saveAnimatedClipAs(${JSON.stringify(clipFile)}, ${JSON.stringify('Haricot spatial.laeclip')})`,
@@ -190,15 +197,74 @@ async function main() {
       ),
       { status: 'cancelled' },
     );
+    const libraryRoot = path.join(directory, 'personal-clips');
+    openChoices.push({ canceled: false, filePaths: [libraryRoot] });
+    assert.equal(
+      await testWindow.webContents.executeJavaScript('window.lae.clipLibraryChooseRoot()'),
+      libraryRoot,
+    );
+    const libraryFolder = {
+      id: '84c1cb20-64c1-43ea-9bb4-6121c18baf13',
+      name: 'Characters',
+      parentId: null,
+      updatedAt: Date.now(),
+    };
+    await testWindow.webContents.executeJavaScript(
+      `window.lae.clipLibraryCreateFolder(${JSON.stringify(libraryFolder)})`,
+    );
+    const libraryClip = {
+      id: '0b1caa4a-fbb6-4bdb-bd14-c97473c9bad9',
+      name: 'Rocket',
+      folderId: libraryFolder.id,
+      duration: 1,
+      json: JSON.stringify({
+        format: 'laeclip',
+        version: 1,
+        clip: {
+          version: 1,
+          name: 'Rocket',
+          width: 1920,
+          height: 1080,
+          duration: 1,
+          objects: [],
+          actions: [],
+        },
+      }),
+    };
+    await testWindow.webContents.executeJavaScript(
+      `window.lae.clipLibraryWriteClip(${JSON.stringify(libraryClip)})`,
+    );
+    assert.equal(
+      await fs.readFile(path.join(libraryRoot, 'clips', `${libraryClip.id}.laeclip`), 'utf8'),
+      libraryClip.json,
+    );
+    assert.equal(
+      await testWindow.webContents.executeJavaScript(
+        `window.lae.clipLibraryReadClip(${JSON.stringify(libraryClip.id)})`,
+      ),
+      libraryClip.json,
+    );
+    const libraryThumbnail = `data:image/png;base64,${Buffer.from('png').toString('base64')}`;
+    await testWindow.webContents.executeJavaScript(
+      `window.lae.clipLibraryWriteThumbnail(${JSON.stringify(libraryClip.id)}, ${JSON.stringify(libraryThumbnail)})`,
+    );
+    assert.equal(
+      await fs.readFile(path.join(libraryRoot, 'thumbnails', `${libraryClip.id}.png`), 'utf8'),
+      'png',
+    );
+    assert.equal(
+      (await testWindow.webContents.executeJavaScript('window.lae.clipLibraryList()')).clips[0].name,
+      'Rocket',
+    );
     console.log(
-      'Electron IPC project and animated-clip file integration passed with real IPC and filesystem; native picker selection was stubbed.',
+      'Electron project, animated-clip and personal-library IPC integration passed with real filesystem writes; native picker selections were stubbed.',
     );
   } finally {
-    if (testWindow && !testWindow.isDestroyed()) testWindow.destroy();
     dialog.showSaveDialog = originalSaveDialog;
     dialog.showOpenDialog = originalOpenDialog;
+    app.setPath('userData', originalUserDataPath);
     await fs.rm(directory, { recursive: true, force: true });
-    app.quit();
+    await new Promise((resolve) => process.stdout.write('', resolve));
   }
 }
 
@@ -215,7 +281,12 @@ async function saveTo(destinationId, json) {
   );
 }
 
-main().catch((error) => {
-  console.error(error);
-  app.exit(1);
-});
+main()
+  .catch((error) => {
+    process.stderr.write(`${error.stack ?? error}\n`);
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    if (testWindow && !testWindow.isDestroyed()) testWindow.destroy();
+    app.quit();
+  });

@@ -35,3 +35,4 @@ node --test \
   "$TEMP_OUTPUT/core/services/language-resolution.test.js" \
   "$TEMP_OUTPUT/core/services/performance-diagnostics.test.js" \
   electron/services/video-export.test.cjs
+node --test electron/services/clip-library-store.test.cjs

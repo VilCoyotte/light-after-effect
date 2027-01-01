@@ -1,9 +1,10 @@
-const { app, ipcMain, dialog } = require('electron');
+const { app, ipcMain, dialog, shell } = require('electron');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
 const { VideoExportService } = require('./video-export.cjs');
+const { ClipLibraryStore } = require('./clip-library-store.cjs');
 
 function registerDesktopIpc(window, languageApi) {
   const projectDestinations = new Map();
@@ -95,6 +96,25 @@ function registerDesktopIpc(window, languageApi) {
     }
   });
   const videoExport = new VideoExportService();
+  const clipLibrary = new ClipLibraryStore(app, dialog, shell, window);
+  const libraryHandle = (channel, action) =>
+    ipcMain.handle(channel, async (event, ...args) => {
+      assertProjectSender(event);
+      return action(...args);
+    });
+  libraryHandle('clip-library:list', () => clipLibrary.list());
+  libraryHandle('clip-library:read', (id) => clipLibrary.readClip(id));
+  libraryHandle('clip-library:write', (write) => clipLibrary.writeClip(write));
+  libraryHandle('clip-library:move-clip', (id, folderId) => clipLibrary.moveClip(id, folderId));
+  libraryHandle('clip-library:delete-clip', (id) => clipLibrary.deleteClip(id));
+  libraryHandle('clip-library:create-folder', (folder) => clipLibrary.createFolder(folder));
+  libraryHandle('clip-library:rename-folder', (id, name) => clipLibrary.renameFolder(id, name));
+  libraryHandle('clip-library:move-folder', (id, parentId) => clipLibrary.moveFolder(id, parentId));
+  libraryHandle('clip-library:delete-folder', (id) => clipLibrary.deleteFolder(id));
+  libraryHandle('clip-library:read-thumbnail', (id) => clipLibrary.readThumbnail(id));
+  libraryHandle('clip-library:write-thumbnail', (id, dataUrl) => clipLibrary.writeThumbnail(id, dataUrl));
+  libraryHandle('clip-library:choose-root', () => clipLibrary.chooseRoot());
+  libraryHandle('clip-library:open-root', () => clipLibrary.openRoot());
   ipcMain.handle('project:open', async (event) => {
     assertProjectSender(event);
     let result;

@@ -1,22 +1,11 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const tokenArgument = process.argv.find((argument) => argument.startsWith('--lae-test-token='));
-const bridgeArgument = process.argv.find((argument) => argument.startsWith('--lae-test-bridge-port='));
 const token = tokenArgument?.slice('--lae-test-token='.length) ?? '';
-const bridgePort = bridgeArgument?.slice('--lae-test-bridge-port='.length) ?? '';
 window.localStorage.setItem('lae.mcp.token', token);
 window.localStorage.setItem('lae.mcp.enabled', 'true');
 window.localStorage.setItem('lae.mcp.mode', 'read-write');
 window.localStorage.setItem('lae.startupScreen.enabled', 'false');
-const nativeFetch = window.fetch.bind(window);
-window.fetch = (input, init) => {
-  const inputUrl = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
-  if (typeof inputUrl !== 'string' || !inputUrl.startsWith('http://127.0.0.1:18765')) {
-    return nativeFetch(input, init);
-  }
-  const updatedUrl = inputUrl.replace('http://127.0.0.1:18765', `http://127.0.0.1:${bridgePort}`);
-  return nativeFetch(input instanceof Request ? new Request(updatedUrl, input) : updatedUrl, init);
-};
 
 contextBridge.exposeInMainWorld('lae', {
   getSystemLanguages: () => ipcRenderer.invoke('app:system-languages'),
@@ -34,6 +23,19 @@ contextBridge.exposeInMainWorld('lae', {
   },
   openProject: () => ipcRenderer.invoke('project:open'),
   openAnimatedClip: () => ipcRenderer.invoke('clip:open'),
+  clipLibraryList: () => ipcRenderer.invoke('clip-library:list'),
+  clipLibraryReadClip: (id) => ipcRenderer.invoke('clip-library:read', id),
+  clipLibraryWriteClip: (write) => ipcRenderer.invoke('clip-library:write', write),
+  clipLibraryMoveClip: (id, folderId) => ipcRenderer.invoke('clip-library:move-clip', id, folderId),
+  clipLibraryDeleteClip: (id) => ipcRenderer.invoke('clip-library:delete-clip', id),
+  clipLibraryCreateFolder: (folder) => ipcRenderer.invoke('clip-library:create-folder', folder),
+  clipLibraryRenameFolder: (id, name) => ipcRenderer.invoke('clip-library:rename-folder', id, name),
+  clipLibraryMoveFolder: (id, parentId) => ipcRenderer.invoke('clip-library:move-folder', id, parentId),
+  clipLibraryDeleteFolder: (id) => ipcRenderer.invoke('clip-library:delete-folder', id),
+  clipLibraryReadThumbnail: (id) => ipcRenderer.invoke('clip-library:read-thumbnail', id),
+  clipLibraryWriteThumbnail: (id, dataUrl) => ipcRenderer.invoke('clip-library:write-thumbnail', id, dataUrl),
+  clipLibraryChooseRoot: () => ipcRenderer.invoke('clip-library:choose-root'),
+  clipLibraryOpenRoot: () => ipcRenderer.invoke('clip-library:open-root'),
   saveAnimatedClipAs: (json, suggestedFileName) =>
     ipcRenderer.invoke('clip:save-as', json, suggestedFileName),
   saveProject: (destinationId, json) => ipcRenderer.invoke('project:save', destinationId, json),

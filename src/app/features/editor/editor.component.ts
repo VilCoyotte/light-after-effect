@@ -97,6 +97,9 @@ import {
 import { LayersPanelComponent } from '../layers/layers-panel.component';
 import { InspectorPanelComponent } from '../inspector/inspector-panel.component';
 import { TimelinePanelComponent } from '../timeline/timeline-panel.component';
+import { ClipLibraryPanelComponent } from '../clips/clip-library-panel.component';
+import { ClipLibraryService } from '../../core/services/clip-library.service';
+import { ClipLibraryRenderService } from '../../core/services/clip-library-render.service';
 import {
   PerformanceDiagnostics,
   type PerformanceSnapshot,
@@ -229,6 +232,7 @@ type McpExportTask = {
     LayersPanelComponent,
     InspectorPanelComponent,
     TimelinePanelComponent,
+    ClipLibraryPanelComponent,
     TutorialOverlayComponent,
   ],
 })
@@ -400,6 +404,14 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private textEditStatus?: HTMLDivElement;
   private textEditListeners?: AbortController;
   private readonly projectFiles = inject(ProjectFileService);
+  private readonly clipLibrary = inject(ClipLibraryService);
+  private readonly clipLibraryRenderer = inject(ClipLibraryRenderService);
+  readonly isDesktop = !!window.lae;
+  clipLibraryVisible = localStorage.getItem('lae.clip-library.visible') !== 'false';
+  clipLibraryWidth = Math.max(
+    220,
+    Math.min(480, Number(localStorage.getItem('lae.clip-library.width')) || 300),
+  );
   readonly i18n = inject(I18nService);
   private readonly visibleObjectCountFormatters = new Map<string, Intl.NumberFormat>();
   private readonly videoExports = inject(VideoExportService);
@@ -4036,6 +4048,258 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     } catch {
       this.showClipExportFailure();
       return false;
+    }
+  }
+
+  toggleClipLibrary(): void {
+    this.clipLibraryVisible = !this.clipLibraryVisible;
+    localStorage.setItem('lae.clip-library.visible', String(this.clipLibraryVisible));
+    if (this.clipLibraryVisible) void this.clipLibrary.refresh();
+  }
+  get librarySelectionName(): string {
+    const selected = this.selectedObjectIds
+      .map((id) => this.project.objects.find((object) => object.id === id))
+      .filter((object): object is SceneObject => !!object);
+    if (selected.length === 1) return selected[0].clipContent?.name || selected[0].name;
+    return selected.length > 1 ? `${this.project.name} selection` : this.project.name;
+  }
+  async chooseClipLibraryFolder(): Promise<void> {
+    try {
+      await this.clipLibrary.chooseStorageFolder();
+    } catch {
+      this.animationMessage = this.i18n.translate('library.storageUnavailable');
+    }
+  }
+  async openClipLibraryFolder(): Promise<void> {
+    try {
+      await this.clipLibrary.openStorageFolder();
+    } catch {
+      this.animationMessage = this.i18n.translate('library.storageUnavailable');
+    }
+  }
+  setClipLibraryWidth(width: number): void {
+    this.clipLibraryWidth = Math.max(220, Math.min(480, width));
+    localStorage.setItem('lae.clip-library.width', String(this.clipLibraryWidth));
+  }
+  allowLibraryDrop(event: DragEvent): void {
+    if (event.dataTransfer?.types.includes('application/x-lae-clip-library-id')) event.preventDefault();
+  }
+
+  dropLibraryClip(event: DragEvent): void {
+    const id = event.dataTransfer?.getData('application/x-lae-clip-library-id');
+    if (!id) return;
+    event.preventDefault();
+    void this.insertLibraryClip(id);
+  }
+
+  async addCompositionToClipLibrary(name?: string): Promise<void> {
+    try {
+      const content = createAnimatedClipContentFromProject(this.project);
+      const entry = await this.clipLibrary.addClip(content, name?.trim() || content.name, null);
+      await this.generateLibraryThumbnail(entry.id);
+    } catch {
+      this.animationMessage = this.i18n.translate('library.saveFailed');
+    }
+  }
+
+  async addSelectionToClipLibrary(name?: string): Promise<void> {
+    try {
+      const selected = this.selectedObjectIds
+        .map((id) => this.project.objects.find((object) => object.id === id))
+        .filter((object): object is SceneObject => !!object);
+      const content =
+        selected.length === 1 && selected[0].clipContent
+          ? structuredClone(selected[0].clipContent)
+          : createAnimatedClipContentFromProject(
+              this.project,
+              selected.map((object) => object.id),
+              selected.length === 1 ? selected[0].name : `${this.project.name} selection`,
+            );
+      const entry = await this.clipLibrary.addClip(content, name?.trim() || content.name, null);
+      await this.generateLibraryThumbnail(entry.id);
+    } catch {
+      this.animationMessage = this.i18n.translate('library.saveFailed');
+    }
+  }
+
+  async importClipToLibrary(): Promise<void> {
+    const file = await this.projectFiles.openAnimatedClipFile();
+    if (!file) return;
+    try {
+      const content = parseAnimatedClipFile(JSON.parse(file.json) as unknown).clip;
+      const filenameName = file.fileName
+        .replace(/^.*[\\/]/u, '')
+        .replace(/\.laeclip$/iu, '')
+        .trim();
+      const entry = await this.clipLibrary.addClip(content, filenameName || content.name, null);
+      await this.generateLibraryThumbnail(entry.id);
+    } catch {
+      this.animationMessage = this.i18n.translate('library.importFailed');
+    }
+  }
+
+  async insertLibraryClip(id: string): Promise<void> {
+    try {
+      const entry = this.clipLibrary.snapshot().clips.find((item) => item.id === id);
+      if (!entry) throw new Error('library.clip-missing');
+      const content = { ...(await this.clipLibrary.readClip(id)), name: entry.name };
+      const source = remapAnimatedClipIds(content);
+      await this.renderer.prepareImages({
+        version: 5,
+        name: source.name,
+        width: source.width,
+        height: source.height,
+        fps: this.project.fps,
+        duration: source.duration,
+        backgroundColor: null,
+        objects: source.objects,
+        actions: source.actions,
+      });
+      const stackOrder =
+        this.project.objects
+          .filter((object) => !object.parentId)
+          .reduce((max, object) => Math.max(max, object.stackOrder ?? -1), -1) + 1;
+      const clip: SceneObject = {
+        id: crypto.randomUUID(),
+        name: this.uniqueImportedClipName(source.name),
+        kind: 'group',
+        x: this.project.width / 2,
+        y: this.project.height / 2,
+        width: source.width,
+        height: source.height,
+        scaleX: 1,
+        scaleY: 1,
+        rotation: 0,
+        pivotX: 50,
+        pivotY: 50,
+        pivotLocked: true,
+        opacity: 1,
+        color: '#ffffff',
+        text: '',
+        visible: true,
+        locked: false,
+        zIndex: stackOrder,
+        stackOrder,
+        clipContent: source,
+      };
+      this.beginHistoryTransaction();
+      this.project.objects.push(clip);
+      this.setObjectSelection([clip.id], clip.id);
+      this.changed();
+      this.endHistoryTransaction();
+    } catch {
+      this.animationMessage = this.i18n.translate('clips.importFailed');
+    }
+  }
+  async exportLibraryClip(id: string): Promise<boolean> {
+    try {
+      const entry = this.clipLibrary.snapshot().clips.find((item) => item.id === id);
+      if (!entry) throw new Error('library.clip-missing');
+      const content = { ...(await this.clipLibrary.readClip(id)), name: entry.name };
+      return await this.saveAnimatedClipContent(content, `${content.name}.laeclip`);
+    } catch {
+      this.showClipExportFailure();
+      return false;
+    }
+  }
+
+  async getMcpClipLibrary(query?: string, folderId?: string | null): Promise<unknown> {
+    const snapshot = await this.clipLibrary.refresh();
+    const folded = query?.toLocaleLowerCase();
+    return {
+      ...snapshot,
+      clips: snapshot.clips.filter(
+        (clip) =>
+          (folderId === undefined || clip.folderId === folderId) &&
+          (!folded || clip.name.toLocaleLowerCase().includes(folded)),
+      ),
+    };
+  }
+  async getMcpLibraryClipProperties(id: string): Promise<unknown> {
+    const snapshot = await this.clipLibrary.refresh();
+    const entry = snapshot.clips.find((clip) => clip.id === id);
+    if (!entry) throw new Error('library.clip-missing');
+    const content = await this.clipLibrary.readClip(id);
+    return {
+      ...entry,
+      width: content.width,
+      height: content.height,
+      objectCount: content.objects.length,
+      animationCount: content.actions.length,
+      sizeBytes: new TextEncoder().encode(serializeAnimatedClipFile(content)).byteLength,
+      folderPath: this.clipLibrary.folderPath(entry.folderId),
+    };
+  }
+  async addMcpCompositionToClipLibrary(): Promise<unknown> {
+    const content = createAnimatedClipContentFromProject(this.project);
+    const entry = await this.clipLibrary.addClip(content, content.name, null);
+    await this.generateLibraryThumbnail(entry.id);
+    return entry;
+  }
+  async addMcpSelectionToClipLibrary(objectIds = this.selectedObjectIds): Promise<unknown> {
+    const selected = objectIds
+      .map((id) => this.project.objects.find((object) => object.id === id))
+      .filter((object): object is SceneObject => !!object);
+    const content =
+      selected.length === 1 && selected[0].clipContent
+        ? structuredClone(selected[0].clipContent)
+        : createAnimatedClipContentFromProject(
+            this.project,
+            selected.map((object) => object.id),
+            selected.length === 1 ? selected[0].name : `${this.project.name} selection`,
+          );
+    const entry = await this.clipLibrary.addClip(content, content.name, null);
+    await this.generateLibraryThumbnail(entry.id);
+    return entry;
+  }
+  async insertMcpLibraryClip(id: string): Promise<unknown> {
+    await this.insertLibraryClip(id);
+    return { inserted: id };
+  }
+  async renameMcpLibraryClip(id: string, name: string): Promise<unknown> {
+    await this.clipLibrary.renameClip(id, name);
+    return { renamed: id, name };
+  }
+  async duplicateMcpLibraryClip(id: string): Promise<unknown> {
+    const entry = await this.clipLibrary.duplicateClip(id, this.i18n.translate('library.copySuffix'));
+    if (!this.clipLibrary.thumbnails()[entry.id]) await this.generateLibraryThumbnail(entry.id);
+    return entry;
+  }
+  async moveMcpLibraryClip(id: string, folderId: string | null): Promise<unknown> {
+    await this.clipLibrary.moveClip(id, folderId);
+    return { moved: id, folderId };
+  }
+  async deleteMcpLibraryClip(id: string): Promise<unknown> {
+    await this.clipLibrary.deleteClip(id);
+    return { deleted: id };
+  }
+  async exportMcpLibraryClip(id: string): Promise<unknown> {
+    return { exported: await this.exportLibraryClip(id) };
+  }
+  async createMcpLibraryFolder(name: string, parentId: string | null = null): Promise<unknown> {
+    return this.clipLibrary.createFolder(name, parentId);
+  }
+  async renameMcpLibraryFolder(id: string, name: string): Promise<unknown> {
+    await this.clipLibrary.renameFolder(id, name);
+    return { renamed: id, name };
+  }
+  async moveMcpLibraryFolder(id: string, parentId: string | null): Promise<unknown> {
+    await this.clipLibrary.moveFolder(id, parentId);
+    return { moved: id, parentId };
+  }
+  async deleteMcpLibraryFolder(id: string): Promise<unknown> {
+    return this.clipLibrary.deleteFolder(id);
+  }
+
+  async generateLibraryThumbnail(id: string): Promise<void> {
+    this.clipLibrary.setThumbnailState(id, 'generating');
+    try {
+      const content = await this.clipLibrary.readClip(id);
+      const thumbnail = await this.clipLibraryRenderer.renderThumbnail(id, content);
+      await this.clipLibrary.writeThumbnail(id, thumbnail);
+    } catch (error) {
+      this.clipLibrary.setThumbnailState(id, 'error');
+      throw new Error(this.i18n.translate('library.thumbnailFailed'), { cause: error });
     }
   }
 

@@ -147,6 +147,86 @@ test('MCP writes and output previews synchronize with the running Angular applic
     changes: { ease: 'linear' },
   });
 
+  const libraryBefore = await toolJson('lae_list_clip_library', {});
+  projectRevision = await toolJson('lae_get_project', {});
+  const libraryFolder = await toolJson('lae_library_create_folder', {
+    expectedRevision: projectRevision.revision,
+    name: 'E2E library folder',
+  });
+  assert.ok(libraryFolder.id);
+  assert.ok(
+    (await toolJson('lae_list_clip_library', { folderId: libraryFolder.id })).folders.some(
+      (folder) => folder.id === libraryFolder.id,
+    ),
+  );
+  assert.equal((await toolJson('lae_list_clip_library', { query: 'not-present' })).clips.length, 0);
+  projectRevision = await toolJson('lae_get_project', {});
+  const libraryCopy = await toolJson('lae_library_add_selection', {
+    expectedRevision: projectRevision.revision,
+    objectIds: [created.id],
+  });
+  assert.ok(libraryCopy.id);
+  projectRevision = await toolJson('lae_get_project', {});
+  const libraryProperties = await toolJson('lae_library_get_clip', { clipId: libraryCopy.id, expectedRevision: projectRevision.revision });
+  assert.equal(libraryProperties.objectCount, 1);
+  assert.ok(libraryProperties.sizeBytes > 0);
+  let libraryAfter = await toolJson('lae_list_clip_library', {});
+  assert.ok(libraryAfter.clips.some((clip) => clip.id === libraryCopy.id));
+  projectRevision = await toolJson('lae_get_project', {});
+  await toolJson('lae_library_rename_clip', {
+    expectedRevision: projectRevision.revision,
+    clipId: libraryCopy.id,
+    name: 'MCP Library Moon',
+  });
+  projectRevision = await toolJson('lae_get_project', {});
+  const duplicateClip = await toolJson('lae_library_duplicate_clip', {
+    expectedRevision: projectRevision.revision,
+    clipId: libraryCopy.id,
+  });
+  assert.notEqual(duplicateClip.id, libraryCopy.id);
+  libraryAfter = await toolJson('lae_list_clip_library', {});
+  assert.match(libraryAfter.clips.find((clip) => clip.id === duplicateClip.id).name, /^MCP Library Moon — /);
+  projectRevision = await toolJson('lae_get_project', {});
+  await toolJson('lae_library_move_clip', {
+    expectedRevision: projectRevision.revision,
+    clipId: duplicateClip.id,
+    folderId: libraryFolder.id,
+  });
+  libraryAfter = await toolJson('lae_list_clip_library', {});
+  assert.equal(libraryAfter.clips.find((clip) => clip.id === duplicateClip.id).folderId, libraryFolder.id);
+  projectRevision = await toolJson('lae_get_project', {});
+  await toolJson('lae_library_delete_clip', { expectedRevision: projectRevision.revision, clipId: duplicateClip.id });
+  await toolJson('lae_library_move_folder', {
+    expectedRevision: projectRevision.revision,
+    folderId: libraryFolder.id,
+    parentId: null,
+  });
+  projectRevision = await toolJson('lae_get_project', {});
+  await toolJson('lae_library_insert_clip', {
+    expectedRevision: projectRevision.revision,
+    clipId: libraryCopy.id,
+  });
+  const insertedScene = await toolJson('lae_get_scene', {});
+  const insertedInstance = insertedScene.objects.find((object) => object.name === 'MCP Library Moon');
+  assert.ok(insertedInstance);
+  assert.ok(
+    (await toolJson('lae_get_clip', { clipId: insertedInstance.id })).actions.some(
+      (action) => action.kind === 'rotate',
+    ),
+  );
+  libraryAfter = await toolJson('lae_list_clip_library', {});
+  assert.equal(libraryAfter.clips.length, libraryBefore.clips.length + 1);
+  projectRevision = await toolJson('lae_get_project', {});
+  await toolJson('lae_library_delete_clip', {
+    expectedRevision: projectRevision.revision,
+    clipId: libraryCopy.id,
+  });
+  projectRevision = await toolJson('lae_get_project', {});
+  await toolJson('lae_library_delete_folder', {
+    expectedRevision: projectRevision.revision,
+    folderId: libraryFolder.id,
+  });
+
   projectRevision = await toolJson('lae_get_project', {});
   const path = await toolJson('lae_create_object', {
     expectedRevision: projectRevision.revision,

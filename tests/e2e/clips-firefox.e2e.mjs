@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const firefox = process.env.FIREFOX_PATH ?? '/usr/bin/firefox';
@@ -49,6 +49,7 @@ async function main() {
     await driver.execute(`(() => {
     window.confirm = () => true;
     const editor = window.ng.getComponent(document.querySelector('lae-root'));
+    editor.tutorial.skipWelcome();
     editor.newProject();
     return editor.project.objects.length;
   })()`);
@@ -265,8 +266,91 @@ async function main() {
     assert.equal(roundTrip.objectCount, 5, JSON.stringify(roundTrip));
     assert.ok(roundTrip.nonTransparent > 1000, JSON.stringify(roundTrip));
 
+    const libraryCard = await driver.executeAsync(`const done = arguments[arguments.length - 1];
+    (async () => {
+      const editor = window.ng.getComponent(document.querySelector('lae-root'));
+      const clip = editor.project.objects.find((object) => object.clipContent?.objects.length === 5);
+      const entry = await editor.clipLibrary.addClip(clip.clipContent, 'Haricot spatial', null);
+      await editor.generateLibraryThumbnail(entry.id);
+      editor.changeDetector.detectChanges();
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const panel = document.querySelector('lae-clip-library-panel');
+      const card = [...panel.querySelectorAll('.clip-card')].find((item) => item.textContent.includes('Haricot spatial'));
+      if (!card) throw new Error('The saved Haricot entry was not shown in the clip library.');
+      card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: innerWidth - 8, clientY: innerHeight - 8 }));
+      editor.changeDetector.detectChanges();
+      const contextMenu = document.querySelector('.clip-context-menu');
+      if (!contextMenu) throw new Error('The custom clip menu did not open in Firefox.');
+      const menuRect = contextMenu.getBoundingClientRect();
+      if (menuRect.right > innerWidth || menuRect.bottom > innerHeight || menuRect.left < 0 || menuRect.top < 0)
+        throw new Error('The Firefox context menu exceeded the viewport: ' + JSON.stringify(menuRect.toJSON()));
+      const menuItems = [...contextMenu.querySelectorAll('[role="menuitem"]')].map((item) => item.firstChild.textContent.trim());
+      contextMenu.querySelectorAll('[role="menuitem"]')[3].click();
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const duplicate = editor.clipLibrary.snapshot().clips.find((item) => item.name === 'Haricot spatial — copy');
+      if (!duplicate) throw new Error('Duplicate did not create an independent library entry in Firefox.');
+      const duplicateContent = await editor.clipLibrary.readClip(duplicate.id);
+      if (duplicateContent.objects === clip.clipContent.objects || duplicateContent.objects.length !== clip.clipContent.objects.length)
+        throw new Error('Duplicate content shares object references or lost objects.');
+      const image = card.querySelector('img');
+      if (!image?.complete || image.naturalWidth !== 320 || image.naturalHeight !== 240)
+        throw new Error('The library did not render its 4:3 PNG thumbnail: ' + JSON.stringify({state: editor.clipLibrary.thumbnailStates()[entry.id], source: !!editor.clipLibrary.thumbnails()[entry.id], image: !!image, complete: image?.complete, width: image?.naturalWidth, height: image?.naturalHeight}));
+      const thumbCanvas = document.createElement('canvas');
+      thumbCanvas.width = 320; thumbCanvas.height = 240;
+      const thumbContext = thumbCanvas.getContext('2d');
+      thumbContext.drawImage(image, 0, 0);
+      const alpha = thumbContext.getImageData(0, 0, 320, 240).data;
+      let visible = 0, transparent = 0;
+      for (let index = 3; index < alpha.length; index += 4) {
+        if (alpha[index]) visible++; else transparent++;
+      }
+      const rect = card.getBoundingClientRect();
+      editor.clearProjectFileFeedback();
+      const gridColumns = getComputedStyle(panel.querySelector('.clip-grid')).gridTemplateColumns.split(' ').length;
+      const frame = await editor.clipLibraryRenderer.createPreviewSession(entry.id, clip.clipContent);
+      const frames = await Promise.all([0, 0.6, 1.2].map((time) => frame.render(time)));
+      await frame.destroy();
+      return {
+        id: entry.id, name: entry.name, visible, transparent,
+        cardWidth: rect.width, previewWidth: image.getBoundingClientRect().width,
+        previewHeight: image.getBoundingClientRect().height,
+        gridColumns, menuItems,
+        looped: frames[0] === frames[2], changed: frames[0] !== frames[1],
+      };
+    })().then(done).catch((error) => done({ error: String(error) }));
+  `);
+    assert.equal(libraryCard.name, 'Haricot spatial', JSON.stringify(libraryCard));
+    assert.ok(libraryCard.visible > 1000, JSON.stringify(libraryCard));
+    assert.ok(libraryCard.transparent > 1000, JSON.stringify(libraryCard));
+    assert.ok(libraryCard.cardWidth >= 128 && libraryCard.gridColumns >= 2, JSON.stringify(libraryCard));
+    assert.ok(
+      Math.abs(libraryCard.previewWidth / libraryCard.previewHeight - 4 / 3) < 0.03,
+      JSON.stringify(libraryCard),
+    );
+    assert.equal(libraryCard.looped, true, JSON.stringify(libraryCard));
+    assert.equal(libraryCard.changed, true, JSON.stringify(libraryCard));
+    assert.deepEqual(libraryCard.menuItems, ['Insert', 'Preview', 'Rename', 'Duplicate', 'Move to', 'Export', 'Properties', 'Delete']);
+    await driver.execute(`(() => {
+      const card = [...document.querySelectorAll('.clip-card')].find((item) => item.textContent.includes('Haricot spatial'));
+      card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: innerWidth - 8, clientY: innerHeight - 8 }));
+      window.ng.getComponent(document.querySelector('lae-root')).changeDetector.detectChanges();
+    })()`);
+    const menuScreenshot = await driver.command('WebDriver:TakeScreenshot', {});
+    const menuScreenshotData = typeof menuScreenshot === 'string' ? menuScreenshot : menuScreenshot?.value;
+    await writeFile(path.join(os.tmpdir(), 'lae-clip-library-menu-firefox.png'), Buffer.from(menuScreenshotData, 'base64'));
+    const screenshot = await driver.command('WebDriver:TakeScreenshot', {});
+    const screenshotData = typeof screenshot === 'string' ? screenshot : screenshot?.value;
+    assert.ok(
+      typeof screenshotData === 'string' && screenshotData.length > 1000,
+      'Firefox screenshot is available.',
+    );
+    await writeFile(
+      path.join(os.tmpdir(), 'lae-clip-library-firefox.png'),
+      Buffer.from(screenshotData, 'base64'),
+    );
+
     process.stdout.write(
-      `Firefox clip regression passed: ${pixelSummary.nonTransparent} visible pixels, 4 image contributions, loop hashes ${animationFrames.hashes.join('/')}, project save/reopen.\n`,
+      `Firefox clip regression passed: ${pixelSummary.nonTransparent} visible pixels, 4 image contributions, loop hashes ${animationFrames.hashes.join('/')}, project save/reopen, real library thumbnail ${libraryCard.visible}/${libraryCard.transparent} alpha pixels and stable preview loop. Screenshot: /tmp/lae-clip-library-firefox.png\n`,
     );
   } catch (error) {
     process.stderr.write(`${error.stack ?? error}\n${browserLog}\n`);

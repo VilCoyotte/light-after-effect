@@ -103,6 +103,20 @@ export interface McpEditorHost {
   exportMcpAnimatedClip(clipId: string): Promise<unknown>;
   exportMcpCompositionAsClip(): Promise<unknown>;
   exportMcpSelectionAsClip(objectIds?: string[]): Promise<unknown>;
+  getMcpClipLibrary(query?: string, folderId?: string | null): Promise<unknown>;
+  getMcpLibraryClipProperties(id: string): Promise<unknown>;
+  addMcpCompositionToClipLibrary(): Promise<unknown>;
+  addMcpSelectionToClipLibrary(objectIds?: string[]): Promise<unknown>;
+  insertMcpLibraryClip(id: string): Promise<unknown>;
+  renameMcpLibraryClip(id: string, name: string): Promise<unknown>;
+  duplicateMcpLibraryClip(id: string): Promise<unknown>;
+  moveMcpLibraryClip(id: string, folderId: string | null): Promise<unknown>;
+  deleteMcpLibraryClip(id: string): Promise<unknown>;
+  exportMcpLibraryClip(id: string): Promise<unknown>;
+  createMcpLibraryFolder(name: string, parentId?: string | null): Promise<unknown>;
+  renameMcpLibraryFolder(id: string, name: string): Promise<unknown>;
+  moveMcpLibraryFolder(id: string, parentId: string | null): Promise<unknown>;
+  deleteMcpLibraryFolder(id: string): Promise<unknown>;
   renderMcpFrame(
     time: number,
     maxWidth: number,
@@ -251,10 +265,72 @@ export class McpControlService {
       case 'clips.export-selection': {
         assertWrite(host, params);
         const objectIds = params['objectIds'];
-        if (objectIds !== undefined && (!Array.isArray(objectIds) || objectIds.some((id) => typeof id !== 'string')))
+        if (
+          objectIds !== undefined &&
+          (!Array.isArray(objectIds) || objectIds.some((id) => typeof id !== 'string'))
+        )
           throw codedError('LAE_INVALID_ARGUMENT', 'objectIds must be an array of strings.');
         return host.exportMcpSelectionAsClip(objectIds as string[] | undefined);
       }
+      case 'clip-library.list':
+        return host.getMcpClipLibrary(
+          optionalString(params, 'query'),
+          optionalNullableString(params, 'folderId'),
+        );
+      case 'clip-library.properties':
+        return host.getMcpLibraryClipProperties(requiredString(params, 'clipId'));
+      case 'clip-library.add-composition':
+        assertWrite(host, params);
+        return host.addMcpCompositionToClipLibrary();
+      case 'clip-library.add-selection': {
+        assertWrite(host, params);
+        const objectIds = params['objectIds'];
+        if (
+          objectIds !== undefined &&
+          (!Array.isArray(objectIds) || objectIds.some((id) => typeof id !== 'string'))
+        )
+          throw codedError('LAE_INVALID_ARGUMENT', 'objectIds must be an array of strings.');
+        return host.addMcpSelectionToClipLibrary(objectIds as string[] | undefined);
+      }
+      case 'clip-library.insert':
+        assertWrite(host, params);
+        return host.insertMcpLibraryClip(requiredString(params, 'clipId'));
+      case 'clip-library.rename':
+        assertWrite(host, params);
+        return host.renameMcpLibraryClip(requiredString(params, 'clipId'), requiredString(params, 'name'));
+      case 'clip-library.duplicate':
+        assertWrite(host, params);
+        return host.duplicateMcpLibraryClip(requiredString(params, 'clipId'));
+      case 'clip-library.move':
+        assertWrite(host, params);
+        return host.moveMcpLibraryClip(requiredString(params, 'clipId'), optionalNullableString(params, 'folderId') ?? null);
+      case 'clip-library.delete':
+        assertWrite(host, params);
+        return host.deleteMcpLibraryClip(requiredString(params, 'clipId'));
+      case 'clip-library.export':
+        assertWrite(host, params);
+        return host.exportMcpLibraryClip(requiredString(params, 'clipId'));
+      case 'clip-library.folder-create':
+        assertWrite(host, params);
+        return host.createMcpLibraryFolder(
+          requiredString(params, 'name'),
+          optionalString(params, 'parentId'),
+        );
+      case 'clip-library.folder-rename':
+        assertWrite(host, params);
+        return host.renameMcpLibraryFolder(
+          requiredString(params, 'folderId'),
+          requiredString(params, 'name'),
+        );
+      case 'clip-library.folder-move':
+        assertWrite(host, params);
+        return host.moveMcpLibraryFolder(
+          requiredString(params, 'folderId'),
+          optionalString(params, 'parentId') ?? null,
+        );
+      case 'clip-library.folder-delete':
+        assertWrite(host, params);
+        return host.deleteMcpLibraryFolder(requiredString(params, 'folderId'));
       case 'export.start':
         assertWrite(host, params);
         return host.startMcpVideoExport(parseVideoExportRequest(params));
@@ -825,6 +901,12 @@ function requiredString(record: Record<string, unknown>, key: string): string {
 function optionalString(record: Record<string, unknown>, key: string): string | undefined {
   const value = record[key];
   return typeof value === 'string' ? value : undefined;
+}
+
+function optionalNullableString(record: Record<string, unknown>, key: string): string | null | undefined {
+  if (!(key in record)) return undefined;
+  const value = record[key];
+  return typeof value === 'string' ? value : value === null ? null : undefined;
 }
 
 function requiredNumber(record: Record<string, unknown>, key: string): number {

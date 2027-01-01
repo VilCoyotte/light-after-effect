@@ -374,6 +374,26 @@ server.registerTool(
         ],
         nestedClips: false,
       },
+      personalClipLibrary: {
+        independentFromProject: true,
+        storage: 'IndexedDB in browsers; local .laeclip files in Electron user storage.',
+        tools: [
+          'lae_list_clip_library',
+          'lae_library_add_composition',
+          'lae_library_add_selection',
+          'lae_library_insert_clip',
+          'lae_library_get_clip',
+          'lae_library_rename_clip',
+          'lae_library_duplicate_clip',
+          'lae_library_move_clip',
+          'lae_library_delete_clip',
+          'lae_library_export_clip',
+          'lae_library_create_folder',
+          'lae_library_rename_folder',
+          'lae_library_move_folder',
+          'lae_library_delete_folder',
+        ],
+      },
       pointAnimationProperties: ['position', 'incomingTangent', 'outgoingTangent'],
       animationValueShapes: {
         move: '[x, y] position keyframes; not available while Follow Path or Text on Path is attached.',
@@ -732,6 +752,257 @@ server.registerTool(
   async (args) => {
     try {
       return result(await appCommand('clips.export-selection', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_list_clip_library',
+  {
+    description: 'List personal library folders and animated clips without reading user files directly.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      query: z.string().optional(),
+      folderId: z.string().nullable().optional(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('clip-library.list', args));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_library_add_composition',
+  {
+    description:
+      'Copy the current full composition, animations and resources into the personal clip library.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('clip-library.add-composition', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_library_add_selection',
+  {
+    description: 'Copy selected objects, groups, animations and dependencies into the personal clip library.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      objectIds: z.array(z.string()).optional(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('clip-library.add-selection', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_library_insert_clip',
+  {
+    description:
+      'Insert a personal library clip as an independent animated clip object into the current composition.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      clipId: z.string(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('clip-library.insert', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_library_get_clip',
+  {
+    description: 'Read metadata and content-derived properties for a personal library clip.',
+    inputSchema: z.object({ instanceId: z.string().optional(), expectedRevision: z.number().int().nonnegative().optional(), clipId: z.string() }),
+  },
+  async (args) => {
+    try { return result(await appCommand('clip-library.properties', args)); }
+    catch (error) { return failure(error); }
+  },
+);
+
+server.registerTool(
+  'lae_library_rename_clip',
+  {
+    description: 'Rename a clip stored in the personal library.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      clipId: z.string(),
+      name: z.string().min(1).max(200),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('clip-library.rename', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_library_duplicate_clip',
+  {
+    description: 'Create an independent copy of a personal library clip in the same folder.',
+    inputSchema: z.object({ instanceId: z.string().optional(), expectedRevision: z.number().int().nonnegative().optional(), clipId: z.string() }),
+  },
+  async (args) => {
+    try { return result(await appCommand('clip-library.duplicate', args, true)); }
+    catch (error) { return failure(error); }
+  },
+);
+
+server.registerTool(
+  'lae_library_move_clip',
+  {
+    description: 'Move a personal library clip to a folder, or to the library root when folderId is null.',
+    inputSchema: z.object({ instanceId: z.string().optional(), expectedRevision: z.number().int().nonnegative().optional(), clipId: z.string(), folderId: z.string().nullable().optional() }),
+  },
+  async (args) => {
+    try { return result(await appCommand('clip-library.move', args, true)); }
+    catch (error) { return failure(error); }
+  },
+);
+
+server.registerTool(
+  'lae_library_delete_clip',
+  {
+    description: 'Delete a clip and its thumbnail from the personal library.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      clipId: z.string(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('clip-library.delete', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_library_export_clip',
+  {
+    description:
+      'Export a personal library clip to a .laeclip file using LAE’s existing authorized save flow.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      clipId: z.string(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('clip-library.export', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_library_create_folder',
+  {
+    description: 'Create a personal library folder, optionally nested under another folder.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      name: z.string().min(1).max(200),
+      parentId: z.string().nullable().optional(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('clip-library.folder-create', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_library_rename_folder',
+  {
+    description: 'Rename a personal clip library folder.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      folderId: z.string(),
+      name: z.string().min(1).max(200),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('clip-library.folder-rename', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_library_move_folder',
+  {
+    description: 'Move a personal clip library folder under another folder or to the library root.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      folderId: z.string(),
+      parentId: z.string().nullable(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('clip-library.folder-move', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_library_delete_folder',
+  {
+    description: 'Delete a library folder and all clips and subfolders it contains.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      folderId: z.string(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('clip-library.folder-delete', args, true));
     } catch (error) {
       return failure(error);
     }

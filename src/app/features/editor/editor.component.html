@@ -387,6 +387,14 @@
               <button
                 type="button"
                 role="menuitem"
+                [attr.aria-checked]="clipLibraryVisible"
+                (click)="closeMenu(); toggleClipLibrary()"
+              >
+                {{ 'library.toggle' | translate }}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
                 [disabled]="!!editingClipId || (!selectedObjectIds.length && selected?.kind !== 'group')"
                 (click)="closeMenu(); createAnimatedClipFromSelection()"
               >
@@ -408,6 +416,26 @@
                 (click)="closeMenu(); importAnimatedClip()"
               >
                 {{ 'clips.import' | translate }}
+              </button>
+              <hr *ngIf="isDesktop" />
+              <div *ngIf="isDesktop" class="menu-section-label">
+                {{ 'library.settingsSection' | translate }}
+              </div>
+              <button
+                *ngIf="isDesktop"
+                type="button"
+                role="menuitem"
+                (click)="closeMenu(); chooseClipLibraryFolder()"
+              >
+                {{ 'library.chooseFolder' | translate }}
+              </button>
+              <button
+                *ngIf="isDesktop"
+                type="button"
+                role="menuitem"
+                (click)="closeMenu(); openClipLibraryFolder()"
+              >
+                {{ 'library.openFolder' | translate }}
               </button>
               <hr />
               <button
@@ -837,7 +865,11 @@
       </span>
     </div>
   </header>
-  <main class="workspace">
+  <main
+    class="workspace"
+    [class.library-open]="clipLibraryVisible"
+    [style.--library-width.px]="clipLibraryWidth"
+  >
     <lae-layers-panel
       data-tutorial-target="layers"
       [objects]="project.objects"
@@ -856,7 +888,22 @@
       (contextActionRequested)="handleLayerContextAction($event)"
       (enterGroupRequested)="enterGroup($event)"
     />
-    <section class="stage-area">
+    <lae-clip-library-panel
+      *ngIf="clipLibraryVisible"
+      [libraryPanelWidth]="clipLibraryWidth"
+      [hasSelection]="selectedObjectIds.length > 0"
+      [canAddComposition]="!editingClipId && project.objects.length > 0"
+      [compositionName]="project.name"
+      [selectionName]="librarySelectionName"
+      (widthChange)="setClipLibraryWidth($event)"
+      (addComposition)="addCompositionToClipLibrary($event)"
+      (addSelection)="addSelectionToClipLibrary($event)"
+      (importClip)="importClipToLibrary()"
+      (insert)="insertLibraryClip($event)"
+      (exportClip)="exportLibraryClip($event)"
+      (close)="toggleClipLibrary()"
+    />
+    <section class="stage-area" (dragover)="allowLibraryDrop($event)" (drop)="dropLibraryClip($event)">
       <div class="stage-head">
         <span>{{ 'common.scene' | translate }} · {{ project.width }} × {{ project.height }}</span>
         <div

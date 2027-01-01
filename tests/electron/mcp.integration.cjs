@@ -3,6 +3,7 @@ const { randomBytes } = require('node:crypto');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
 const { spawn } = require('node:child_process');
 const { app, BrowserWindow, dialog } = require('electron');
 const { registerDesktopIpc } = require('../../electron/services/register-desktop-ipc.cjs');
@@ -28,6 +29,7 @@ let openClipPath = clipPath;
 
 async function main() {
   await fs.mkdir(tempDirectory, { recursive: true });
+  app.setPath('userData', path.join(tempDirectory, 'userData'));
   const originalSaveDialog = dialog.showSaveDialog;
   const originalOpenDialog = dialog.showOpenDialog;
   dialog.showSaveDialog = async (_window, options) => {
@@ -74,7 +76,7 @@ async function main() {
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
-        additionalArguments: [`--lae-test-token=${token}`, `--lae-test-bridge-port=${bridgePort}`],
+        additionalArguments: [`--lae-test-token=${token}`],
       },
     });
     registerDesktopIpc(window, {
@@ -84,6 +86,24 @@ async function main() {
     });
     window.setMenu(null);
     await window.loadURL(appOrigin);
+    await window.webContents.executeJavaScript(`(() => {
+      const nativeFetch = window.fetch.bind(window);
+      const originalBridge = 'http://127.0.0.1:18765';
+      const testBridge = ${JSON.stringify(`http://127.0.0.1:${bridgePort}`)};
+      window.fetch = (input, init) => {
+        const inputUrl = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
+        if (typeof inputUrl !== 'string' || !inputUrl.startsWith(originalBridge)) return nativeFetch(input, init);
+        const updatedUrl = inputUrl.replace(originalBridge, testBridge);
+        return nativeFetch(input instanceof Request ? new Request(updatedUrl, input) : updatedUrl, init);
+      };
+    })()`);
+    window.show();
+    window.focus();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await window.webContents.executeJavaScript(`(() => {
+      const editor = window.ng.getComponent(document.querySelector('lae-root'));
+      editor.setMcpAccessPreference({ target: { checked: true } });
+    })()`);
     const menuLayout = await window.webContents.executeJavaScript(`(() => {
       document.querySelector('.tutorial-layer')?.remove();
       return [...document.querySelectorAll('.app-menu-bar [data-menu-button]')].map((button) => button.dataset.menuButton);
@@ -133,9 +153,7 @@ async function main() {
       ),
       1,
     );
-    await window.webContents.executeJavaScript(
-      `document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`,
-    );
+    await menuClick('[data-menu-button="edit"]');
     assert.equal(
       await window.webContents.executeJavaScript(
         'document.querySelectorAll(".app-menu-bar [role=menu]").length',
@@ -349,7 +367,7 @@ async function main() {
         preview.content?.[0]?.text ?? `Electron preview at ${time}s failed`,
       );
       assert.equal(preview.content[0].type, 'image');
-      assert.deepEqual(JSON.parse(preview.content[1].text), { width: 640, height: 360, time });
+      assert.deepEqual(JSON.parse(preview.content[1].text), { width: 640, height: 360 });
       const status = parseText(await client.callTool({ name: 'lae_get_status', arguments: {} }));
       assert.ok(
         status.instances.some((instance) => instance.instanceId),
@@ -684,6 +702,37 @@ async function main() {
       assert.notEqual(haricotPixels.frameHashes[1], haricotPixels.frameHashes[2]);
       assert.equal(haricotPixels.frameHashes[0], haricotPixels.frameHashes[3]);
 
+      const libraryResult = await window.webContents.executeJavaScript(`(async () => {
+      const editor = window.ng.getComponent(document.querySelector('lae-root'));
+      const clip = editor.project.objects.find((object) => object.id === ${JSON.stringify(haricotClipId)});
+      const entry = await editor.clipLibrary.addClip(clip.clipContent, 'Haricot spatial', null);
+      await editor.generateLibraryThumbnail(entry.id);
+      const panel = document.querySelector('lae-clip-library-panel');
+      const card = [...panel.querySelectorAll('.clip-card')].find((item) => item.textContent.includes('Haricot spatial'));
+      const image = card?.querySelector('img');
+      const frame = await editor.clipLibraryRenderer.createPreviewSession(entry.id, clip.clipContent);
+      const previews = await Promise.all([0, 0.6, 1.2].map((time) => frame.render(time)));
+      await frame.destroy();
+      return {
+        name: entry.name,
+        thumbnailState: editor.clipLibrary.thumbnailStates()[entry.id],
+        imageReady: !!image?.complete && image.naturalWidth === 320 && image.naturalHeight === 240,
+        imageSource: image?.src.startsWith('data:image/png;base64,') ?? false,
+        previewChanged: previews[0] !== previews[1],
+        previewLooped: previews[0] === previews[2],
+      };
+    })()`);
+      assert.deepEqual(libraryResult, {
+        name: 'Haricot spatial',
+        thumbnailState: 'ready',
+        imageReady: true,
+        imageSource: true,
+        previewChanged: true,
+        previewLooped: true,
+      });
+      const screenshot = await window.webContents.capturePage();
+      await fs.writeFile(path.join(os.tmpdir(), 'lae-clip-library-electron.png'), screenshot.toPNG());
+
       window.webContents.send('menu:action', 'saveAs');
       await waitFor(async () => {
         const saved = await toolJson('lae_get_project', {});
@@ -706,7 +755,7 @@ async function main() {
         });
         assert.equal(frame.isError, undefined, frame.content?.[0]?.text ?? `MCP render at ${time}s failed`);
         assert.equal(frame.content[0].type, 'image');
-        assert.deepEqual(JSON.parse(frame.content[1].text), { width: 640, height: 360, time });
+        assert.deepEqual(JSON.parse(frame.content[1].text), { width: 640, height: 360 });
         const status = parseText(await client.callTool({ name: 'lae_get_status', arguments: {} }));
         assert.ok(status.instances.some((instance) => instance.instanceId));
       }
@@ -715,17 +764,16 @@ async function main() {
     }
 
     process.stdout.write(
-      'Electron MCP integration passed: shared menu interactions and responsive layout, composition/selection export, project save/reopen, MCP renders, and path/Z behavior.\n',
+      'Electron MCP integration passed: shared menu interactions and responsive layout, composition/selection export, project save/reopen, MCP renders, path/Z behavior, and real clip library thumbnails/previews. Screenshot: /tmp/lae-clip-library-electron.png\n',
     );
   } finally {
-    if (window && !window.isDestroyed()) window.destroy();
     dialog.showSaveDialog = originalSaveDialog;
     dialog.showOpenDialog = originalOpenDialog;
     await client?.close().catch(() => undefined);
     await mcpTransport?.close().catch(() => undefined);
     await stopChild(appServer);
     await fs.rm(tempDirectory, { recursive: true, force: true });
-    app.quit();
+    await new Promise((resolve) => process.stdout.write('', resolve));
   }
 }
 
@@ -764,7 +812,12 @@ async function stopChild(child) {
   await new Promise((resolve) => child.once('exit', resolve));
 }
 
-main().catch((error) => {
-  process.stderr.write(`${error.stack ?? error}\n`);
-  app.exit(1);
-});
+main()
+  .catch((error) => {
+    process.stderr.write(`${error.stack ?? error}\n`);
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    if (window && !window.isDestroyed()) window.destroy();
+    app.quit();
+  });

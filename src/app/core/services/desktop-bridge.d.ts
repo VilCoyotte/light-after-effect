@@ -1,6 +1,25 @@
 export type DesktopAppLanguage = 'en' | 'fr' | 'es';
+import type {
+  ClipLibraryEntry,
+  ClipLibraryFolder,
+  ClipLibrarySnapshot,
+  ClipLibraryWrite,
+} from '../models/clip-library';
 
 export interface DesktopBridge {
+  clipLibraryList(): Promise<ClipLibrarySnapshot>;
+  clipLibraryReadClip(id: string): Promise<string>;
+  clipLibraryWriteClip(write: ClipLibraryWrite): Promise<ClipLibraryEntry>;
+  clipLibraryMoveClip(id: string, folderId: string | null): Promise<void>;
+  clipLibraryDeleteClip(id: string): Promise<void>;
+  clipLibraryCreateFolder(folder: ClipLibraryFolder): Promise<void>;
+  clipLibraryRenameFolder(id: string, name: string): Promise<void>;
+  clipLibraryMoveFolder(id: string, parentId: string | null): Promise<void>;
+  clipLibraryDeleteFolder(id: string): Promise<void>;
+  clipLibraryReadThumbnail(id: string): Promise<string | null>;
+  clipLibraryWriteThumbnail(id: string, dataUrl: string): Promise<void>;
+  clipLibraryChooseRoot(): Promise<string | null>;
+  clipLibraryOpenRoot(): Promise<void>;
   getSystemLanguages(): Promise<string[]>;
   getPerformanceInfo(): Promise<{
     electronVersion: string;
