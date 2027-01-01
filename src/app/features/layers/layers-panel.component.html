@@ -155,6 +155,13 @@
     <button *ngIf="menu.object.kind === 'group'" role="menuitem" (click)="chooseContextAction('dissolve')">
       {{ 'layers.ungroupSelection' | translate }}
     </button>
+    <button
+      *ngIf="(menu.object.kind === 'group' && !menu.object.clipContent) || selectedIds.length > 1"
+      role="menuitem"
+      (click)="chooseContextAction('create-clip')"
+    >
+      {{ 'clips.create' | translate }}
+    </button>
     <button *ngIf="menu.object.parentId" role="menuitem" (click)="chooseContextAction('remove-from-group')">
       {{ 'common.ungroupFrom' | translate }}
     </button>

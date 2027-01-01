@@ -10,6 +10,7 @@ let testWindow;
 const saveChoices = [];
 const openChoices = [];
 const suggestedNames = [];
+const saveDialogOptions = [];
 
 async function main() {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'lae-electron-project-save-'));
@@ -17,6 +18,7 @@ async function main() {
   const originalOpenDialog = dialog.showOpenDialog;
   dialog.showSaveDialog = async (_window, options) => {
     suggestedNames.push(options.defaultPath);
+    saveDialogOptions.push(options);
     return saveChoices.shift() ?? { canceled: true };
   };
   dialog.showOpenDialog = async () => openChoices.shift() ?? { canceled: true, filePaths: [] };
@@ -36,6 +38,14 @@ async function main() {
     await testWindow.loadURL('data:text/html,<html><body>LAE project IPC integration</body></html>');
     assert.equal(
       await testWindow.webContents.executeJavaScript('typeof window.lae.saveProjectAs'),
+      'function',
+    );
+    assert.equal(
+      await testWindow.webContents.executeJavaScript('typeof window.lae.saveAnimatedClipAs'),
+      'function',
+    );
+    assert.equal(
+      await testWindow.webContents.executeJavaScript('typeof window.lae.openAnimatedClip'),
       'function',
     );
 
@@ -107,8 +117,81 @@ async function main() {
       'Systeme-solaire-v2.json',
       'Systeme-solaire.json',
     ]);
+
+    const clipFile = JSON.stringify({
+      format: 'laeclip',
+      version: 1,
+      clip: {
+        version: 1,
+        name: 'Haricot spatial',
+        width: 320,
+        height: 240,
+        duration: 2,
+        objects: [
+          {
+            id: 'flame-resource',
+            kind: 'image',
+            name: 'Flamme intégrée',
+            x: 10,
+            y: 20,
+            width: 32,
+            height: 32,
+            scaleX: 1,
+            scaleY: 1,
+            rotation: 0,
+            opacity: 1,
+            color: '#ffffff',
+            text: '',
+            visible: true,
+            locked: false,
+            src: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+          },
+        ],
+        actions: [
+          {
+            id: 'flame-pulse',
+            target: 'flame-resource',
+            kind: 'pulse',
+            start: 0,
+            duration: 2,
+            from: [0.02],
+            to: [0.08],
+            ease: 'linear',
+          },
+        ],
+      },
+    });
+    const clipPath = path.join(directory, 'Haricot spatial.laeclip');
+    saveChoices.push({ canceled: false, filePath: clipPath });
+    const clipSave = await testWindow.webContents.executeJavaScript(
+      `window.lae.saveAnimatedClipAs(${JSON.stringify(clipFile)}, ${JSON.stringify('Haricot spatial.laeclip')})`,
+    );
+    assert.deepEqual(clipSave, { status: 'saved', fileName: 'Haricot spatial.laeclip' });
+    assert.equal(suggestedNames.at(-1), 'Haricot spatial.laeclip');
+    assert.deepEqual(saveDialogOptions.at(-1).filters[0].extensions, ['laeclip']);
+    assert.equal(await fs.readFile(clipPath, 'utf8'), clipFile);
+
+    openChoices.push({ canceled: false, filePaths: [clipPath] });
+    const reopenedClip = await testWindow.webContents.executeJavaScript('window.lae.openAnimatedClip()');
+    assert.equal(reopenedClip.status, 'opened');
+    assert.equal(reopenedClip.fileName, 'Haricot spatial.laeclip');
+    const reopenedClipData = JSON.parse(reopenedClip.json);
+    assert.equal(
+      reopenedClipData.clip.objects[0].src,
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+    );
+    assert.equal(reopenedClipData.clip.actions[0].kind, 'pulse');
+    assert.equal(reopenedClipData.clip.actions[0].target, reopenedClipData.clip.objects[0].id);
+
+    saveChoices.push({ canceled: true });
+    assert.deepEqual(
+      await testWindow.webContents.executeJavaScript(
+        `window.lae.saveAnimatedClipAs(${JSON.stringify(clipFile)}, ${JSON.stringify('Canceled.laeclip')})`,
+      ),
+      { status: 'cancelled' },
+    );
     console.log(
-      'Electron IPC project-save integration passed with real IPC and filesystem; native picker selection was stubbed.',
+      'Electron IPC project and animated-clip file integration passed with real IPC and filesystem; native picker selection was stubbed.',
     );
   } finally {
     if (testWindow && !testWindow.isDestroyed()) testWindow.destroy();

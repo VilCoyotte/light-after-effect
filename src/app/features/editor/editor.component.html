@@ -109,6 +109,30 @@
       >
         {{ 'common.ungroupFrom' | translate }}
       </button>
+      <button
+        type="button"
+        [title]="'clips.import' | translate"
+        [disabled]="!!editingClipId"
+        (click)="importAnimatedClip()"
+      >
+        {{ 'clips.import' | translate }}
+      </button>
+      <button
+        type="button"
+        [title]="'clips.exportComposition' | translate"
+        [disabled]="!!editingClipId || project.objects.length === 0"
+        (click)="exportCompositionAsAnimatedClip()"
+      >
+        {{ 'clips.exportComposition' | translate }}
+      </button>
+      <button
+        type="button"
+        [title]="'clips.exportSelection' | translate"
+        [disabled]="!!editingClipId || selectedObjectIds.length === 0"
+        (click)="exportSelectionAsAnimatedClip()"
+      >
+        {{ 'clips.exportSelection' | translate }}
+      </button>
       <label class="language-control" [attr.aria-label]="'settings.languageChoice' | translate">
         <span>{{ 'settings.language' | translate }}</span>
         <select [value]="i18n.preference()" (change)="setLanguagePreference($event)">
@@ -343,7 +367,18 @@
           </button>
         </div>
         <nav
-          *ngIf="editingGroupPath.length"
+          *ngIf="editingClipId && editingGroupPath.length"
+          class="group-breadcrumb"
+          aria-label="{{ 'menu.groupContext' | translate }}"
+        >
+          <button type="button" (click)="exitAnimatedClip()">
+            {{ 'common.composition' | translate }}
+          </button>
+          <span aria-hidden="true">›</span>
+          <span class="active">{{ editingGroupPath[editingGroupPath.length - 1]?.name }}</span>
+        </nav>
+        <nav
+          *ngIf="!editingClipId && editingGroupPath.length"
           class="group-breadcrumb"
           aria-label="{{ 'menu.groupContext' | translate }}"
         >
@@ -540,6 +575,8 @@
       (endTextProgressEdit)="endHistoryTransaction()"
       (lifetimeStartChange)="changeSelectedLifetimeStart($event)"
       (lifetimeEndChange)="changeSelectedLifetimeEnd($event)"
+      (clipDurationChanged)="changeAnimatedClipDuration($event)"
+      (editClipRequested)="enterGroup($event)"
       (lifetimeEndLinkChange)="setSelectedLifetimeEndLinked($event)"
       (positionChanged)="updatePosition($event)"
       (removeObject)="remove($event)"

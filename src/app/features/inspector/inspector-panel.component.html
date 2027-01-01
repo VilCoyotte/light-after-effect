@@ -318,6 +318,20 @@
             | translate: { count: directMemberCount(object) }
         }}
       </div>
+      <div class="property-section" *ngIf="object.clipContent as clip">
+        <label for="clip-duration">{{ 'clips.duration' | translate }}</label>
+        <input
+          id="clip-duration"
+          type="number"
+          min="0.001"
+          step="0.1"
+          [ngModel]="clip.duration"
+          (change)="clipDurationChanged.emit(+$any($event.target).value)"
+        />
+        <button type="button" class="secondary-button" (click)="editClipRequested.emit(object.id)">
+          {{ 'clips.edit' | translate }}
+        </button>
+      </div>
       <div class="property-section object-lifetime-properties">
         <label>{{ 'object.lifetime' | translate }}</label>
         <div class="grid2 compact">

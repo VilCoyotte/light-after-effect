@@ -2,6 +2,23 @@
   "app": {
     "name": "Light After Effect"
   },
+  "clips": {
+    "create": "Create animated clip",
+    "duration": "Clip duration (seconds)",
+    "edit": "Edit clip content",
+    "createRequiresGroup": "Select a group with content to create an animated clip.",
+    "createFailed": "The animated clip could not be created.",
+    "durationFailed": "The clip duration could not be updated.",
+    "import": "Import animated clip…",
+    "export": "Export animated clip…",
+    "exportComposition": "Export composition as animated clip…",
+    "exportSelection": "Export selection as animated clip…",
+    "importFailed": "The animated clip could not be imported.",
+    "exportFailed": "The animated clip could not be exported.",
+    "cannotUngroup": "An animated clip must remain a single scene object.",
+    "exported": "Animated clip export completed.",
+    "externalDependency": "This group uses a path outside its content. Include the path in the group before creating the clip."
+  },
   "precision": {
     "tools": "Precision tools",
     "grid": "Grid",

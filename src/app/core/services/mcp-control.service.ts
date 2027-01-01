@@ -94,6 +94,15 @@ export interface McpEditorHost {
   describeMcpGeometry(objectId: string, time?: number): unknown;
   performMcpGeometryOperation(request: McpGeometryOperationRequest): unknown;
   runMcpBatch(commands: unknown[]): unknown;
+  createMcpAnimatedClip(groupId: string): unknown;
+  getMcpAnimatedClip(clipId: string): unknown;
+  updateMcpAnimatedClipDuration(clipId: string, duration: number): unknown;
+  enterMcpAnimatedClip(clipId: string): unknown;
+  exitMcpAnimatedClip(): unknown;
+  importMcpAnimatedClip(): Promise<unknown>;
+  exportMcpAnimatedClip(clipId: string): Promise<unknown>;
+  exportMcpCompositionAsClip(): Promise<unknown>;
+  exportMcpSelectionAsClip(objectIds?: string[]): Promise<unknown>;
   renderMcpFrame(
     time: number,
     maxWidth: number,
@@ -213,6 +222,39 @@ export class McpControlService {
       case 'project.example':
         assertWrite(host, params);
         return host.loadMcpExample();
+      case 'clips.create':
+        assertWrite(host, params);
+        return host.createMcpAnimatedClip(requiredString(params, 'groupId'));
+      case 'clips.get':
+        return host.getMcpAnimatedClip(requiredString(params, 'clipId'));
+      case 'clips.update':
+        assertWrite(host, params);
+        return host.updateMcpAnimatedClipDuration(
+          requiredString(params, 'clipId'),
+          requiredNumber(params, 'duration'),
+        );
+      case 'clips.enter':
+        assertWrite(host, params);
+        return host.enterMcpAnimatedClip(requiredString(params, 'clipId'));
+      case 'clips.exit':
+        assertWrite(host, params);
+        return host.exitMcpAnimatedClip();
+      case 'clips.import':
+        assertWrite(host, params);
+        return host.importMcpAnimatedClip();
+      case 'clips.export':
+        assertWrite(host, params);
+        return host.exportMcpAnimatedClip(requiredString(params, 'clipId'));
+      case 'clips.export-composition':
+        assertWrite(host, params);
+        return host.exportMcpCompositionAsClip();
+      case 'clips.export-selection': {
+        assertWrite(host, params);
+        const objectIds = params['objectIds'];
+        if (objectIds !== undefined && (!Array.isArray(objectIds) || objectIds.some((id) => typeof id !== 'string')))
+          throw codedError('LAE_INVALID_ARGUMENT', 'objectIds must be an array of strings.');
+        return host.exportMcpSelectionAsClip(objectIds as string[] | undefined);
+      }
       case 'export.start':
         assertWrite(host, params);
         return host.startMcpVideoExport(parseVideoExportRequest(params));
@@ -228,21 +270,23 @@ export class McpControlService {
           projectId: host.projectSessionId,
           revision: host.projectRevision,
           time,
-          objects: evaluateScene(host.project, time).map((object) => ({
-            id: object.id,
-            name: object.name,
-            kind: object.kind,
-            visible: object.visible,
-            x: object.x,
-            y: object.y,
-            width: object.width,
-            height: object.height,
-            rotation: object.rotation,
-            scaleX: object.scaleX,
-            scaleY: object.scaleY,
-            opacity: object.opacity,
-            zIndex: object.zIndex ?? 0,
-          })),
+          objects: evaluateScene(host.project, time)
+            .filter((object) => !object.id.includes('::'))
+            .map((object) => ({
+              id: object.id,
+              name: object.name,
+              kind: object.kind,
+              visible: object.visible,
+              x: object.x,
+              y: object.y,
+              width: object.width,
+              height: object.height,
+              rotation: object.rotation,
+              scaleX: object.scaleX,
+              scaleY: object.scaleY,
+              opacity: object.opacity,
+              zIndex: object.zIndex ?? 0,
+            })),
         };
       }
       case 'objects.list': {

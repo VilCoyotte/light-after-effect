@@ -22,6 +22,19 @@ export interface DesktopBridge {
     | { status: 'cancelled' }
     | { status: 'error'; reason: 'permission' | 'destination-lost' | 'write-failed' }
   >;
+  openAnimatedClip(): Promise<
+    | { status: 'opened'; json: string; fileName: string }
+    | { status: 'cancelled' }
+    | { status: 'error'; reason: 'permission' | 'write-failed' }
+  >;
+  saveAnimatedClipAs(
+    json: string,
+    suggestedFileName: string,
+  ): Promise<
+    | { status: 'saved'; fileName: string }
+    | { status: 'cancelled' }
+    | { status: 'error'; reason: 'permission' | 'write-failed' }
+  >;
   saveProject(destinationId: string, json: string): Promise<DesktopProjectSaveResult>;
   saveProjectAs(json: string, suggestedFileName: string): Promise<DesktopProjectSaveResult>;
   exportPng(frames: string[], fps: number): Promise<unknown>;

@@ -509,6 +509,61 @@ test('MCP writes and output previews synchronize with the running Angular applic
     grouped.selectedObjectIds[0],
   );
 
+  projectRevision = await toolJson('lae_get_project', {});
+  await toolJson('lae_create_animation', {
+    expectedRevision: projectRevision.revision,
+    objectId: firstShape.id,
+    kind: 'rotate',
+    start: 0,
+    duration: 2,
+    keyframes: [
+      { time: 0, value: [0] },
+      { time: 2, value: [90] },
+    ],
+  });
+  projectRevision = await toolJson('lae_get_project', {});
+  const clip = await toolJson('lae_create_clip', {
+    expectedRevision: projectRevision.revision,
+    groupId: grouped.selectedObjectIds[0],
+  });
+  assert.equal(clip.objectCount, 2);
+  assert.equal(clip.animationCount, 1);
+  const clipContents = await toolJson('lae_get_clip', { clipId: clip.clipId });
+  assert.equal(clipContents.duration, 2);
+  assert.equal(clipContents.actions.length, 1);
+  projectRevision = await toolJson('lae_get_project', {});
+  await toolJson('lae_update_clip', {
+    expectedRevision: projectRevision.revision,
+    clipId: clip.clipId,
+    duration: 3,
+  });
+  projectRevision = await toolJson('lae_get_project', {});
+  await toolJson('lae_create_animation', {
+    expectedRevision: projectRevision.revision,
+    objectId: clip.clipId,
+    kind: 'move',
+    start: 0,
+    duration: 1,
+    keyframes: [
+      { time: 0, value: [0, 0] },
+      { time: 1, value: [25, 0] },
+    ],
+  });
+  projectRevision = await toolJson('lae_get_project', {});
+  await toolJson('lae_enter_clip', { expectedRevision: projectRevision.revision, clipId: clip.clipId });
+  const internalObject = await toolJson('lae_get_object', { objectId: firstShape.id, time: 1 });
+  assert.equal(internalObject.evaluated.rotation, 45);
+  projectRevision = await toolJson('lae_get_project', {});
+  await toolJson('lae_update_object', {
+    expectedRevision: projectRevision.revision,
+    objectId: firstShape.id,
+    changes: { x: 42 },
+  });
+  projectRevision = await toolJson('lae_get_project', {});
+  await toolJson('lae_exit_clip', { expectedRevision: projectRevision.revision });
+  assert.equal((await toolJson('lae_get_clip', { clipId: clip.clipId })).objects[0].x, 42);
+  assert.equal((await toolJson('lae_get_object', { objectId: clip.clipId })).animations.length, 1);
+
   assert.equal((await toolJson('lae_set_playback', { state: 'play' })).playing, true);
   await waitForPage(() =>
     page.evaluate("document.querySelector('lae-timeline-panel .play')?.textContent.trim() === 'Ⅱ'"),
@@ -585,6 +640,15 @@ test('MCP writes and output previews synchronize with the running Angular applic
   assert.equal(
     (await toolJson('lae_get_object', { objectId: orbitLabelId, time: 5 })).base.textPathTargetId,
     pathBatch.created.find((item) => item.alias === 'orbit-support').id,
+  );
+  const reopenedClip = await toolJson('lae_get_clip', { clipId: clip.clipId });
+  assert.equal(reopenedClip.duration, 3);
+  assert.equal(reopenedClip.objects[0].x, 42);
+  assert.equal(
+    (await toolJson('lae_get_object', { objectId: clip.clipId })).animations.some(
+      (action) => action.kind === 'move',
+    ),
+    true,
   );
   await toolJson('lae_create_project', { name: 'MCP Save Destination Reset', width: 800, height: 600 });
   const newProjectSave = await toolJson('lae_save_project', {});

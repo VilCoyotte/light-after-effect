@@ -14,6 +14,7 @@
     "format:check": "prettier --check .",
     "test": "node scripts/check-translations.cjs && bash scripts/test-model.sh",
     "test:regression": "npm test && node tests/e2e/animations.e2e.mjs",
+    "test:e2e:clip-firefox": "node tests/e2e/clips-firefox.e2e.mjs",
     "test:translations": "node scripts/check-translations.cjs",
     "build:mcp": "tsc -p tsconfig.mcp.json",
     "mcp": "node dist/mcp/server.mjs",

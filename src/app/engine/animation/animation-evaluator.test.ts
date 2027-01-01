@@ -1014,7 +1014,7 @@ test('version 1 movement actions migrate to linear position keyframes', () => {
   legacy['actions'] = [actions[moveIndex]];
   const migrated = parseProjectData(legacy);
   const movement = migrated.actions.find((action) => action.id === 'legacy-move');
-  assert.equal(migrated.version, 4);
+  assert.equal(migrated.version, 5);
   assert.ok(movement?.kind === 'move');
   assert.equal(movement.locked, false);
   assert.deepEqual(
@@ -1338,7 +1338,7 @@ test('geometry point tracks interpolate independently and compose with global ro
 
 test('version 2 geometry tuples migrate to stable point identifiers', () => {
   const project = createDemoProject();
-  project.version = 2 as 4;
+  project.version = 2 as 5;
   project.objects[0]!.kind = 'line';
   project.objects[0]!.width = 100;
   project.objects[0]!.height = 20;
@@ -1347,7 +1347,7 @@ test('version 2 geometry tuples migrate to stable point identifiers', () => {
     [100, 20],
   ] as unknown as (typeof project.objects)[number]['geometryPoints'];
   const loaded = parseProjectData(JSON.parse(JSON.stringify(project)) as unknown);
-  assert.equal(loaded.version, 4);
+  assert.equal(loaded.version, 5);
   assert.deepEqual(
     loaded.objects[0]?.geometryPoints?.map(({ x, y }) => [x, y]),
     [

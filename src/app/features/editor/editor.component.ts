@@ -15,6 +15,7 @@ import type {
   AnimationAction,
   AnimationKeyframe,
   AnimationKind,
+  AnimatedClipContent,
   EasingKind,
   GeometryPoint,
   KeyframedAnimationAction,
@@ -29,6 +30,14 @@ import type {
 } from '../../core/models/project.model';
 import { DEFAULT_TEXT_ANIMATION_SETTINGS } from '../../core/models/project.model';
 import { createDemoProject, createShowcaseProject } from '../../core/models/demo-project';
+import {
+  createAnimatedClipContentFromProject,
+  createAnimatedClipFromGroup,
+  parseAnimatedClipFile,
+  remapAnimatedClipIds,
+  serializeAnimatedClipFile,
+  updateAnimatedClipDuration,
+} from '../../core/models/animated-clip';
 import { TutorialOverlayComponent } from '../tutorial/tutorial-overlay.component';
 import { TutorialService } from '../tutorial/tutorial.service';
 import {
@@ -262,6 +271,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   selectedObjectIds: string[] = ['title'];
   expandedGroupIds: string[] = [];
   editingGroupId: string | null = null;
+  editingClipId: string | null = null;
+  private clipEditingContext: { clipId: string; mainProjectSnapshot: string; mainTime: number } | null = null;
   groupRotationValue = 0;
   groupScaleValue = 100;
   get selectedId(): string | null {
@@ -271,6 +282,20 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     return this.time;
   }
   get editingGroupPath(): SceneObject[] {
+    if (this.editingClipId && this.clipEditingContext) {
+      const mainProject = JSON.parse(this.clipEditingContext.mainProjectSnapshot) as Project;
+      const clip = mainProject.objects.find((object) => object.id === this.editingClipId);
+      const path: SceneObject[] = [];
+      const byId = new Map(mainProject.objects.map((object) => [object.id, object]));
+      let current = clip;
+      const visited = new Set<string>();
+      while (current?.kind === 'group' && !visited.has(current.id)) {
+        path.unshift(current);
+        visited.add(current.id);
+        current = current.parentId ? byId.get(current.parentId) : undefined;
+      }
+      return path;
+    }
     const byId = new Map(this.project.objects.map((object) => [object.id, object]));
     const path: SceneObject[] = [];
     let current = this.editingGroupId ? byId.get(this.editingGroupId) : undefined;
@@ -1283,8 +1308,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     return this.pivotEditing ? false : (this.selected?.pivotLocked ?? true);
   }
   get hasRenderableObjects(): boolean {
-    return this.project.objects.some(
-      (object) => object.kind !== 'empty' && object.kind !== 'group' && object.visible,
+    return evaluateScene(this.project, this.time).some(
+      (object) => object.kind !== 'empty' && object.kind !== 'group' && object.visible && object.opacity > 0,
     );
   }
   get drawingTool(): DrawingTool | null {
@@ -1544,6 +1569,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
             return;
           }
         }
+        if (event.key === 'Escape' && this.editingClipId) {
+          event.preventDefault();
+          this.exitAnimatedClip();
+          return;
+        }
         if (event.key === 'Escape' && this.editingGroupId) {
           event.preventDefault();
           const current = this.project.objects.find((object) => object.id === this.editingGroupId);
@@ -1719,7 +1749,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.renderer.setSelectionMarquee(undefined);
     if (this.transactionSnapshot) {
       const snapshot = this.transactionSnapshot;
-      this.project = JSON.parse(snapshot) as Project;
+      if (this.clipEditingContext) this.restoreHistory(snapshot, this.transactionSelectionSnapshot);
+      else this.project = JSON.parse(snapshot) as Project;
       this.selectedObjectIds = this.transactionSelectionSnapshot.filter((id) =>
         this.project.objects.some((object) => object.id === id),
       );
@@ -1770,7 +1801,30 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
 
   private restoreHistory(snapshot: string, selectionIds: readonly string[] = []): void {
     this.projectRevision += 1;
-    this.project = JSON.parse(snapshot) as Project;
+    const restoredProject = JSON.parse(snapshot) as Project;
+    if (this.clipEditingContext) {
+      this.clipEditingContext.mainProjectSnapshot = snapshot;
+      const clip = restoredProject.objects.find((object) => object.id === this.clipEditingContext?.clipId);
+      if (clip?.clipContent) {
+        this.project = {
+          version: 5,
+          name: clip.name,
+          width: restoredProject.width,
+          height: restoredProject.height,
+          fps: restoredProject.fps,
+          duration: clip.clipContent.duration,
+          backgroundColor: restoredProject.backgroundColor ?? null,
+          objects: structuredClone(clip.clipContent.objects),
+          actions: structuredClone(clip.clipContent.actions),
+        };
+      } else {
+        this.clipEditingContext = null;
+        this.editingClipId = null;
+        this.project = restoredProject;
+      }
+    } else {
+      this.project = restoredProject;
+    }
     this.selectedObjectIds = selectionIds.filter((id) =>
       this.project.objects.some((object) => object.id === id),
     );
@@ -1795,6 +1849,30 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   private serializeProject(): string {
+    if (this.clipEditingContext) {
+      const mainProject = JSON.parse(this.clipEditingContext.mainProjectSnapshot) as Project;
+      const clipId = this.clipEditingContext.clipId;
+      mainProject.objects = mainProject.objects.map((object) =>
+        object.id === clipId && object.clipContent
+          ? {
+              ...object,
+              name: this.project.name,
+              width: this.project.width,
+              height: this.project.height,
+              clipContent: {
+                ...object.clipContent,
+                name: this.project.name,
+                width: this.project.width,
+                height: this.project.height,
+                duration: this.project.duration,
+                objects: this.project.objects,
+                actions: this.project.actions,
+              },
+            }
+          : object,
+      );
+      return JSON.stringify(mainProject);
+    }
     return JSON.stringify(this.project);
   }
 
@@ -3588,6 +3666,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private canvasSelectionTarget(hit: SceneObject): SceneObject | undefined {
     const byId = new Map(this.project.objects.map((object) => [object.id, object]));
     let target = byId.get(hit.id);
+    if (!target && hit.id.includes('::')) target = byId.get(hit.id.slice(0, hit.id.indexOf('::')));
     if (!target) return undefined;
     if (this.editingGroupId) {
       const visited = new Set<string>();
@@ -3666,12 +3745,67 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   enterGroup(id: string): void {
     const group = this.project.objects.find((object) => object.id === id && object.kind === 'group');
     if (!group) return;
+    if (group.clipContent) {
+      this.enterAnimatedClip(group);
+      return;
+    }
     this.editingGroupId = group.id;
     if (!this.expandedGroupIds.includes(group.id)) this.expandedGroupIds.push(group.id);
     this.setObjectSelection([]);
     this.selectedActionId = null;
     this.selectedKeyframeId = null;
     this.renderer.setEditingGroup(group.id);
+    this.render();
+    this.changeDetector.detectChanges();
+  }
+
+  private enterAnimatedClip(group: SceneObject): void {
+    if (!group.clipContent || this.clipEditingContext) return;
+    const mainProjectSnapshot = this.serializeProject();
+    this.clipEditingContext = { clipId: group.id, mainProjectSnapshot, mainTime: this.time };
+    this.editingClipId = group.id;
+    this.project = {
+      version: 5,
+      name: group.name,
+      width: group.clipContent.width,
+      height: group.clipContent.height,
+      fps: this.project.fps,
+      duration: group.clipContent.duration,
+      backgroundColor: this.project.backgroundColor ?? null,
+      objects: structuredClone(group.clipContent.objects),
+      actions: structuredClone(group.clipContent.actions),
+    };
+    this.time = 0;
+    this.playing = false;
+    this.editingGroupId = null;
+    this.selectedObjectIds = [];
+    this.selectedActionId = null;
+    this.selectedKeyframeId = null;
+    this.historySnapshot = mainProjectSnapshot;
+    this.historySelectionSnapshot = [];
+    this.renderer.setEditingGroup(null);
+    this.fit();
+    this.render();
+    this.changeDetector.detectChanges();
+  }
+
+  exitAnimatedClip(): void {
+    const context = this.clipEditingContext;
+    if (!context) return;
+    const snapshot = this.serializeProject();
+    this.project = JSON.parse(snapshot) as Project;
+    this.clipEditingContext = null;
+    this.editingClipId = null;
+    this.time = Math.min(context.mainTime, this.project.duration);
+    this.playing = false;
+    this.editingGroupId = null;
+    this.selectedObjectIds = [context.clipId];
+    this.selectedActionId = null;
+    this.selectedKeyframeId = null;
+    this.historySnapshot = snapshot;
+    this.historySelectionSnapshot = [...this.selectedObjectIds];
+    this.renderer.setEditingGroup(null);
+    this.fit();
     this.render();
     this.changeDetector.detectChanges();
   }
@@ -3693,10 +3827,183 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.changed();
   }
 
-  handleLayerContextAction(action: 'group' | 'dissolve' | 'remove-from-group'): void {
+  handleLayerContextAction(action: 'group' | 'dissolve' | 'remove-from-group' | 'create-clip'): void {
     if (action === 'group') this.groupSelectedObjects();
     else if (action === 'dissolve') this.dissolveSelectedGroup();
-    else this.removeSelectedFromGroup();
+    else if (action === 'remove-from-group') this.removeSelectedFromGroup();
+    else this.createAnimatedClipFromSelection();
+  }
+
+  createAnimatedClipFromSelection(): void {
+    if (this.selectedObjectIds.length > 1) this.groupSelectedObjects();
+    const selected = this.selected;
+    if (!selected || selected.kind !== 'group' || selected.clipContent) {
+      this.animationMessage = this.i18n.translate('clips.createRequiresGroup');
+      this.changeDetector.detectChanges();
+      return;
+    }
+    try {
+      this.beginHistoryTransaction();
+      this.project = createAnimatedClipFromGroup(this.project, selected.id).project;
+      this.animationMessage = null;
+      this.changed();
+      this.endHistoryTransaction();
+    } catch (error) {
+      this.cancelHistoryTransaction();
+      this.animationMessage = this.i18n.translate(
+        error instanceof Error && /external|outside this group/i.test(error.message)
+          ? 'clips.externalDependency'
+          : 'clips.createFailed',
+      );
+      this.changeDetector.detectChanges();
+    }
+  }
+
+  changeAnimatedClipDuration(duration: number): void {
+    const clip = this.selected;
+    if (!clip?.clipContent) return;
+    try {
+      this.beginHistoryTransaction();
+      clip.clipContent = updateAnimatedClipDuration(clip.clipContent, duration);
+      this.changed();
+      this.endHistoryTransaction();
+    } catch {
+      this.cancelHistoryTransaction();
+      this.animationMessage = this.i18n.translate('clips.durationFailed');
+      this.changeDetector.detectChanges();
+    }
+  }
+
+  async importAnimatedClip(): Promise<boolean> {
+    if (this.editingClipId) return false;
+    this.animationMessage = null;
+    try {
+      const file = await this.projectFiles.openAnimatedClipFile();
+      if (!file) return false;
+      const source = parseAnimatedClipFile(JSON.parse(file.json) as unknown).clip;
+      const clipContent = remapAnimatedClipIds(source);
+      await this.renderer.prepareImages({
+        version: 5,
+        name: source.name,
+        width: source.width,
+        height: source.height,
+        fps: this.project.fps,
+        duration: source.duration,
+        backgroundColor: null,
+        objects: clipContent.objects,
+        actions: clipContent.actions,
+      });
+      const siblingObjects = this.project.objects.filter((object) => !object.parentId);
+      const nextStackOrder =
+        siblingObjects.reduce((maximum, object) => Math.max(maximum, object.stackOrder ?? -1), -1) + 1;
+      const imported: SceneObject = {
+        id: crypto.randomUUID(),
+        name: this.uniqueImportedClipName(source.name),
+        kind: 'group',
+        x: this.project.width / 2,
+        y: this.project.height / 2,
+        width: source.width,
+        height: source.height,
+        scaleX: 1,
+        scaleY: 1,
+        rotation: 0,
+        pivotX: 50,
+        pivotY: 50,
+        pivotLocked: true,
+        opacity: 1,
+        color: '#ffffff',
+        text: '',
+        visible: true,
+        locked: false,
+        zIndex: nextStackOrder,
+        stackOrder: nextStackOrder,
+        clipContent: { ...clipContent, name: source.name },
+      };
+      this.beginHistoryTransaction();
+      this.project.objects.push(imported);
+      this.setObjectSelection([imported.id], imported.id);
+      this.changed();
+      this.endHistoryTransaction();
+      return true;
+    } catch {
+      this.animationMessage = this.i18n.translate('clips.importFailed');
+      this.changeDetector.detectChanges();
+      return false;
+    }
+  }
+
+  async exportCompositionAsAnimatedClip(): Promise<boolean> {
+    try {
+      const content = createAnimatedClipContentFromProject(this.project);
+      return await this.saveAnimatedClipContent(content, `${this.project.name}.laeclip`);
+    } catch {
+      this.showClipExportFailure();
+      return false;
+    }
+  }
+
+  async exportSelectionAsAnimatedClip(objectIds = this.selectedObjectIds): Promise<boolean> {
+    try {
+      const selected = objectIds
+        .map((id) => this.project.objects.find((object) => object.id === id))
+        .filter((object): object is SceneObject => !!object);
+      if (selected.length === 1 && selected[0].clipContent) {
+        return await this.saveAnimatedClipContent(
+          selected[0].clipContent,
+          `${selected[0].name}.laeclip`,
+        );
+      }
+      const content = createAnimatedClipContentFromProject(
+        this.project,
+        selected.map((object) => object.id),
+        selected.length === 1 ? selected[0].name : `${this.project.name} selection`,
+      );
+      return await this.saveAnimatedClipContent(content, `${content.name}.laeclip`);
+    } catch {
+      this.showClipExportFailure();
+      return false;
+    }
+  }
+
+  async exportAnimatedClip(clipId = this.selectedId): Promise<boolean> {
+    const clip = this.project.objects.find((object) => object.id === clipId && object.clipContent);
+    if (!clip?.clipContent) {
+      this.showClipExportFailure();
+      return false;
+    }
+    return this.saveAnimatedClipContent(clip.clipContent, `${clip.name}.laeclip`);
+  }
+
+  private async saveAnimatedClipContent(content: AnimatedClipContent, fileName: string): Promise<boolean> {
+    try {
+      const result = await this.projectFiles.saveAnimatedClipFile(
+        serializeAnimatedClipFile(content),
+        fileName,
+      );
+      if (result.status === 'saved' || result.status === 'download-requested') {
+        this.animationMessage = this.i18n.translate('clips.exported');
+        this.changeDetector.detectChanges();
+        return true;
+      }
+      return false;
+    } catch {
+      this.animationMessage = this.i18n.translate('clips.exportFailed');
+      this.changeDetector.detectChanges();
+      return false;
+    }
+  }
+
+  private showClipExportFailure(): void {
+    this.animationMessage = this.i18n.translate('clips.exportFailed');
+    this.changeDetector.detectChanges();
+  }
+
+  private uniqueImportedClipName(name: string): string {
+    const existing = new Set(this.project.objects.map((object) => object.name));
+    if (!existing.has(name)) return name;
+    let index = 2;
+    while (existing.has(`${name} ${index}`)) index += 1;
+    return `${name} ${index}`;
   }
 
   moveMemberIntoGroup(request: { id: string; parentId: string }): void {
@@ -5053,6 +5360,90 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.changed();
   }
 
+  createMcpAnimatedClip(groupId: string): Record<string, unknown> {
+    const group = this.project.objects.find((object) => object.id === groupId && object.kind === 'group');
+    if (!group) throw new Error('Animated clip creation requires an existing group.');
+    this.beginHistoryTransaction();
+    try {
+      this.project = createAnimatedClipFromGroup(this.project, groupId).project;
+      const clip = this.project.objects.find((object) => object.id === groupId)!;
+      this.changed();
+      this.endHistoryTransaction();
+      return {
+        clipId: clip.id,
+        name: clip.name,
+        duration: clip.clipContent?.duration,
+        objectCount: clip.clipContent?.objects.length ?? 0,
+        animationCount: clip.clipContent?.actions.length ?? 0,
+        revision: this.projectRevision,
+      };
+    } catch (error) {
+      this.cancelHistoryTransaction();
+      throw error;
+    }
+  }
+
+  getMcpAnimatedClip(clipId: string): Record<string, unknown> {
+    const clip = this.project.objects.find((object) => object.id === clipId && object.clipContent);
+    if (!clip?.clipContent) throw new Error(`Object ${clipId} is not an animated clip.`);
+    return { clipId, ...structuredClone(clip.clipContent) };
+  }
+
+  updateMcpAnimatedClipDuration(clipId: string, duration: number): Record<string, unknown> {
+    const clip = this.project.objects.find((object) => object.id === clipId && object.clipContent);
+    if (!clip?.clipContent) throw new Error(`Object ${clipId} is not an animated clip.`);
+    this.beginHistoryTransaction();
+    try {
+      clip.clipContent = updateAnimatedClipDuration(clip.clipContent, duration);
+      this.changed();
+      this.endHistoryTransaction();
+      return { clipId, duration, revision: this.projectRevision };
+    } catch (error) {
+      this.cancelHistoryTransaction();
+      throw error;
+    }
+  }
+
+  enterMcpAnimatedClip(clipId: string): Record<string, unknown> {
+    const clip = this.project.objects.find((object) => object.id === clipId && object.clipContent);
+    if (!clip) throw new Error(`Object ${clipId} is not an animated clip.`);
+    this.enterAnimatedClip(clip);
+    return { clipId, duration: this.project.duration, objectCount: this.project.objects.length };
+  }
+
+  exitMcpAnimatedClip(): Record<string, unknown> {
+    const clipId = this.editingClipId;
+    if (!clipId) throw new Error('No animated clip is currently being edited.');
+    this.exitAnimatedClip();
+    return { clipId, revision: this.projectRevision };
+  }
+
+  async importMcpAnimatedClip(): Promise<Record<string, unknown>> {
+    const imported = await this.importAnimatedClip();
+    if (!imported) {
+      if (this.animationMessage) throw new Error(this.animationMessage);
+      return { status: 'cancelled' };
+    }
+    if (!this.selected?.clipContent) throw new Error('Imported animated clip is missing from the project.');
+    return this.getMcpAnimatedClip(this.selected.id);
+  }
+
+  async exportMcpAnimatedClip(clipId: string): Promise<Record<string, unknown>> {
+    const exported = await this.exportAnimatedClip(clipId);
+    return { status: exported ? 'exported' : 'cancelled', clipId };
+  }
+
+  async exportMcpCompositionAsClip(): Promise<Record<string, unknown>> {
+    const exported = await this.exportCompositionAsAnimatedClip();
+    return { status: exported ? 'exported' : 'cancelled', name: this.project.name };
+  }
+
+  async exportMcpSelectionAsClip(objectIds?: string[]): Promise<Record<string, unknown>> {
+    const ids = objectIds ?? this.selectedObjectIds;
+    const exported = await this.exportSelectionAsAnimatedClip(ids);
+    return { status: exported ? 'exported' : 'cancelled', objectIds: ids };
+  }
+
   createMcpObject(request: McpCreateObjectRequest): SceneObject {
     if (request.kind === 'image') throw new Error('Image objects require image data; use lae_import_image.');
     if (
@@ -5836,7 +6227,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     }
     const projectId = this.projectSessionId;
     const projectSnapshot = this.serializeProject();
-    const project = structuredClone(this.project);
+    const project = JSON.parse(projectSnapshot) as Project;
     const destination = this.projectFileDestination;
     let result: ProjectFileSaveResult;
     try {
@@ -6695,6 +7086,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   dissolveSelectedGroup(): void {
     const group = this.selected;
     if (!group || group.kind !== 'group') return;
+    if (group.clipContent) {
+      this.animationMessage = this.i18n.translate('clips.cannotUngroup');
+      this.changeDetector.detectChanges();
+      return;
+    }
     const children = this.project.objects.filter((object) => object.parentId === group.id);
     if (this.project.actions.some((action) => action.target === group.id)) {
       this.animationMessage = this.i18n.translate('errors.animatedGroup');
@@ -6840,6 +7236,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const objects = sourceObjects.map((source) => {
       const copy = structuredClone(source);
       copy.id = idMap.get(source.id)!;
+      if (source.clipContent) copy.clipContent = remapAnimatedClipIds(source.clipContent);
       if (source.parentId && idMap.has(source.parentId)) copy.parentId = idMap.get(source.parentId)!;
       else if (source.parentId && !this.project.objects.some((object) => object.id === source.parentId))
         delete copy.parentId;
@@ -8558,6 +8955,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     if (this.dirty && !confirm(this.i18n.translate('project.unsaved'))) return false;
     this.setPointEditing(false);
     this.objectClipboard = null;
+    this.clipEditingContext = null;
+    this.editingClipId = null;
+    this.editingGroupId = null;
     this.selectedGeometryPointId = null;
     this.project = this.createBlankProject();
     this.projectSessionId = crypto.randomUUID();
@@ -8596,6 +8996,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         this.setProjectFileFeedback('project.fileChangedDuringOpen');
         return false;
       }
+      this.clipEditingContext = null;
+      this.editingClipId = null;
+      this.editingGroupId = null;
       this.project = opened.project;
       this.projectSessionId = crypto.randomUUID();
       this.projectFileDestination = opened.destination;
@@ -8635,7 +9038,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private async saveProjectToCurrentOrNewDestination(forceNewDestination: boolean): Promise<boolean> {
     const projectId = this.projectSessionId;
     const projectSnapshot = this.serializeProject();
-    const project = structuredClone(this.project);
+    const project = JSON.parse(projectSnapshot) as Project;
     const suggestedFileName = this.projectFileNameHint || `${this.project.name}.json`;
     let result: ProjectFileSaveResult;
     try {

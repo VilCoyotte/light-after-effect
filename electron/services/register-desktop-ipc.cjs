@@ -160,6 +160,70 @@ function registerDesktopIpc(window, languageApi) {
     }
   });
 
+  ipcMain.handle('clip:open', async (event) => {
+    assertProjectSender(event);
+    let result;
+    try {
+      result = await dialog.showOpenDialog(window, {
+        filters: [{ name: 'Light After Effect animated clip', extensions: ['laeclip'] }],
+        properties: ['openFile'],
+      });
+    } catch (error) {
+      return {
+        status: 'error',
+        reason: fileErrorReason(error) === 'permission' ? 'permission' : 'write-failed',
+      };
+    }
+    if (result.canceled || !result.filePaths[0]) return { status: 'cancelled' };
+    try {
+      const filePath = result.filePaths[0];
+      const stat = await fs.stat(filePath);
+      if (!stat.isFile() || stat.size > 50_000_000) return { status: 'error', reason: 'write-failed' };
+      return {
+        status: 'opened',
+        json: await fs.readFile(filePath, 'utf8'),
+        fileName: path.basename(filePath),
+      };
+    } catch (error) {
+      return {
+        status: 'error',
+        reason: fileErrorReason(error) === 'permission' ? 'permission' : 'write-failed',
+      };
+    }
+  });
+
+  ipcMain.handle('clip:save-as', async (event, json, suggestedFileName) => {
+    assertProjectSender(event);
+    if (typeof json !== 'string' || json.length > 50_000_000)
+      return { status: 'error', reason: 'write-failed' };
+    const safeName = path
+      .basename(typeof suggestedFileName === 'string' ? suggestedFileName : 'animated-clip.laeclip')
+      .replace(/[\\/:*?"<>|\0]/g, '_');
+    const defaultPath = safeName.toLocaleLowerCase().endsWith('.laeclip') ? safeName : `${safeName}.laeclip`;
+    let result;
+    try {
+      result = await dialog.showSaveDialog(window, {
+        defaultPath,
+        filters: [{ name: 'Light After Effect animated clip', extensions: ['laeclip'] }],
+      });
+    } catch (error) {
+      return {
+        status: 'error',
+        reason: fileErrorReason(error) === 'permission' ? 'permission' : 'write-failed',
+      };
+    }
+    if (result.canceled || !result.filePath) return { status: 'cancelled' };
+    try {
+      await atomicWrite(result.filePath, json);
+      return { status: 'saved', fileName: path.basename(result.filePath) };
+    } catch (error) {
+      return {
+        status: 'error',
+        reason: fileErrorReason(error) === 'permission' ? 'permission' : 'write-failed',
+      };
+    }
+  });
+
   ipcMain.handle('export:png', async (_event, frames, fps) => {
     if (
       !Array.isArray(frames) ||

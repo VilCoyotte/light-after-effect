@@ -174,6 +174,39 @@ export function evaluateScene(project: Project, time: number): SceneObject[] {
       for (const child of [...(childrenByParent.get(object.id) ?? [])].sort(compareStacking)) {
         appendBranch(child, visited);
       }
+      if (object.clipContent) {
+        const content = object.clipContent;
+        const wrappedTime = wrapClipTime(time, content.duration);
+        const internalProject: Project = {
+          version: 5,
+          name: object.name,
+          width: content.width,
+          height: content.height,
+          fps: project.fps,
+          duration: content.duration,
+          backgroundColor: null,
+          objects: content.objects,
+          actions: content.actions,
+        };
+        const parent = worldById.get(object.id);
+        if (parent) {
+          const internalObjects = evaluateScene(internalProject, wrappedTime);
+          const idMap = new Map(internalObjects.map((member) => [member.id, `${object.id}::${member.id}`]));
+          for (const member of internalObjects) {
+            const runtimeId = idMap.get(member.id)!;
+            const parentId = member.parentId ? (idMap.get(member.parentId) ?? object.id) : object.id;
+            const transformed = composeClipMember(member, parent);
+            result.push({
+              ...transformed,
+              id: runtimeId,
+              parentId,
+              ...(member.pathTargetId ? { pathTargetId: idMap.get(member.pathTargetId) } : {}),
+              ...(member.textPathTargetId ? { textPathTargetId: idMap.get(member.textPathTargetId) } : {}),
+              clipContent: undefined,
+            });
+          }
+        }
+      }
     }
   };
   const visited = new Set<string>();
@@ -181,6 +214,37 @@ export function evaluateScene(project: Project, time: number): SceneObject[] {
     appendBranch(object, visited);
   }
   return result;
+}
+
+/** Local clip time wraps independently while frame evaluation remains stateless. */
+export function wrapClipTime(time: number, duration: number): number {
+  if (!Number.isFinite(time) || !Number.isFinite(duration) || duration <= 0) return 0;
+  const wrapped = time % duration;
+  return wrapped < 0 ? wrapped + duration : wrapped;
+}
+
+function composeClipMember(member: SceneObject, parent: SceneObject): SceneObject {
+  const parentPivotX = parent.x + (parent.pivotOffsetX ?? 0);
+  const parentPivotY = parent.y + (parent.pivotOffsetY ?? 0);
+  const radians = (parent.rotation * Math.PI) / 180;
+  const parentPivotLocalX = (parent.width * (parent.pivotX ?? 50)) / 100 - parent.width / 2;
+  const parentPivotLocalY = (parent.height * (parent.pivotY ?? 50)) / 100 - parent.height / 2;
+  const localX = (member.x - parentPivotLocalX) * parent.scaleX;
+  const localY = (member.y - parentPivotLocalY) * parent.scaleY;
+  const offsetX = (member.pivotOffsetX ?? 0) * parent.scaleX;
+  const offsetY = (member.pivotOffsetY ?? 0) * parent.scaleY;
+  return {
+    ...member,
+    x: parentPivotX + localX * Math.cos(radians) - localY * Math.sin(radians),
+    y: parentPivotY + localX * Math.sin(radians) + localY * Math.cos(radians),
+    pivotOffsetX: offsetX * Math.cos(radians) - offsetY * Math.sin(radians),
+    pivotOffsetY: offsetX * Math.sin(radians) + offsetY * Math.cos(radians),
+    rotation: parent.rotation + member.rotation,
+    scaleX: parent.scaleX * member.scaleX,
+    scaleY: parent.scaleY * member.scaleY,
+    opacity: parent.opacity * member.opacity,
+    visible: parent.visible && member.visible,
+  };
 }
 
 function compareStacking(first: SceneObject, second: SceneObject): number {

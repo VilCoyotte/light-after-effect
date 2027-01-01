@@ -280,7 +280,7 @@ test('group hierarchy round-trips and rejects missing parents and cycles', () =>
   const group = { ...legacyTriangle(), id: 'group', name: 'Group', kind: 'group' };
   const child = { ...legacyTriangle(), id: 'child', parentId: 'group' };
   const project = parseProjectData({ ...baseProject, version: 4, objects: [group, child] });
-  assert.equal(project.version, 4);
+  assert.equal(project.version, 5);
   assert.equal(project.objects[1]?.parentId, 'group');
 
   assert.throws(

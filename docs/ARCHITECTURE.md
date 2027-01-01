@@ -33,7 +33,7 @@ The project model is the source of truth. The editor sends a project and time to
 
 ## Group hierarchy
 
-Project schema version 4 adds groups as scene objects. `SceneObject.parentId` is the only parent/child relation; member order comes from the existing `Project.objects` order, so the project does not store a second member list. Loading validates parent references and rejects missing or cyclic group links. Versions 1 through 3 remain accepted.
+Project schema version 5 adds reusable animated clip content to group objects. A clip stores its own composition dimensions, positive local duration, objects, and actions; nested clips are rejected. At evaluation time its local clock wraps with modulo duration, and evaluated members are composed through the outer group transform without mutating project data or duplicating keyframes. Versions 1 through 4 remain accepted. Groups remain scene objects, and `SceneObject.parentId` remains the only parent/child relation; member order comes from `Project.objects`.
 
 Objects keep local transforms and animation data. `evaluateScene(project, time)` evaluates each object's own actions first, then composes parent group transforms recursively into a separate world-state result. Translation uses the parent pivot, rotation and scale compose along the hierarchy, opacity multiplies, and visibility/lifetime is intersected with ancestors. The evaluator does not mutate base objects, and the same evaluated scene feeds preview and export. Group records themselves are not drawn as content; the editor renderer uses descendant bounds for group selection and manipulation.
 

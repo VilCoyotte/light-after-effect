@@ -192,11 +192,7 @@ export class PixiSceneRenderer {
   }
 
   async prepareImages(project: Project): Promise<void> {
-    const sources = [
-      ...new Set(
-        project.objects.flatMap((object) => (object.kind === 'image' && object.src ? [object.src] : [])),
-      ),
-    ];
+    const sources = [...new Set(collectImageSources(project.objects))];
     await Promise.all(sources.map((source) => this.loadImage(source)));
   }
 
@@ -505,7 +501,7 @@ export class PixiSceneRenderer {
     if (measure) evaluationMs = performance.now() - evaluatedAt;
     this.currentScene = evaluated;
     const activeIds = new Set(
-      project.objects.filter((object) => object.kind !== 'empty').map((object) => object.id),
+      evaluated.filter((object) => object.kind !== 'empty').map((object) => object.id),
     );
 
     for (const [id, record] of this.displayObjects) {
@@ -2150,4 +2146,11 @@ function fillPolygon(graphic: Graphics, points: readonly DrawingPoint[], color: 
   graphic.moveTo(points[0]!.x, points[0]!.y);
   for (const point of points.slice(1)) graphic.lineTo(point.x, point.y);
   graphic.closePath().fill(color);
+}
+
+function collectImageSources(objects: readonly SceneObject[]): string[] {
+  return objects.flatMap((object) => [
+    ...(object.kind === 'image' && object.src ? [object.src] : []),
+    ...(object.clipContent ? collectImageSources(object.clipContent.objects) : []),
+  ]);
 }

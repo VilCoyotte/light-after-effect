@@ -2,6 +2,23 @@
   "app": {
     "name": "Light After Effect"
   },
+  "clips": {
+    "create": "Créer un clip animé",
+    "duration": "Durée du clip (secondes)",
+    "edit": "Modifier le contenu du clip",
+    "createRequiresGroup": "Sélectionnez un groupe contenant des objets pour créer un clip animé.",
+    "createFailed": "Impossible de créer le clip animé.",
+    "durationFailed": "Impossible de modifier la durée du clip.",
+    "import": "Importer un clip animé…",
+    "export": "Exporter le clip animé…",
+    "exportComposition": "Exporter la composition en clip animé…",
+    "exportSelection": "Exporter la sélection en clip animé…",
+    "importFailed": "Impossible d’importer le clip animé.",
+    "exportFailed": "Impossible d’exporter le clip animé.",
+    "cannotUngroup": "Un clip animé doit rester un seul objet de scène.",
+    "exported": "Export du clip animé terminé.",
+    "externalDependency": "Ce groupe utilise une trajectoire située à l’extérieur de son contenu. Incluez cette trajectoire dans le groupe avant de créer le clip."
+  },
   "precision": {
     "tools": "Outils de précision",
     "grid": "Grille",

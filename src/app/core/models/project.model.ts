@@ -151,6 +151,18 @@ export interface SceneObject {
   visible: boolean;
   locked: boolean;
   src?: string;
+  /** Reusable local scene and animation data for an animated clip. Only groups may own clip data. */
+  clipContent?: AnimatedClipContent;
+}
+
+export interface AnimatedClipContent {
+  version: 1;
+  name: string;
+  width: number;
+  height: number;
+  duration: number;
+  objects: SceneObject[];
+  actions: AnimationAction[];
 }
 
 interface AnimationActionBase {
@@ -212,7 +224,7 @@ export type KeyframedAnimationAction =
 export type AnimationAction = PositionAnimationAction | PointAnimationAction | TweenAnimationAction;
 
 export interface Project {
-  version: 4;
+  version: 5;
   name: string;
   width: number;
   height: number;

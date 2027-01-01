@@ -16,4 +16,5 @@ child.once('error', (error) => {
 });
 child.once('exit', (code, signal) => {
   process.exitCode = code ?? (signal ? 1 : 0);
+  if (process.exitCode === 0) process.stdout.write('Electron MCP integration exited successfully.\n');
 });

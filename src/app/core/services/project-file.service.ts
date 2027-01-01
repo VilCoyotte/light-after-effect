@@ -85,6 +85,85 @@ export class ProjectFileService {
     };
   }
 
+  async openAnimatedClipFile(): Promise<{ json: string; fileName: string } | null> {
+    if (window.lae) {
+      const result = await window.lae.openAnimatedClip();
+      if (result.status === 'cancelled') return null;
+      if (result.status === 'error') throw new Error(`clip.open.${result.reason}`);
+      return { json: result.json, fileName: result.fileName };
+    }
+    const picker = window as BrowserFilePickerWindow;
+    if (picker.showOpenFilePicker) {
+      try {
+        const [handle] = await picker.showOpenFilePicker({
+          types: [
+            { description: 'Light After Effect animated clip', accept: { 'application/json': ['.laeclip'] } },
+          ],
+          multiple: false,
+        });
+        if (!handle) return null;
+        return { json: await (await handle.getFile()).text(), fileName: handle.name };
+      } catch (error) {
+        if (this.isPickerCancellation(error)) return null;
+        throw error;
+      }
+    }
+    return new Promise((resolve) => {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.laeclip,application/json';
+      input.hidden = true;
+      document.body.appendChild(input);
+      input.onchange = async () => {
+        const file = input.files?.[0];
+        input.remove();
+        resolve(file ? { json: await file.text(), fileName: file.name } : null);
+      };
+      input.oncancel = () => {
+        input.remove();
+        resolve(null);
+      };
+      input.click();
+    });
+  }
+
+  async saveAnimatedClipFile(
+    json: string,
+    suggestedFileName: string,
+  ): Promise<{ status: 'saved' | 'download-requested' | 'cancelled'; fileName?: string }> {
+    if (window.lae) {
+      const result = await window.lae.saveAnimatedClipAs(json, suggestedFileName);
+      if (result.status === 'error') throw new Error(`clip.save.${result.reason}`);
+      return result;
+    }
+    const picker = window as BrowserFilePickerWindow;
+    if (!picker.showSaveFilePicker) {
+      const fileName = this.ensureClipExtension(suggestedFileName);
+      this.download(new Blob([json], { type: 'application/json' }), fileName);
+      return { status: 'download-requested', fileName };
+    }
+    try {
+      const handle = await picker.showSaveFilePicker({
+        suggestedName: this.ensureClipExtension(suggestedFileName),
+        types: [
+          { description: 'Light After Effect animated clip', accept: { 'application/json': ['.laeclip'] } },
+        ],
+      });
+      const writable = await handle.createWritable();
+      try {
+        await writable.write(new Blob([json], { type: 'application/json' }));
+        await writable.close();
+      } catch (error) {
+        await writable.abort?.().catch(() => undefined);
+        throw error;
+      }
+      return { status: 'saved', fileName: handle.name };
+    } catch (error) {
+      if (this.isPickerCancellation(error)) return { status: 'cancelled' };
+      throw error;
+    }
+  }
+
   async saveProject(
     project: Project,
     destination: ProjectFileDestination | null,
@@ -246,6 +325,11 @@ export class ProjectFileService {
   private ensureJsonExtension(fileName: string): string {
     const safeName = fileName.trim() || 'project';
     return safeName.toLocaleLowerCase().endsWith('.json') ? safeName : `${safeName}.json`;
+  }
+
+  private ensureClipExtension(fileName: string): string {
+    const safeName = fileName.trim() || 'animated-clip';
+    return safeName.toLocaleLowerCase().endsWith('.laeclip') ? safeName : `${safeName}.laeclip`;
   }
 
   private isPickerCancellation(error: unknown): boolean {

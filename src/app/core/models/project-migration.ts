@@ -1,6 +1,7 @@
 import type {
   AnimationKeyframe,
   AnimationAction,
+  AnimatedClipContent,
   GeometryPoint,
   PointAnimationAction,
   PositionAnimationAction,
@@ -46,7 +47,11 @@ const animationKinds = new Set<AnimationAction['kind']>([
 export function parseProjectData(value: unknown): Project {
   if (
     !isRecord(value) ||
-    (value['version'] !== 1 && value['version'] !== 2 && value['version'] !== 3 && value['version'] !== 4) ||
+    (value['version'] !== 1 &&
+      value['version'] !== 2 &&
+      value['version'] !== 3 &&
+      value['version'] !== 4 &&
+      value['version'] !== 5) ||
     typeof value['name'] !== 'string'
   ) {
     throw new Error('Unsupported or invalid project file.');
@@ -177,7 +182,7 @@ export function parseProjectData(value: unknown): Project {
   const compositionBackgroundColor = typeof backgroundColor === 'string' ? backgroundColor : null;
   return {
     ...(value as unknown as Project),
-    version: 4,
+    version: 5,
     backgroundColor: compositionBackgroundColor,
     objects: parsedObjects,
     actions: parsedActions,
@@ -238,6 +243,11 @@ function isSceneObject(value: unknown): value is SceneObject {
   if ((value['opacity'] as number) < 0 || (value['opacity'] as number) > 1) return false;
   if (typeof value['color'] !== 'string' || typeof value['text'] !== 'string') return false;
   if (typeof value['visible'] !== 'boolean' || typeof value['locked'] !== 'boolean') return false;
+  if (
+    value['clipContent'] !== undefined &&
+    (value['kind'] !== 'group' || !isAnimatedClipContent(value['clipContent']))
+  )
+    return false;
   if (
     (value['textProgress'] !== undefined &&
       (!isFiniteNumber(value['textProgress']) || value['textProgress'] < 0 || value['textProgress'] > 100)) ||
@@ -349,6 +359,38 @@ function isSceneObject(value: unknown): value is SceneObject {
     return false;
   if (value['kind'] === 'image' && typeof value['src'] !== 'string') return false;
   return value['src'] === undefined || typeof value['src'] === 'string';
+}
+
+function isAnimatedClipContent(value: unknown): value is AnimatedClipContent {
+  if (
+    !isRecord(value) ||
+    value['version'] !== 1 ||
+    typeof value['name'] !== 'string' ||
+    !isPositiveFiniteNumber(value['width']) ||
+    !isPositiveFiniteNumber(value['height']) ||
+    !isPositiveFiniteNumber(value['duration']) ||
+    !Array.isArray(value['objects']) ||
+    !Array.isArray(value['actions']) ||
+    !value['objects'].every(isRecord) ||
+    value['objects'].some((object) => object['clipContent'] !== undefined)
+  ) {
+    return false;
+  }
+  try {
+    parseProjectData({
+      version: 4,
+      name: 'Clip validation',
+      width: value['width'],
+      height: value['height'],
+      fps: 30,
+      duration: value['duration'],
+      objects: value['objects'],
+      actions: value['actions'],
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Old projects rendered siblings in Project.objects order; seed their stacking values from that order. */

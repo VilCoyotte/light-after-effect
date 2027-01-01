@@ -15,17 +15,41 @@ const appOrigin = `http://127.0.0.1:${appPort}`;
 const root = path.resolve(__dirname, '../..');
 const tempDirectory = path.join(os.tmpdir(), `lae-electron-mcp-${randomBytes(8).toString('hex')}`);
 const projectPath = path.join(tempDirectory, 'mcp-path-roundtrip.json');
+const clipPath = path.join(tempDirectory, 'Haricot spatial.laeclip');
+const compositionClipPath = path.join(tempDirectory, 'Composition test.laeclip');
+const selectionClipPath = path.join(tempDirectory, 'Composition test selection.laeclip');
+const saveDialogOptions = [];
+const openDialogOptions = [];
 let window;
 let appServer;
 let client;
 let mcpTransport;
+let openClipPath = clipPath;
 
 async function main() {
   await fs.mkdir(tempDirectory, { recursive: true });
   const originalSaveDialog = dialog.showSaveDialog;
   const originalOpenDialog = dialog.showOpenDialog;
-  dialog.showSaveDialog = async () => ({ canceled: false, filePath: projectPath });
-  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [projectPath] });
+  dialog.showSaveDialog = async (_window, options) => {
+    saveDialogOptions.push(options);
+    const isClip = options.filters?.some((filter) => filter.extensions.includes('laeclip'));
+    const filePath = isClip
+      ? options.defaultPath === 'Haricot spatial.laeclip'
+        ? clipPath
+        : options.defaultPath.includes('selection')
+          ? selectionClipPath
+          : compositionClipPath
+      : projectPath;
+    return { canceled: false, filePath };
+  };
+  dialog.showOpenDialog = async (_window, options) => {
+    openDialogOptions.push(options);
+    const isClip = options.filters?.some((filter) => filter.extensions.includes('laeclip'));
+    return {
+      canceled: false,
+      filePaths: [isClip ? openClipPath : projectPath],
+    };
+  };
 
   try {
     appServer = spawn(
@@ -245,6 +269,94 @@ async function main() {
       );
     }
 
+    const flameImage = await toolJson('lae_import_image', {
+      name: 'Flamme intégrée.svg',
+      data: `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="32"><path fill="#59d6ff" d="M12 0C18 10 24 16 12 32 0 16 6 10 12 0Z"/></svg>').toString('base64')}`,
+    });
+    const flameMiddle = await toolJson('lae_create_object', { kind: 'rect', name: 'Flamme milieu' });
+    const flameCore = await toolJson('lae_create_object', { kind: 'circle', name: 'Flamme cœur' });
+    const group = await toolJson('lae_scene_operation', {
+      operation: 'group',
+      groupOperation: 'create',
+      objectIds: [flameImage.id, flameMiddle.id, flameCore.id],
+    });
+    const flameGroupId = group.selectedObjectIds[0];
+    await toolJson('lae_update_object', { objectId: flameGroupId, changes: { name: 'Haricot spatial' } });
+    await toolJson('lae_create_animation', {
+      objectId: flameImage.id,
+      kind: 'pulse',
+      start: 0,
+      duration: 2,
+      from: [0.02],
+      to: [0.08],
+      ease: 'linear',
+    });
+    const createdClip = await toolJson('lae_create_clip', { groupId: flameGroupId });
+    assert.equal(createdClip.objectCount, 3);
+    assert.equal(createdClip.animationCount, 1);
+    await toolJson('lae_scene_operation', { operation: 'select', objectIds: [createdClip.clipId] });
+
+    const saveDialogCount = saveDialogOptions.length;
+    await window.webContents.executeJavaScript(`(() => {
+      const editor = window.ng.getComponent(document.querySelector('lae-root'));
+      const label = editor.i18n.translate('clips.export');
+      const button = [...document.querySelectorAll('button')].find((item) => item.title === label);
+      if (!button || button.disabled) throw new Error('Animated clip export button is unavailable.');
+      button.click();
+    })()`);
+    await waitFor(
+      async () =>
+        saveDialogOptions.length === saveDialogCount + 1 &&
+        (await fs
+          .stat(clipPath)
+          .then(() => true)
+          .catch(() => false)),
+      'native clip save dialog and file creation',
+    );
+    assert.equal(saveDialogOptions.at(-1).defaultPath, 'Haricot spatial.laeclip');
+    assert.deepEqual(saveDialogOptions.at(-1).filters[0].extensions, ['laeclip']);
+    const exportedClip = JSON.parse(await fs.readFile(clipPath, 'utf8'));
+    assert.equal(exportedClip.format, 'laeclip');
+    assert.equal(exportedClip.clip.objects.length, 3);
+    assert.equal(exportedClip.clip.actions.length, 1);
+    assert.equal(exportedClip.clip.actions[0].kind, 'pulse');
+    const exportedResource = exportedClip.clip.objects.find((object) => object.kind === 'image');
+    assert.ok(exportedResource?.src.startsWith('data:image/svg+xml;base64,'));
+    await waitFor(
+      () =>
+        window.webContents.executeJavaScript(`(() => {
+          const editor = window.ng.getComponent(document.querySelector('lae-root'));
+          return editor.animationMessage === editor.i18n.translate('clips.exported');
+        })()`),
+      'visible clip export confirmation',
+    );
+
+    const objectCountBeforeImport = (await toolJson('lae_get_project', {})).objectCount;
+    const openDialogCount = openDialogOptions.length;
+    await window.webContents.executeJavaScript(`(() => {
+      const editor = window.ng.getComponent(document.querySelector('lae-root'));
+      const label = editor.i18n.translate('clips.import');
+      const button = [...document.querySelectorAll('button')].find((item) => item.title === label);
+      if (!button || button.disabled) throw new Error('Animated clip import button is unavailable.');
+      button.click();
+    })()`);
+    await waitFor(
+      async () =>
+        openDialogOptions.length === openDialogCount + 1 &&
+        (await toolJson('lae_get_project', {})).objectCount === objectCountBeforeImport + 1,
+      'native clip open dialog and imported clip',
+    );
+    assert.deepEqual(openDialogOptions.at(-1).filters[0].extensions, ['laeclip']);
+    const importedClipId = await window.webContents.executeJavaScript(
+      `window.ng.getComponent(document.querySelector('lae-root')).selectedId`,
+    );
+    const importedClip = await toolJson('lae_get_clip', { clipId: importedClipId });
+    assert.equal(importedClip.objects.length, 3);
+    assert.equal(importedClip.actions.length, 1);
+    const importedResource = importedClip.objects.find((object) => object.kind === 'image');
+    assert.equal(importedResource.src, exportedResource.src);
+    assert.equal(importedClip.actions[0].target, importedResource.id);
+
     window.webContents.send('menu:action', 'saveAs');
     await waitFor(async () => {
       const saved = await toolJson('lae_get_project', {});
@@ -275,8 +387,231 @@ async function main() {
       batch.created.find((item) => item.alias === 'desktop-orbit').id,
     );
 
-    console.log(
-      'Electron MCP integration passed: path tools, exact Z steps, repeated frames/heartbeats, and save/reopen round-trip.',
+    const tools = await client.listTools();
+    const toolNames = tools.tools.map((item) => item.name);
+    assert.ok(toolNames.includes('lae_export_composition_clip'));
+    assert.ok(toolNames.includes('lae_export_selection_clip'));
+    const cleanProject = await toolJson('lae_get_project', {});
+    const composition = await toolJson('lae_create_project', {
+      expectedRevision: cleanProject.revision,
+      name: 'Composition test',
+      width: 640,
+      height: 360,
+      fps: 30,
+      duration: 6,
+      backgroundColor: '#111827',
+    });
+    const compositionObjectA = await toolJson('lae_create_object', {
+      expectedRevision: composition.revision,
+      kind: 'rect',
+      name: 'Personnage',
+      properties: { x: 180, y: 180, width: 100, height: 140, fillColor: '#4977aa' },
+    });
+    const compositionObjectB = await toolJson('lae_create_object', {
+      kind: 'circle',
+      name: 'Flamme',
+      properties: { x: 350, y: 180, width: 36, height: 52, fillColor: '#ff904a' },
+    });
+    await toolJson('lae_create_animation', {
+      objectId: compositionObjectB.id,
+      kind: 'move',
+      start: 0,
+      duration: 6,
+      keyframes: [
+        { time: 0, value: [0, 0] },
+        { time: 6, value: [0, -72] },
+      ],
+    });
+    await toolJson('lae_scene_operation', {
+      operation: 'select',
+      objectIds: [compositionObjectB.id],
+    });
+    const compositionSaveCount = saveDialogOptions.length;
+    await window.webContents.executeJavaScript(`(() => {
+      const editor = window.ng.getComponent(document.querySelector('lae-root'));
+      const label = editor.i18n.translate('clips.exportComposition');
+      const button = [...document.querySelectorAll('button')].find((item) => item.title === label);
+      if (!button || button.disabled) throw new Error('Composition clip export command is unavailable.');
+      button.click();
+    })()`);
+    await waitFor(
+      async () =>
+        saveDialogOptions.length === compositionSaveCount + 1 &&
+        (await fs.stat(compositionClipPath).then(() => true).catch(() => false)),
+      'composition clip dialog and file creation',
+    );
+    assert.equal(saveDialogOptions.at(-1).defaultPath, 'Composition test.laeclip');
+    const compositionFile = JSON.parse(await fs.readFile(compositionClipPath, 'utf8'));
+    assert.equal(compositionFile.clip.duration, 6);
+    assert.equal(compositionFile.clip.objects.length, 2);
+    assert.equal(compositionFile.clip.actions.length, 1);
+    assert.equal(compositionFile.clip.actions[0].target, compositionObjectB.id);
+    assert.equal((await toolJson('lae_get_project', {})).objectCount, 2);
+    assert.equal((await toolJson('lae_export_composition_clip', {})).status, 'exported');
+
+    const compositionGroup = await toolJson('lae_scene_operation', {
+      operation: 'group',
+      groupOperation: 'create',
+      objectIds: [compositionObjectA.id, compositionObjectB.id],
+    });
+    const groupedSelectionId = compositionGroup.selectedObjectIds[0];
+    const extraObject = await toolJson('lae_create_object', {
+      kind: 'rect',
+      name: 'Dépendance sélectionnée',
+    });
+    const selectExport = await toolJson('lae_export_selection_clip', {
+      objectIds: [groupedSelectionId, extraObject.id],
+    });
+    assert.equal(selectExport.status, 'exported');
+    const selectedFile = JSON.parse(await fs.readFile(selectionClipPath, 'utf8'));
+    assert.equal(selectedFile.clip.objects.length, 4);
+    assert.equal(selectedFile.clip.actions.length, 1);
+    assert.ok(selectedFile.clip.objects.some((object) => object.parentId === groupedSelectionId));
+
+    const beforeImport = await toolJson('lae_get_project', {});
+    await toolJson('lae_create_project', {
+      expectedRevision: beforeImport.revision,
+      name: 'Composition importée',
+      width: 640,
+      height: 360,
+      fps: 30,
+      duration: 6,
+    });
+    openClipPath = compositionClipPath;
+    const importButtonLabel = await window.webContents.executeJavaScript(
+      `window.ng.getComponent(document.querySelector('lae-root')).i18n.translate('clips.import')`,
+    );
+    const importCount = openDialogOptions.length;
+    await window.webContents.executeJavaScript(`(() => {
+      const button = [...document.querySelectorAll('button')].find((item) => item.title === ${JSON.stringify(importButtonLabel)});
+      if (!button || button.disabled) throw new Error('Animated clip import command is unavailable.');
+      button.click();
+    })()`);
+    await waitFor(
+      async () =>
+        openDialogOptions.length === importCount + 1 &&
+        (await toolJson('lae_get_project', {})).objectCount === 1,
+      'composition clip import',
+    );
+    const importedCompositionId = await window.webContents.executeJavaScript(
+      `window.ng.getComponent(document.querySelector('lae-root')).selectedId`,
+    );
+    const importedComposition = await toolJson('lae_get_clip', { clipId: importedCompositionId });
+    assert.equal(importedComposition.duration, 6);
+    assert.equal(importedComposition.objects.length, 2);
+    assert.equal(importedComposition.actions.length, 1);
+    const animatedObject = importedComposition.objects.find((object) => object.name === 'Flamme');
+    assert.ok(animatedObject);
+    const renderAt = async (time) => {
+      const frame = await client.callTool({
+        name: 'lae_render_frame',
+        arguments: { time, maxWidth: 640, maxHeight: 360 },
+      });
+      assert.equal(frame.isError, undefined, frame.content?.[0]?.text ?? `Render at ${time}s failed`);
+      return frame.content[0].data;
+    };
+    const initialFrame = await renderAt(0);
+    const middleFrame = await renderAt(3);
+    const wrappedFrame = await renderAt(6);
+    assert.notEqual(initialFrame, middleFrame);
+    assert.equal(wrappedFrame, initialFrame);
+
+    openClipPath = path.join(root, 'tests/haricot.laeclip');
+    const projectCountBeforeHaricot = (await toolJson('lae_get_project', {})).objectCount;
+    const haricotOpenCount = openDialogOptions.length;
+    await window.webContents.executeJavaScript(`(() => {
+      const editor = window.ng.getComponent(document.querySelector('lae-root'));
+      const label = editor.i18n.translate('clips.import');
+      const button = [...document.querySelectorAll('button')].find((item) => item.title === label);
+      if (!button || button.disabled) throw new Error('Haricot clip import command is unavailable.');
+      button.click();
+    })()`);
+    await waitFor(
+      async () =>
+        openDialogOptions.length === haricotOpenCount + 1 &&
+        (await toolJson('lae_get_project', {})).objectCount === projectCountBeforeHaricot + 1,
+      'real haricot.laeclip import under Electron',
+    );
+    const haricotClipId = await window.webContents.executeJavaScript(
+      `window.ng.getComponent(document.querySelector('lae-root')).selectedId`,
+    );
+    const haricotClip = await toolJson('lae_get_clip', { clipId: haricotClipId });
+    assert.equal(haricotClip.duration, 1.2);
+    assert.equal(haricotClip.objects.length, 5);
+    assert.equal(haricotClip.actions.length, 3);
+    const haricotPixels = await window.webContents.executeJavaScript(`(async () => {
+      const editor = window.ng.getComponent(document.querySelector('lae-root'));
+      const clip = editor.project.objects.find((object) => object.id === ${JSON.stringify(haricotClipId)});
+      const capture = async () => {
+        const canvas = await editor.renderer.extractFrame();
+        const data = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+        let visible = 0;
+        let hash = 2166136261;
+        for (let index = 0; index < data.length; index += 4) {
+          if (data[index + 3] > 0) visible++;
+          for (let channel = 0; channel < 4; channel++) hash = Math.imul(hash ^ data[index + channel], 16777619) >>> 0;
+        }
+        return { visible, hash };
+      };
+      const imageDifferences = [];
+      const initial = await capture();
+      for (const image of clip.clipContent.objects.filter((object) => object.kind === 'image')) {
+        const previousVisible = image.visible;
+        image.visible = false;
+        editor.render();
+        const hidden = await capture();
+        image.visible = previousVisible;
+        editor.render();
+        imageDifferences.push(initial.hash === hidden.hash ? 0 : 1);
+      }
+      const frameHashes = [];
+      for (const time of [0, 0.3, 0.6, 1.2]) {
+        editor.time = time;
+        editor.render();
+        frameHashes.push((await capture()).hash);
+      }
+      return {
+        hasRenderableObjects: editor.hasRenderableObjects,
+        emptyHintVisible: !!document.querySelector('.empty-hint'),
+        initial,
+        imageDifferences,
+        frameHashes,
+      };
+    })()`);
+    assert.equal(haricotPixels.hasRenderableObjects, true);
+    assert.equal(haricotPixels.emptyHintVisible, false);
+    assert.ok(haricotPixels.initial.visible > 1000);
+    assert.deepEqual(haricotPixels.imageDifferences, [1, 1, 1, 1]);
+    assert.notEqual(haricotPixels.frameHashes[0], haricotPixels.frameHashes[1]);
+    assert.notEqual(haricotPixels.frameHashes[1], haricotPixels.frameHashes[2]);
+    assert.equal(haricotPixels.frameHashes[0], haricotPixels.frameHashes[3]);
+
+    window.webContents.send('menu:action', 'saveAs');
+    await waitFor(async () => {
+      const saved = await toolJson('lae_get_project', {});
+      return (
+        saved.dirty === false &&
+        (await fs.stat(projectPath).then(() => true).catch(() => false))
+      );
+    }, 'saved project containing haricot clip');
+    assert.equal((await toolJson('lae_open_project', {})).status, 'opened');
+    const reopenedHaricot = await toolJson('lae_get_clip', { clipId: haricotClipId });
+    assert.equal(reopenedHaricot.objects.length, 5);
+    assert.equal(reopenedHaricot.actions.length, 3);
+    for (const time of [0, 0.3, 0.6, 1.2]) {
+      const frame = await client.callTool({
+        name: 'lae_render_frame',
+        arguments: { time, maxWidth: 640, maxHeight: 360 },
+      });
+      assert.equal(frame.isError, undefined, frame.content?.[0]?.text ?? `MCP render at ${time}s failed`);
+      assert.equal(frame.content[0].type, 'image');
+      assert.deepEqual(JSON.parse(frame.content[1].text), { width: 640, height: 360, time });
+      const status = parseText(await client.callTool({ name: 'lae_get_status', arguments: {} }));
+      assert.ok(status.instances.some((instance) => instance.instanceId));
+    }
+
+    process.stdout.write(
+      'Electron MCP integration passed: real haricot.laeclip pixels and loop, composition/selection export, project save/reopen, MCP renders, and path/Z behavior.\n',
     );
   } finally {
     if (window && !window.isDestroyed()) window.destroy();
@@ -326,6 +661,6 @@ async function stopChild(child) {
 }
 
 main().catch((error) => {
-  console.error(error);
+  process.stderr.write(`${error.stack ?? error}\n`);
   app.exit(1);
 });

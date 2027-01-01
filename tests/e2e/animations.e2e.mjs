@@ -3851,7 +3851,7 @@ try {
   }
   assert.ok(vectorProjectFile, 'vector project data is saved as JSON');
   const vectorProject = JSON.parse(await readFile(join(downloads, vectorProjectFile), 'utf8'));
-  assert.equal(vectorProject.version, 4, 'groups use the current project schema');
+  assert.equal(vectorProject.version, 5, 'animated clips use the current project schema');
   assert.ok(
     vectorProject.actions.some((action) => action.kind === 'point' && action.locked),
     'locked point animation is persisted independently',

@@ -766,7 +766,7 @@ export function createShowcaseProject(language: DemoLanguage = 'en'): Project {
   addFade('planet-blue-in', 'planet-blue', 9, 1);
 
   return {
-    version: 4,
+    version: 5,
     name: copy.title,
     width: 1920,
     height: 1080,
@@ -780,7 +780,7 @@ export function createShowcaseProject(language: DemoLanguage = 'en'): Project {
 
 export function createDemoProject(): Project {
   return {
-    version: 4,
+    version: 5,
     name: 'Animation de démonstration',
     width: 1920,
     height: 1080,

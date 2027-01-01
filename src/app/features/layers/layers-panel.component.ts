@@ -35,7 +35,9 @@ export class LayersPanelComponent {
   @Output() groupExpansionRequested = new EventEmitter<string>();
   @Output() enterGroupRequested = new EventEmitter<string>();
   @Output() moveMemberRequested = new EventEmitter<{ id: string; parentId: string }>();
-  @Output() contextActionRequested = new EventEmitter<'group' | 'dissolve' | 'remove-from-group'>();
+  @Output() contextActionRequested = new EventEmitter<
+    'group' | 'dissolve' | 'remove-from-group' | 'create-clip'
+  >();
   contextMenu: { x: number; y: number; object: SceneObject } | null = null;
 
   get visibleRows(): VisibleLayerRow[] {
@@ -121,17 +123,17 @@ export class LayersPanelComponent {
     if (!bounds) return;
     this.contextMenu = {
       x: Math.max(4, Math.min(event.clientX - bounds.left, bounds.width - 188)),
-      y: Math.max(42, Math.min(event.clientY - bounds.top, bounds.height - 132)),
+      y: Math.max(42, Math.min(event.clientY - bounds.top, bounds.height - 164)),
       object,
     };
   }
 
-  chooseContextAction(action: 'group' | 'dissolve' | 'remove-from-group'): void {
+  chooseContextAction(action: 'group' | 'dissolve' | 'remove-from-group' | 'create-clip'): void {
     const object = this.contextMenu?.object;
     if (
       action !== 'group' &&
       object &&
-      (this.selectedIds.length !== 1 || this.selectedIds[0] !== object.id)
+      !this.selectedIds.includes(object.id)
     ) {
       this.selectionRequested.emit({ id: object.id, control: false, shift: false });
     }

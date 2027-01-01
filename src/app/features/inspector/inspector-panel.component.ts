@@ -144,6 +144,8 @@ export class InspectorPanelComponent implements OnChanges {
   @Output() lifetimeStartChange = new EventEmitter<number>();
   @Output() lifetimeEndChange = new EventEmitter<number>();
   @Output() lifetimeEndLinkChange = new EventEmitter<boolean>();
+  @Output() clipDurationChanged = new EventEmitter<number>();
+  @Output() editClipRequested = new EventEmitter<string>();
   @Output() removeObject = new EventEmitter<string>();
   @Output() loadDemo = new EventEmitter<void>();
   @Output() addAction = new EventEmitter<AnimationKind>();

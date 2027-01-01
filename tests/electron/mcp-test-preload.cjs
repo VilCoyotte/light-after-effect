@@ -33,6 +33,9 @@ contextBridge.exposeInMainWorld('lae', {
     return () => ipcRenderer.removeListener('menu:language', handler);
   },
   openProject: () => ipcRenderer.invoke('project:open'),
+  openAnimatedClip: () => ipcRenderer.invoke('clip:open'),
+  saveAnimatedClipAs: (json, suggestedFileName) =>
+    ipcRenderer.invoke('clip:save-as', json, suggestedFileName),
   saveProject: (destinationId, json) => ipcRenderer.invoke('project:save', destinationId, json),
   saveProjectAs: (json, suggestedFileName) => ipcRenderer.invoke('project:save-as', json, suggestedFileName),
   exportPng: (frames, fps) => ipcRenderer.invoke('export:png', frames, fps),

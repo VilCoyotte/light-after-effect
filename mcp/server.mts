@@ -357,6 +357,23 @@ server.registerTool(
           textProgress: 'Existing textProgress and typewriter effects remain available for character reveal.',
         },
       },
+      animatedClips: {
+        projectSchemaVersion: 5,
+        fileExtension: '.laeclip',
+        fileVersion: 1,
+        clock:
+          'Local time is composition time modulo the positive clip duration; keyframes are not duplicated.',
+        tools: [
+          'lae_create_clip',
+          'lae_get_clip',
+          'lae_update_clip',
+          'lae_enter_clip',
+          'lae_exit_clip',
+          'lae_import_clip',
+          'lae_export_clip',
+        ],
+        nestedClips: false,
+      },
       pointAnimationProperties: ['position', 'incomingTangent', 'outgoingTangent'],
       animationValueShapes: {
         move: '[x, y] position keyframes; not available while Follow Path or Text on Path is attached.',
@@ -386,6 +403,7 @@ server.registerTool(
         'selection, duplication, grouping, stacking, alignment, and distribution operations',
         'playback control and imported-image resource inventory',
         'geometry inspection and stable-ID point/tangent edits',
+        'animated clip creation, inspection, internal editing, duration changes, standalone import/export, and direct composition/selection export',
       ],
       limitations: [
         'MCP image import accepts base64 PNG, JPEG, and restricted SVG data up to 20 MB; project open/save dialogs remain user-driven. PNG sequence export is not exposed through MCP.',
@@ -541,6 +559,179 @@ server.registerTool(
   async (args) => {
     try {
       return result(await appCommand('project.example', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_create_clip',
+  {
+    description:
+      'Convert an existing group and its descendants into one reusable animated clip. Internal references outside the group are rejected.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      groupId: z.string(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('clips.create', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_get_clip',
+  {
+    description:
+      'Inspect an animated clip, including its local duration, internal objects, animations, and embedded image resources.',
+    inputSchema: z.object({ instanceId: z.string().optional(), clipId: z.string() }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('clips.get', args));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_update_clip',
+  {
+    description:
+      'Change an animated clip local duration. Duration must remain positive and cannot truncate an internal animation.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      clipId: z.string(),
+      duration: z.number().positive().max(3600),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('clips.update', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_enter_clip',
+  {
+    description:
+      'Open a clip in the existing editor canvas, layer list, inspector, and timeline. Use the standard object and animation tools to edit its local content.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      clipId: z.string(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('clips.enter', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_exit_clip',
+  {
+    description: 'Return from internal clip editing to its containing composition.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('clips.exit', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_import_clip',
+  {
+    description:
+      'Import and validate a standalone .laeclip using LAE’s authorized file picker. Each import remaps all internal IDs and embeds its resources.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('clips.import', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_export_clip',
+  {
+    description:
+      'Export one animated clip as a self-contained, versioned .laeclip file using LAE’s authorized save picker.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      clipId: z.string(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('clips.export', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_export_composition_clip',
+  {
+    description:
+      'Export the entire current composition, with its duration, objects, animations, and image resources, as a self-contained .laeclip using LAE’s save picker.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('clips.export-composition', args, true));
+    } catch (error) {
+      return failure(error);
+    }
+  },
+);
+
+server.registerTool(
+  'lae_export_selection_clip',
+  {
+    description:
+      'Export selected objects or groups and their required parent transforms and path supports as a self-contained .laeclip. If objectIds is omitted, the current selection is used.',
+    inputSchema: z.object({
+      instanceId: z.string().optional(),
+      expectedRevision: z.number().int().nonnegative().optional(),
+      objectIds: z.array(z.string()).optional(),
+    }),
+  },
+  async (args) => {
+    try {
+      return result(await appCommand('clips.export-selection', args, true));
     } catch (error) {
       return failure(error);
     }
