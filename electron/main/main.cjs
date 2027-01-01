@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu } = require('electron');
+const { app, BrowserWindow } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
 const { registerDesktopIpc } = require('../services/register-desktop-ipc.cjs');
@@ -29,113 +29,6 @@ function textFor(language, key, params = {}) {
   );
 }
 
-function updateApplicationMenu(window) {
-  const menu = Menu.buildFromTemplate([
-    {
-      label: textFor(currentLanguage, 'menu.file'),
-      submenu: [
-        {
-          label: textFor(currentLanguage, 'project.new'),
-          accelerator: 'CmdOrCtrl+N',
-          click: () => window.webContents.send('menu:action', 'new'),
-        },
-        {
-          label: textFor(currentLanguage, 'project.open'),
-          accelerator: 'CmdOrCtrl+O',
-          click: () => window.webContents.send('menu:action', 'open'),
-        },
-        {
-          label: textFor(currentLanguage, 'project.save'),
-          accelerator: 'CmdOrCtrl+S',
-          click: () => window.webContents.send('menu:action', 'save'),
-        },
-        {
-          label: textFor(currentLanguage, 'project.saveAs'),
-          accelerator: 'CmdOrCtrl+Shift+S',
-          click: () => window.webContents.send('menu:action', 'saveAs'),
-        },
-        { type: 'separator' },
-        { label: textFor(currentLanguage, 'menu.quit'), role: 'quit' },
-      ],
-    },
-    {
-      label: textFor(currentLanguage, 'menu.edit'),
-      submenu: [
-        {
-          label: textFor(currentLanguage, 'tools.undo'),
-          accelerator: 'CmdOrCtrl+Z',
-          click: () => window.webContents.send('menu:action', 'undo'),
-        },
-        {
-          label: textFor(currentLanguage, 'tools.redo'),
-          accelerator: 'CmdOrCtrl+Shift+Z',
-          click: () => window.webContents.send('menu:action', 'redo'),
-        },
-      ],
-    },
-    {
-      label: textFor(currentLanguage, 'menu.view'),
-      submenu: [
-        {
-          label: textFor(currentLanguage, 'tools.fit'),
-          click: () => window.webContents.send('menu:action', 'fit'),
-        },
-        {
-          label: textFor(currentLanguage, 'tools.show100'),
-          click: () => window.webContents.send('menu:action', 'resetZoom'),
-        },
-      ],
-    },
-    {
-      label: textFor(currentLanguage, 'menu.help'),
-      submenu: [
-        {
-          label: textFor(currentLanguage, 'tutorial.menu.start'),
-          click: () => window.webContents.send('menu:action', 'tutorial'),
-        },
-        {
-          label: textFor(currentLanguage, 'tutorial.menu.demo'),
-          click: () => window.webContents.send('menu:action', 'demo'),
-        },
-        {
-          label: textFor(currentLanguage, 'performance.open'),
-          click: () => window.webContents.send('menu:action', 'performanceDiagnostics'),
-        },
-      ],
-    },
-    {
-      label: textFor(currentLanguage, 'menu.language'),
-      submenu: [
-        {
-          label: textFor(currentLanguage, 'menu.auto'),
-          type: 'radio',
-          checked: languagePreference === 'auto',
-          click: () => window.webContents.send('menu:language', 'auto'),
-        },
-        {
-          label: 'Français',
-          type: 'radio',
-          checked: languagePreference === 'fr',
-          click: () => window.webContents.send('menu:language', 'fr'),
-        },
-        {
-          label: 'English',
-          type: 'radio',
-          checked: languagePreference === 'en',
-          click: () => window.webContents.send('menu:language', 'en'),
-        },
-        {
-          label: 'Español',
-          type: 'radio',
-          checked: languagePreference === 'es',
-          click: () => window.webContents.send('menu:language', 'es'),
-        },
-      ],
-    },
-  ]);
-  Menu.setApplicationMenu(menu);
-}
-
 function createWindow() {
   const window = new BrowserWindow({
     width: 1500,
@@ -158,11 +51,10 @@ function createWindow() {
       languagePreference = preference;
       currentLanguage =
         preference === 'auto' ? normalizeSystemLanguage(app.getPreferredSystemLanguages()) : preference;
-      updateApplicationMenu(window);
     },
   });
   currentLanguage = normalizeSystemLanguage(app.getPreferredSystemLanguages());
-  updateApplicationMenu(window);
+  window.setMenu(null);
   void window.loadFile(path.join(__dirname, '../../dist/light-after-effect/browser/index.html'));
 }
 

@@ -121,11 +121,20 @@
     "selectedObject": "{{count}} objeto seleccionado",
     "selectedObjects": "{{count}} objetos seleccionados",
     "selectedObjectsUpper": "{{count}} OBJETOS SELECCIONADOS",
-    "saved": "Guardado"
+    "saved": "Guardado",
+    "cut": "Cortar",
+    "copy": "Copiar",
+    "paste": "Pegar",
+    "selectAll": "Seleccionar todo"
   },
   "menu": {
     "file": "Archivo",
     "edit": "Editar",
+    "insert": "Insertar",
+    "object": "Objeto",
+    "animation": "Animación",
+    "clips": "Clips",
+    "export": "Exportar",
     "view": "Ver",
     "language": "Idioma",
     "auto": "Automático — idioma del sistema",
@@ -192,7 +201,8 @@
     "fit": "Ajustar y centrar composición",
     "timelineResize": "Arrastra para cambiar el tamaño de la línea de tiempo",
     "panels": "Navegación del área de trabajo",
-    "duplicate": "Duplicar la capa seleccionada"
+    "duplicate": "Duplicar la capa seleccionada",
+    "toolbar": "Barra de herramientas principal"
   },
   "layers": {
     "add": "Añadir objeto",

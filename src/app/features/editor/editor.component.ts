@@ -254,8 +254,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   projectFileFeedback = '';
   private projectFileFeedbackTimer?: ReturnType<typeof setTimeout>;
   projectRevision = 0;
-  helpMenuOpen = false;
-  viewMenuOpen = false;
+  openMenu: string | null = null;
   loadShowcaseAtStartup = false;
   performancePanelOpen = false;
   performanceSnapshot: PerformanceSnapshot | null = null;
@@ -579,6 +578,75 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     const value = (event.currentTarget as HTMLSelectElement).value;
     if (value === 'auto' || value === 'en' || value === 'fr' || value === 'es') {
       await this.i18n.setPreference(value as LanguagePreference);
+    }
+  }
+
+  async setMenuLanguage(preference: LanguagePreference): Promise<void> {
+    await this.i18n.setPreference(preference);
+    this.closeMenu();
+  }
+
+  selectAllObjects(): void {
+    const ids = this.project.objects
+      .filter(
+        (object) =>
+          object.kind !== 'empty' &&
+          (this.editingGroupId ? object.parentId === this.editingGroupId : !object.parentId),
+      )
+      .map((object) => object.id);
+    this.setObjectSelection(ids, ids.at(-1));
+    this.selectedActionId = null;
+    this.selectedKeyframeId = null;
+    this.render();
+    this.changeDetector.detectChanges();
+  }
+
+  toggleMenu(menu: string): void {
+    this.openMenu = this.openMenu === menu ? null : menu;
+    this.changeDetector.detectChanges();
+  }
+
+  openMenuFromKeyboard(event: Event, menu: string): void {
+    const keyboardEvent = event as KeyboardEvent;
+    keyboardEvent.preventDefault();
+    keyboardEvent.stopPropagation();
+    this.openMenu = menu;
+    this.changeDetector.detectChanges();
+    const firstItem = (keyboardEvent.currentTarget as HTMLElement).parentElement?.querySelector(
+      '[role="menu"] [role="menuitem"]',
+    );
+    (firstItem as HTMLButtonElement | null)?.focus();
+  }
+
+  closeMenu(): void {
+    this.openMenu = null;
+  }
+
+  handleMenuKeydown(event: KeyboardEvent): void {
+    const menu = event.currentTarget as HTMLElement;
+    const items = Array.from(
+      menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"], [role="menuitemradio"]'),
+    ).filter((item) => !item.disabled && item.getClientRects().length > 0);
+    const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      const activeMenu = this.openMenu;
+      this.closeMenu();
+      (menu.querySelector(`[data-menu-button="${activeMenu}"]`) as HTMLButtonElement | null)?.focus();
+      return;
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      const target = event.target;
+      if (target instanceof HTMLElement && ['INPUT', 'SELECT', 'TEXTAREA'].includes(target.tagName)) return;
+      event.preventDefault();
+      const direction = event.key === 'ArrowDown' ? 1 : -1;
+      items[(currentIndex + direction + items.length) % items.length]?.focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      items.at(-1)?.focus();
     }
   }
 
@@ -1312,6 +1380,29 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       (object) => object.kind !== 'empty' && object.kind !== 'group' && object.visible && object.opacity > 0,
     );
   }
+  get canBeginPathSelection(): boolean {
+    return !!this.selected && !this.selected.locked;
+  }
+  get canBeginTextPathSelection(): boolean {
+    return (
+      this.selected?.kind === 'text' && !this.selected.locked && this.project.objects.some(isPathSupport)
+    );
+  }
+  canAddAnimation(kind: AnimationKind): boolean {
+    const object = this.selected;
+    if (!object || object.locked) return false;
+    if (kind === 'move' && (object.pathTargetId || object.textPathTargetId)) return false;
+    if (
+      object.kind === 'group' &&
+      !['move', 'rotate', 'scale', 'fade', 'zIndex', 'pathProgress'].includes(kind)
+    ) {
+      return false;
+    }
+    if (kind === 'typewriter' && object.kind !== 'text') return false;
+    if (kind === 'textProgress' && object.kind !== 'text') return false;
+    if (kind === 'stroke' && !isStrokeProgressObject(object)) return false;
+    return true;
+  }
   get drawingTool(): DrawingTool | null {
     return this.shapeDrawing.tool;
   }
@@ -1486,10 +1577,12 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       'pointerdown',
       (event) => {
         const target = event.target;
-        if (!(target instanceof Element) || !target.closest('.app-menu-bar')) {
+        if (
+          !(target instanceof Element) ||
+          !target.closest('.app-menu-bar, .export-tools .app-menu-control')
+        ) {
           this.zone.run(() => {
-            this.helpMenuOpen = false;
-            this.viewMenuOpen = false;
+            this.openMenu = null;
           });
         }
         if (
@@ -1509,11 +1602,16 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       'keydown',
       (event) => {
         if (this.textEditSession) return;
-        if (event.key === 'Escape' && (this.helpMenuOpen || this.viewMenuOpen)) {
+        if (event.key === 'Escape' && this.openMenu) {
           event.preventDefault();
-          this.helpMenuOpen = false;
-          this.viewMenuOpen = false;
+          const menu = this.openMenu;
+          this.openMenu = null;
           this.changeDetector.detectChanges();
+          (
+            this.host.nativeElement.querySelector(
+              `[data-menu-button="${menu}"], .export-tools button[aria-expanded]`,
+            ) as HTMLButtonElement | null
+          )?.focus();
           return;
         }
         if (event.key === 'Escape' && this.manualGuideDrag) {
@@ -1610,6 +1708,16 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
           if (this.interaction?.type !== 'pan') this.canvasRef.nativeElement.style.cursor = 'grab';
         }
         if (editingText) return;
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'n') {
+          event.preventDefault();
+          this.newProject();
+          return;
+        }
+        if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'o') {
+          event.preventDefault();
+          void this.open();
+          return;
+        }
         if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
           event.preventDefault();
           if (event.shiftKey) void this.saveAs();
@@ -1625,18 +1733,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         }
         if (objectShortcutContext && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') {
           event.preventDefault();
-          const ids = this.project.objects
-            .filter(
-              (object) =>
-                object.kind !== 'empty' &&
-                (this.editingGroupId ? object.parentId === this.editingGroupId : !object.parentId),
-            )
-            .map((object) => object.id);
-          this.setObjectSelection(ids, ids.at(-1));
-          this.selectedActionId = null;
-          this.selectedKeyframeId = null;
-          this.render();
-          this.changeDetector.detectChanges();
+          this.selectAllObjects();
           return;
         }
         if (objectShortcutContext && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'd') {
@@ -3948,10 +4045,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         .map((id) => this.project.objects.find((object) => object.id === id))
         .filter((object): object is SceneObject => !!object);
       if (selected.length === 1 && selected[0].clipContent) {
-        return await this.saveAnimatedClipContent(
-          selected[0].clipContent,
-          `${selected[0].name}.laeclip`,
-        );
+        return await this.saveAnimatedClipContent(selected[0].clipContent, `${selected[0].name}.laeclip`);
       }
       const content = createAnimatedClipContentFromProject(
         this.project,

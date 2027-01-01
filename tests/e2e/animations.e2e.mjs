@@ -291,9 +291,9 @@ try {
   };
   const openHelpMenuItem = async (selector) => {
     const visible = await page.evaluate(`Boolean(document.querySelector(${JSON.stringify(selector)}))`);
-    if (!visible) await mouseClick('[data-help-menu-button]');
+    if (!visible) await mouseClick('[data-menu-button="help"]');
     await waitForEditorState(
-      `window.ng.getComponent(document.querySelector('lae-root')).helpMenuOpen && Boolean(document.querySelector(${JSON.stringify(selector)}))`,
+      `window.ng.getComponent(document.querySelector('lae-root')).openMenu === 'help' && Boolean(document.querySelector(${JSON.stringify(selector)}))`,
       `Help displays ${selector}`,
     );
   };

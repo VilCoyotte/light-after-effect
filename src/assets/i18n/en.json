@@ -121,11 +121,20 @@
     "selectedObject": "{{count}} selected object",
     "selectedObjects": "{{count}} selected objects",
     "selectedObjectsUpper": "{{count}} OBJECTS SELECTED",
-    "saved": "Saved"
+    "saved": "Saved",
+    "cut": "Cut",
+    "copy": "Copy",
+    "paste": "Paste",
+    "selectAll": "Select all"
   },
   "menu": {
     "file": "File",
     "edit": "Edit",
+    "insert": "Insert",
+    "object": "Object",
+    "animation": "Animation",
+    "clips": "Clips",
+    "export": "Export",
     "view": "View",
     "language": "Language",
     "auto": "Automatic — system language",
@@ -192,7 +201,8 @@
     "fit": "Fit and center composition",
     "timelineResize": "Drag to resize timeline",
     "panels": "Workspace navigation",
-    "duplicate": "Duplicate selected layer"
+    "duplicate": "Duplicate selected layer",
+    "toolbar": "Main toolbar"
   },
   "layers": {
     "add": "Add object",

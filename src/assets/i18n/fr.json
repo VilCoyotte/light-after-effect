@@ -121,11 +121,20 @@
     "selectedObject": "{{count}} objet sélectionné",
     "selectedObjects": "{{count}} objets sélectionnés",
     "selectedObjectsUpper": "{{count}} OBJETS SÉLECTIONNÉS",
-    "saved": "Enregistré"
+    "saved": "Enregistré",
+    "cut": "Couper",
+    "copy": "Copier",
+    "paste": "Coller",
+    "selectAll": "Tout sélectionner"
   },
   "menu": {
     "file": "Fichier",
     "edit": "Édition",
+    "insert": "Insertion",
+    "object": "Objet",
+    "animation": "Animation",
+    "clips": "Clips",
+    "export": "Exporter",
     "view": "Affichage",
     "language": "Langue",
     "auto": "Automatique — langue du système",
@@ -192,7 +201,8 @@
     "fit": "Ajuster et centrer la composition",
     "timelineResize": "Faire glisser pour redimensionner la timeline",
     "panels": "Navigation dans la zone de travail",
-    "duplicate": "Dupliquer le calque sélectionné"
+    "duplicate": "Dupliquer le calque sélectionné",
+    "toolbar": "Barre d’outils principale"
   },
   "layers": {
     "add": "Ajouter un objet",
