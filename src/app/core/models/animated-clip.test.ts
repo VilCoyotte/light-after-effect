@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   createAnimatedClipContentFromProject,
   createAnimatedClipFromGroup,
+  createProjectFromAnimatedClip,
   parseAnimatedClipFile,
   remapAnimatedClipIds,
   serializeAnimatedClipFile,
@@ -62,6 +63,7 @@ test('composition and selection export snapshots preserve project data without c
   };
   const sourceSnapshot = structuredClone(project);
   const composition = createAnimatedClipContentFromProject(project);
+  assert.equal(composition.fps, 30);
   assert.equal(composition.duration, 8);
   assert.equal(composition.objects.length, 4);
   assert.deepEqual([composition.objects.find((item) => item.id === 'character')?.x,
@@ -87,6 +89,40 @@ test('composition and selection export snapshots preserve project data without c
   };
   const dependentSelection = createAnimatedClipContentFromProject(withPathDependency, ['follower']);
   assert.deepEqual(dependentSelection.objects.map((item) => item.id), ['path-support', 'follower']);
+});
+
+test('opening a clip reconstructs editable root coordinates, movement keyframes, and source cadence', () => {
+  const project: Project = {
+    version: 5,
+    name: 'Root coordinates',
+    width: 800,
+    height: 600,
+    fps: 24,
+    duration: 4,
+    objects: [object('root', 'group'), object('child', 'circle', 'root')],
+    actions: [
+      {
+        id: 'root-move',
+        target: 'root',
+        kind: 'move',
+        start: 0,
+        duration: 1,
+        locked: false,
+        keyframes: [
+          { id: 'root-start', time: 0, value: [400, 300] },
+          { id: 'root-end', time: 1, value: [500, 350] },
+        ],
+      },
+    ],
+  };
+  const clip = createAnimatedClipContentFromProject(project);
+  const opened = createProjectFromAnimatedClip(clip);
+  assert.equal(opened.fps, 24);
+  assert.equal(opened.duration, project.duration);
+  assert.deepEqual(opened.objects, project.objects);
+  assert.deepEqual(opened.actions, project.actions);
+  const legacy = createProjectFromAnimatedClip({ ...clip, fps: undefined });
+  assert.equal(legacy.fps, 30);
 });
 
 test('clip creation preserves members and actions and rejects external path dependencies', () => {

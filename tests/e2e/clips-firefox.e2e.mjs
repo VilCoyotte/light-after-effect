@@ -246,8 +246,11 @@ async function main() {
         name: 'haricot-roundtrip.json',
         getFile: async () => new File([json], 'haricot-roundtrip.json', { type: 'application/json' }),
       }];
-      window.confirm = () => true;
-      const opened = await editor.open();
+      let opened = await editor.open();
+      if (!opened && editor.unsavedTransitionDialogOpen) {
+        await editor.resolveUnsavedTransition('discard');
+        opened = editor.project.objects.some((object) => object.clipContent?.objects.length === 5);
+      }
       const clip = editor.project.objects.find((object) => object.clipContent?.objects.length === 5);
       editor.time = 0;
       editor.render();
@@ -267,32 +270,98 @@ async function main() {
     assert.ok(roundTrip.nonTransparent > 1000, JSON.stringify(roundTrip));
 
     const libraryCard = await driver.executeAsync(`const done = arguments[arguments.length - 1];
+    let opacitySnapshot = null;
     (async () => {
       const editor = window.ng.getComponent(document.querySelector('lae-root'));
       const clip = editor.project.objects.find((object) => object.clipContent?.objects.length === 5);
       const entry = await editor.clipLibrary.addClip(clip.clipContent, 'Haricot spatial', null);
+      editor.renderer.setEditingGroup('haricot-group');
+      editor.dirty = false;
+      editor.newProject();
+      await editor.insertLibraryClip(entry.id);
+      editor.selectedObjectIds = [];
+      editor.render();
+      const staleContextAlphas = [...editor.renderer.displayObjects.values()].map((record) => record.container.alpha);
+      const staleContextFrame = await editor.renderer.extractFrame();
+      const staleContextPixels = staleContextFrame.getContext('2d').getImageData(0, 0, staleContextFrame.width, staleContextFrame.height).data;
+      let staleContextVisiblePixels = 0;
+      for (let index = 3; index < staleContextPixels.length; index += 4) if (staleContextPixels[index] > 0) staleContextVisiblePixels++;
+      if (editor.renderer.editingGroupId !== null || !staleContextAlphas.every((value) => value === 1) || staleContextVisiblePixels < 1000)
+        throw new Error('Firefox retained stale group opacity after inserting a library clip: ' + JSON.stringify({ rendererGroup: editor.renderer.editingGroupId, staleContextAlphas, staleContextVisiblePixels }));
+      opacitySnapshot = { staleContextAlphas, staleContextVisiblePixels, frame: staleContextFrame.toDataURL() };
+      editor.dirty = false;
       await editor.generateLibraryThumbnail(entry.id);
       editor.changeDetector.detectChanges();
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const panel = document.querySelector('lae-clip-library-panel');
       const card = [...panel.querySelectorAll('.clip-card')].find((item) => item.textContent.includes('Haricot spatial'));
       if (!card) throw new Error('The saved Haricot entry was not shown in the clip library.');
-      card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: innerWidth - 8, clientY: innerHeight - 8 }));
+      const currentSourceCard = [...panel.querySelectorAll('.clip-card')].find((item) => item.querySelector('.clip-name')?.textContent.trim() === 'Haricot spatial');
+      currentSourceCard.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: innerWidth - 8, clientY: innerHeight - 8 }));
       editor.changeDetector.detectChanges();
       const contextMenu = document.querySelector('.clip-context-menu');
       if (!contextMenu) throw new Error('The custom clip menu did not open in Firefox.');
       const menuRect = contextMenu.getBoundingClientRect();
       if (menuRect.right > innerWidth || menuRect.bottom > innerHeight || menuRect.left < 0 || menuRect.top < 0)
         throw new Error('The Firefox context menu exceeded the viewport: ' + JSON.stringify(menuRect.toJSON()));
-      const menuItems = [...contextMenu.querySelectorAll('[role="menuitem"]')].map((item) => item.firstChild.textContent.trim());
-      contextMenu.querySelectorAll('[role="menuitem"]')[3].click();
+      const menuItems = [...contextMenu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent.trim().replace(/(?:F2|Del)$/, '').trim());
+      contextMenu.querySelectorAll('[role="menuitem"]')[5].click();
       await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       const duplicate = editor.clipLibrary.snapshot().clips.find((item) => item.name === 'Haricot spatial — copy');
       if (!duplicate) throw new Error('Duplicate did not create an independent library entry in Firefox.');
       const duplicateContent = await editor.clipLibrary.readClip(duplicate.id);
       if (duplicateContent.objects === clip.clipContent.objects || duplicateContent.objects.length !== clip.clipContent.objects.length)
         throw new Error('Duplicate content shares object references or lost objects.');
-      const image = card.querySelector('img');
+      const sourceBeforeOpen = await editor.clipLibrary.readClip(entry.id);
+      const sourceRevision = editor.clipLibrary.snapshot().clips.find((item) => item.id === entry.id).updatedAt;
+      [...panel.querySelectorAll('.clip-card')].find((item) => item.querySelector('.clip-name')?.textContent.trim() === 'Haricot spatial').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: innerWidth - 8, clientY: innerHeight - 8 }));
+      editor.changeDetector.detectChanges();
+      document.querySelectorAll('.clip-context-menu [role="menuitem"]')[2].click();
+      await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      if (editor.project.objects.length !== 5 || editor.project.actions.length !== 3 || editor.libraryClipEditingContext?.clipId !== entry.id)
+        throw new Error('Firefox did not open the actual clip members and animations for editing: ' + JSON.stringify({ objects: editor.project.objects.length, actions: editor.project.actions.length, clipContext: editor.libraryClipEditingContext?.clipId, expected: entry.id, dirty: editor.dirty, dialog: editor.unsavedTransitionDialogOpen, feedback: editor.projectFileFeedback }));
+      const firstRoot = editor.project.objects.find((object) => !object.parentId);
+      editor.updateMcpObject(firstRoot.id, { x: firstRoot.x + 55 });
+      if (JSON.stringify(await editor.clipLibrary.readClip(entry.id)) !== JSON.stringify(sourceBeforeOpen))
+        throw new Error('Firefox changed the stored source before explicit update.');
+      await editor.save();
+      editor.changeDetector.detectChanges();
+      if (!document.querySelector('[aria-labelledby="clip-update-title"]')) throw new Error('Firefox update dialog did not open.');
+      document.querySelector('[aria-labelledby="clip-update-title"] .primary').click();
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      editor.changeDetector.detectChanges();
+      const updatedEntry = editor.clipLibrary.snapshot().clips.find((item) => item.id === entry.id);
+      if (updatedEntry.updatedAt <= sourceRevision) throw new Error('Firefox did not advance the clip revision after update.');
+      const updatedSource = await editor.clipLibrary.readClip(entry.id);
+      if (updatedSource.objects.find((object) => !object.parentId).x !== sourceBeforeOpen.objects.find((object) => !object.parentId).x + 55)
+        throw new Error('Firefox did not persist the updated object content.');
+      await editor.editClipFromLibrary(entry.id);
+      const unchangedSource = await editor.clipLibrary.readClip(entry.id);
+      const variantRoot = editor.project.objects.find((object) => !object.parentId);
+      editor.updateMcpObject(variantRoot.id, { x: variantRoot.x + 35 });
+      await editor.saveEditedClipAsNew();
+      editor.clipVariantName = 'Haricot variante Firefox';
+      await editor.confirmSaveEditedClipAsNew();
+      const variantId = editor.libraryClipEditingContext?.clipId;
+      if (!variantId || variantId === entry.id) throw new Error('Firefox variant has no independent id.');
+      if (JSON.stringify(await editor.clipLibrary.readClip(entry.id)) !== JSON.stringify(unchangedSource))
+        throw new Error('Firefox variant creation changed the source clip.');
+      const variantBeforeSave = await editor.clipLibrary.readClip(variantId);
+      const attachedRoot = editor.project.objects.find((object) => !object.parentId);
+      editor.updateMcpObject(attachedRoot.id, { x: attachedRoot.x + 20 });
+      await editor.save();
+      editor.changeDetector.detectChanges();
+      if (!document.querySelector('[aria-labelledby="clip-update-title"]')) throw new Error('Firefox variant update dialog did not open.');
+      document.querySelector('[aria-labelledby="clip-update-title"] .primary').click();
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      const variantAfterSave = await editor.clipLibrary.readClip(variantId);
+      if (variantAfterSave.objects.find((object) => !object.parentId).x === variantBeforeSave.objects.find((object) => !object.parentId).x)
+        throw new Error('Firefox Ctrl+S did not update the attached variant.');
+      await editor.openLibraryClipAsComposition(entry.id);
+      editor.changeDetector.detectChanges();
+      if (editor.libraryClipEditingContext || editor.project.objects.length !== 5)
+        throw new Error('Firefox open-as-composition did not create an ordinary independent project.');
+      const image = [...panel.querySelectorAll('.clip-card')].find((item) => item.textContent.includes('Haricot spatial'))?.querySelector('img');
       if (!image?.complete || image.naturalWidth !== 320 || image.naturalHeight !== 240)
         throw new Error('The library did not render its 4:3 PNG thumbnail: ' + JSON.stringify({state: editor.clipLibrary.thumbnailStates()[entry.id], source: !!editor.clipLibrary.thumbnails()[entry.id], image: !!image, complete: image?.complete, width: image?.naturalWidth, height: image?.naturalHeight}));
       const thumbCanvas = document.createElement('canvas');
@@ -314,11 +383,18 @@ async function main() {
         id: entry.id, name: entry.name, visible, transparent,
         cardWidth: rect.width, previewWidth: image.getBoundingClientRect().width,
         previewHeight: image.getBoundingClientRect().height,
-        gridColumns, menuItems,
+        gridColumns, menuItems, opacitySnapshot,
+        staleContextAlphas, staleContextVisiblePixels,
         looped: frames[0] === frames[2], changed: frames[0] !== frames[1],
       };
-    })().then(done).catch((error) => done({ error: String(error) }));
+    })().then(done).catch((error) => done({ error: String(error), opacitySnapshot }));
   `);
+    if (libraryCard.opacitySnapshot?.frame) {
+      await writeFile(
+        path.join(os.tmpdir(), 'lae-clip-opacity-after-firefox.png'),
+        Buffer.from(libraryCard.opacitySnapshot.frame.split(',')[1], 'base64'),
+      );
+    }
     assert.equal(libraryCard.name, 'Haricot spatial', JSON.stringify(libraryCard));
     assert.ok(libraryCard.visible > 1000, JSON.stringify(libraryCard));
     assert.ok(libraryCard.transparent > 1000, JSON.stringify(libraryCard));
@@ -329,7 +405,7 @@ async function main() {
     );
     assert.equal(libraryCard.looped, true, JSON.stringify(libraryCard));
     assert.equal(libraryCard.changed, true, JSON.stringify(libraryCard));
-    assert.deepEqual(libraryCard.menuItems, ['Insert', 'Preview', 'Rename', 'Duplicate', 'Move to', 'Export', 'Properties', 'Delete']);
+    assert.deepEqual(libraryCard.menuItems, ['Insert', 'Preview', 'Edit clip…', 'Open as new composition…', 'Rename', 'Duplicate', 'Move to', 'Export', 'Properties', 'Delete']);
     await driver.execute(`(() => {
       const card = [...document.querySelectorAll('.clip-card')].find((item) => item.textContent.includes('Haricot spatial'));
       card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: innerWidth - 8, clientY: innerHeight - 8 }));

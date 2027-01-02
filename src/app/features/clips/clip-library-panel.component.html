@@ -172,6 +172,9 @@
     <button role="menuitem" tabindex="0" (click)="performClipAction('insert')">{{ 'library.insert' | translate }}</button>
     <button role="menuitem" tabindex="-1" (click)="performClipAction('preview')">{{ 'library.preview' | translate }}</button>
     <div class="menu-separator"></div>
+    <button role="menuitem" tabindex="-1" (click)="performClipAction('edit')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 5H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8M15 3h6v6M10 14 21 3M8 16l3-.7" /></svg>{{ 'library.editClip' | translate }}</button>
+    <button role="menuitem" tabindex="-1" (click)="performClipAction('open-composition')"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M12 12v7m-3.5-3.5h7" /></svg>{{ 'library.openAsComposition' | translate }}</button>
+    <div class="menu-separator"></div>
     <button role="menuitem" tabindex="-1" (click)="performClipAction('rename')">{{ 'library.rename' | translate }} <small>F2</small></button>
     <button role="menuitem" tabindex="-1" (click)="performClipAction('duplicate')">{{ 'library.duplicate' | translate }}</button>
     <button role="menuitem" tabindex="-1" (click)="performClipAction('move')">{{ 'library.moveTo' | translate }}</button>

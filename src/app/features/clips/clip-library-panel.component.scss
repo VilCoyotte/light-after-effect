@@ -256,7 +256,7 @@
 .clip-context-menu {
   position: fixed;
   z-index: 10000;
-  width: 218px;
+  width: 270px;
   padding: 5px;
   border: 1px solid #494c58;
   border-radius: 7px;
@@ -273,6 +273,7 @@
   text-align: left;
   background: transparent;
 }
+.clip-context-menu button svg { width: 17px; height: 17px; margin-right: 9px; }
 .clip-context-menu button:hover, .clip-context-menu button:focus-visible { background: #34313f; }
 .clip-context-menu small { color: #a4a6b0; }
 .menu-separator { height: 1px; margin: 4px 5px; background: #41434d; }

@@ -95,6 +95,16 @@ button:hover,
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.clip-editing-badge {
+  display: inline-block;
+  margin-left: 5px;
+  padding: 2px 6px;
+  border: 1px solid #554b70;
+  border-radius: 999px;
+  color: #c8b8ff;
+  font-size: 10px;
+  vertical-align: middle;
+}
 .toolbar {
   margin-left: auto;
   min-width: 0;

@@ -160,6 +160,8 @@ export interface AnimatedClipContent {
   name: string;
   width: number;
   height: number;
+  /** Optional for compatibility with clips created before the cadence field was stored. */
+  fps?: number;
   duration: number;
   objects: SceneObject[];
   actions: AnimationAction[];

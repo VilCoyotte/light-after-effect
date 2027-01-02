@@ -1,6 +1,6 @@
 import { Injectable } from '@angular/core';
 import type { AnimatedClipContent, Project } from '../models/project.model';
-import { createDemoProject } from '../models/demo-project';
+import { createProjectFromAnimatedClip } from '../models/animated-clip';
 import { PixiSceneRenderer, type VideoFrameSession } from '../../engine/rendering/pixi-scene-renderer';
 
 export interface ClipPreviewSession {
@@ -86,33 +86,7 @@ export class ClipLibraryRenderService {
   }
 
   private async createFrameSession(content: AnimatedClipContent): Promise<VideoFrameSession> {
-    const source = createDemoProject();
-    const rootIds = new Set(content.objects.filter((object) => !object.parentId).map((object) => object.id));
-    const objects = structuredClone(content.objects);
-    for (const object of objects) {
-      if (!rootIds.has(object.id)) continue;
-      object.x += content.width / 2;
-      object.y += content.height / 2;
-    }
-    const actions = structuredClone(content.actions);
-    for (const action of actions) {
-      if (action.kind !== 'move' || !rootIds.has(action.target)) continue;
-      action.keyframes = action.keyframes.map((keyframe) => ({
-        ...keyframe,
-        value: [keyframe.value[0] + content.width / 2, keyframe.value[1] + content.height / 2],
-      }));
-    }
-    // Clip root coordinates are centered around the clip origin; the standalone scene uses top-left coordinates.
-    const project: Project = {
-      ...source,
-      name: content.name,
-      width: content.width,
-      height: content.height,
-      duration: content.duration,
-      backgroundColor: null,
-      objects,
-      actions,
-    };
+    const project: Project = createProjectFromAnimatedClip(content);
     return this.renderer.createVideoFrameSession(project, RENDER_WIDTH, RENDER_HEIGHT, null);
   }
 

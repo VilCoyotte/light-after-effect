@@ -75,11 +75,11 @@ async function main() {
       editor.changeDetector.detectChanges();
       const menu = document.querySelector('.clip-context-menu');
       if (!menu) throw new Error('The custom clip menu did not open.');
-      const menuItems = [...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.firstChild.textContent.trim());
+      const menuItems = [...menu.querySelectorAll('[role="menuitem"]')].map((item) => item.textContent.trim().replace(/(?:F2|Del)$/, '').trim());
       const menuRect = menu.getBoundingClientRect();
       if (menuRect.right > innerWidth || menuRect.bottom > innerHeight || menuRect.left < 0 || menuRect.top < 0)
         throw new Error('The clip menu was not clamped to the viewport: ' + JSON.stringify(menuRect.toJSON()));
-      menu.querySelectorAll('[role="menuitem"]')[3].click();
+      menu.querySelectorAll('[role="menuitem"]')[5].click();
       await new Promise((resolve) => setTimeout(resolve, 30));
       editor.changeDetector.detectChanges();
       const duplicate = editor.clipLibrary.snapshot().clips.find((item) => item.name === 'Haricot spatial — copy');
@@ -89,7 +89,7 @@ async function main() {
         throw new Error('Duplicate content was not deep-copied.');
       card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 840 }));
       editor.changeDetector.detectChanges();
-      document.querySelectorAll('.clip-context-menu [role="menuitem"]')[2].click();
+      document.querySelectorAll('.clip-context-menu [role="menuitem"]')[4].click();
       editor.changeDetector.detectChanges();
       const renameDialog = document.querySelector('.library-dialog');
       if (!renameDialog) throw new Error('Rename dialog did not open.');
@@ -100,7 +100,7 @@ async function main() {
       if (!editor.clipLibrary.snapshot().clips.some((item) => item.name === 'Haricot renommé')) throw new Error('Rename was not persisted.');
       card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 840 }));
       editor.changeDetector.detectChanges();
-      document.querySelectorAll('.clip-context-menu [role="menuitem"]')[6].click();
+      document.querySelectorAll('.clip-context-menu [role="menuitem"]')[8].click();
       editor.changeDetector.detectChanges();
       if (!document.querySelector('.library-dialog .properties-content')) throw new Error('Properties dialog did not open.');
       document.querySelector('.library-dialog button').click();
@@ -109,7 +109,7 @@ async function main() {
       editor.openLibrary = true;
       card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 840 }));
       editor.changeDetector.detectChanges();
-      document.querySelectorAll('.clip-context-menu [role="menuitem"]')[4].click();
+      document.querySelectorAll('.clip-context-menu [role="menuitem"]')[6].click();
       editor.changeDetector.detectChanges();
       const moveDialog = document.querySelector('.library-dialog');
       if (!moveDialog || !moveDialog.querySelector('select')) throw new Error('Move folder picker did not open.');
@@ -156,7 +156,7 @@ async function main() {
     assert.deepEqual(result.dimensions, [320, 240], JSON.stringify(result));
     assert.equal(result.previewChanged, true, JSON.stringify(result));
     assert.equal(result.previewLooped, true, JSON.stringify(result));
-    assert.deepEqual(result.menuItems, ['Insert', 'Preview', 'Rename', 'Duplicate', 'Move to', 'Export', 'Properties', 'Delete']);
+    assert.deepEqual(result.menuItems, ['Insert', 'Preview', 'Edit clip…', 'Open as new composition…', 'Rename', 'Duplicate', 'Move to', 'Export', 'Properties', 'Delete']);
     assert.ok(result.visible > 1_000 && result.transparent > 1_000, JSON.stringify(result));
     assert.ok(result.cardWidth >= 128 && result.columns >= 2, JSON.stringify(result));
     const captureDialog = async (name, kind) => {
@@ -167,7 +167,7 @@ async function main() {
           const card = [...document.querySelectorAll('.clip-card')].find((item) => item.textContent.includes('Haricot renommé'));
           card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 840 }));
           editor.changeDetector.detectChanges();
-          document.querySelectorAll('.clip-context-menu [role="menuitem"]')[6].click();
+          document.querySelectorAll('.clip-context-menu [role="menuitem"]')[8].click();
         } else panel.openDialog('${kind}', '${result.sourceId}');
         editor.changeDetector.detectChanges();
       })()`);
@@ -185,6 +185,189 @@ async function main() {
     await captureDialog('move', 'move');
     await captureDialog('properties', 'properties');
     await captureDialog('delete', 'delete');
+    const opacityLifecycle = await window.webContents.executeJavaScript(`(async () => {
+      const editor = window.ng.getComponent(document.querySelector('lae-root'));
+      editor.dirty = false;
+      await editor.newProject();
+      editor.renderer.setEditingGroup('haricot-group');
+      editor.dirty = false;
+      await editor.newProject();
+      editor.gridVisible = false;
+      await editor.insertLibraryClip('${result.sourceId}');
+      editor.selectedObjectIds = [];
+      editor.render();
+      const wrapper = editor.project.objects[0];
+      const frame = await editor.renderer.extractFrame();
+      const framePixels = frame.getContext('2d').getImageData(0, 0, frame.width, frame.height).data;
+      let visiblePixels = 0;
+      for (let index = 3; index < framePixels.length; index += 4) if (framePixels[index] > 0) visiblePixels++;
+      editor.dirty = false;
+      return {
+        rendererGroup: editor.renderer.editingGroupId,
+        wrapperOpacity: wrapper.opacity,
+        alpha: [...editor.renderer.displayObjects.values()].map((record) => record.container.alpha),
+        visiblePixels,
+        frame: frame.toDataURL(),
+      };
+    })()`);
+    assert.equal(opacityLifecycle.rendererGroup, null, JSON.stringify(opacityLifecycle));
+    assert.equal(opacityLifecycle.wrapperOpacity, 1, JSON.stringify(opacityLifecycle));
+    assert.ok(opacityLifecycle.alpha.every((alpha) => alpha === 1), JSON.stringify(opacityLifecycle));
+    assert.ok(opacityLifecycle.visiblePixels > 1_000, JSON.stringify(opacityLifecycle));
+    await fs.writeFile('/tmp/lae-clip-opacity-after-electron.png', Buffer.from(opacityLifecycle.frame.split(',')[1], 'base64'));
+    const editingResult = await window.webContents.executeJavaScript(`(async () => {
+      const editor = window.ng.getComponent(document.querySelector('lae-root'));
+      const sourceId = '${result.sourceId}';
+      const sourceBeforeOpen = await editor.clipLibrary.readClip(sourceId);
+      const entryBeforeOpen = editor.clipLibrary.snapshot().clips.find((item) => item.id === sourceId);
+      editor.updateTestSourceFolderId = entryBeforeOpen.folderId;
+      const editSucceeded = await editor.editClipFromLibrary(sourceId);
+      editor.changeDetector.detectChanges();
+      const opened = {
+        objectCount: editor.project.objects.length,
+        actionCount: editor.project.actions.length,
+        dimensions: [editor.project.width, editor.project.height],
+        duration: editor.project.duration,
+        fps: editor.project.fps,
+        editContext: editor.libraryClipEditingContext?.clipId,
+      };
+      if (!editSucceeded || opened.objectCount !== 5 || opened.actionCount !== 3 || opened.editContext !== sourceId)
+        throw new Error('Clip did not open as an editable composition: ' + JSON.stringify(opened));
+      const object = editor.project.objects.find((item) => !item.parentId);
+      const originalX = object.x;
+      editor.updateMcpObject(object.id, { x: originalX + 80 });
+      if (JSON.stringify(await editor.clipLibrary.readClip(sourceId)) !== JSON.stringify(sourceBeforeOpen))
+        throw new Error('Opening/editing changed the source before confirmation.');
+      editor.updateTestSourceX = originalX;
+      return opened;
+    })()`);
+    assert.equal(editingResult.objectCount, 5);
+    assert.equal(editingResult.actionCount, 3);
+    assert.deepEqual(editingResult.dimensions, [512, 512]);
+    assert.equal(editingResult.duration, 1.2);
+    assert.equal(editingResult.fps, 30);
+    await fs.writeFile('/tmp/lae-clip-library-edit-electron.png', (await window.webContents.capturePage()).toPNG());
+    await window.webContents.executeJavaScript(`(() => {
+      const editor = window.ng.getComponent(document.querySelector('lae-root'));
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true }));
+      editor.changeDetector.detectChanges();
+      if (!document.querySelector('[aria-labelledby="clip-update-title"]')) throw new Error('Update confirmation did not open.');
+    })()`);
+    await fs.writeFile('/tmp/lae-clip-library-update-electron.png', (await window.webContents.capturePage()).toPNG());
+    await window.webContents.executeJavaScript(`(async () => {
+      const editor = window.ng.getComponent(document.querySelector('lae-root'));
+      document.querySelector('[aria-labelledby="clip-update-title"] .primary').click();
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      editor.changeDetector.detectChanges();
+      const sourceId = '${result.sourceId}';
+      const updatedEntry = editor.clipLibrary.snapshot().clips.find((item) => item.id === sourceId);
+      const updatedContent = await editor.clipLibrary.readClip(sourceId);
+      const updatedThumbnail = await editor.clipLibrary.readThumbnail(sourceId);
+      if (!updatedEntry || updatedEntry.name !== 'Haricot renommé' || updatedEntry.folderId === null)
+        throw new Error('Update did not preserve the source identity/name/folder.');
+      if (updatedContent.objects.find((item) => !item.parentId).x !== editor.updateTestSourceX + 80 - editor.project.width / 2)
+        throw new Error('Confirmed update did not persist the edited object.');
+      if (!updatedThumbnail || editor.clipLibrary.thumbnailStates()[sourceId] !== 'ready')
+        throw new Error('Confirmed update did not rebuild the stale clip thumbnail.');
+      await editor.editClipFromLibrary(sourceId);
+      const sourceBeforeVariant = await editor.clipLibrary.readClip(sourceId);
+      const variantObject = editor.project.objects.find((item) => !item.parentId);
+      editor.updateMcpObject(variantObject.id, { x: variantObject.x + 40 });
+      await editor.saveEditedClipAsNew();
+      editor.clipVariantName = 'Haricot variante';
+      editor.changeDetector.detectChanges();
+      editor.updateTestOriginalSource = sourceBeforeVariant;
+      return { variantObjectId: variantObject.id };
+    })()`);
+    await fs.writeFile('/tmp/lae-clip-library-variant-electron.png', (await window.webContents.capturePage()).toPNG());
+    const variantPhase = await window.webContents.executeJavaScript(`(async () => {
+      const editor = window.ng.getComponent(document.querySelector('lae-root'));
+      await editor.confirmSaveEditedClipAsNew();
+      const sourceId = '${result.sourceId}';
+      const sourceBeforeVariant = editor.updateTestOriginalSource;
+      const variantContextId = editor.libraryClipEditingContext?.clipId;
+      if (!variantContextId || variantContextId === sourceId) throw new Error('Variant did not receive an independent clip id.');
+      const variantBeforeSave = await editor.clipLibrary.readClip(variantContextId);
+      if (JSON.stringify(await editor.clipLibrary.readClip(sourceId)) !== JSON.stringify(sourceBeforeVariant))
+        throw new Error('Creating a variant modified the source clip.');
+      const secondObject = editor.project.objects.find((item) => !item.parentId);
+      editor.updateMcpObject(secondObject.id, { x: secondObject.x + 25 });
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true }));
+      editor.changeDetector.detectChanges();
+      document.querySelector('[aria-labelledby="clip-update-title"] .primary').click();
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      editor.changeDetector.detectChanges();
+      const variantAfterSave = await editor.clipLibrary.readClip(variantContextId);
+      if (variantAfterSave.objects.find((item) => item.id === secondObject.id).x === variantBeforeSave.objects.find((item) => item.id === secondObject.id).x)
+        throw new Error('Save shortcut path did not update the attached variant.');
+      const colorTarget = editor.project.objects.find((item) => item.kind === 'image');
+      editor.updateMcpObject(colorTarget.id, { color: '#ff8b38' });
+      await editor.saveEditedClipAsNew();
+      editor.clipVariantName = 'Haricot deuxième variante';
+      await editor.confirmSaveEditedClipAsNew();
+      const secondVariantId = editor.libraryClipEditingContext?.clipId;
+      if (!secondVariantId || secondVariantId === sourceId || secondVariantId === variantContextId)
+        throw new Error('The second independent clip variant was not created.');
+      editor.enterGroup('haricot-group');
+      if (editor.renderer.editingGroupId !== 'haricot-group') throw new Error('Group isolation was not active before closing the edited clip.');
+      await editor.newProject();
+      editor.gridVisible = false;
+      await editor.insertLibraryClip(sourceId);
+      editor.selectedObjectIds = [];
+      editor.render();
+      const originalCanvas = await editor.renderer.extractFrame();
+      const originalPixels = originalCanvas.getContext('2d').getImageData(0, 0, originalCanvas.width, originalCanvas.height).data;
+      let originalHash = 2166136261;
+      for (const byte of originalPixels) originalHash = Math.imul(originalHash ^ byte, 16777619);
+      const alphaAfterOriginal = [...editor.renderer.displayObjects.values()].map((record) => record.container.alpha);
+      const originalWrapper = editor.project.objects.find((item) => item.clipContent?.name === 'Haricot renommé');
+      editor.updateMcpObject(originalWrapper.id, { x: 420 });
+      await editor.insertLibraryClip(variantContextId);
+      const firstVariant = editor.project.objects.at(-1);
+      editor.updateMcpObject(firstVariant.id, { x: 960 });
+      await editor.insertLibraryClip(secondVariantId);
+      const secondVariant = editor.project.objects.at(-1);
+      editor.updateMcpObject(secondVariant.id, { x: 1500 });
+      editor.selectedObjectIds = [];
+      editor.render();
+      const allAlpha = [...editor.renderer.displayObjects.values()].map((record) => record.container.alpha);
+      const finalCanvas = await editor.renderer.extractFrame();
+      const finalPixels = finalCanvas.getContext('2d').getImageData(0, 0, finalCanvas.width, finalCanvas.height).data;
+      let finalHash = 2166136261;
+      for (const byte of finalPixels) finalHash = Math.imul(finalHash ^ byte, 16777619);
+      return {
+        sourceId,
+        variantId: variantContextId,
+        secondVariantId,
+        folderId: editor.updateTestSourceFolderId,
+        originalHash: originalHash >>> 0,
+        finalHash: finalHash >>> 0,
+        alphaAfterOriginal,
+        allAlpha,
+        editorGroup: editor.editingGroupId,
+        modelClipOpacities: editor.project.objects.flatMap((object) => object.clipContent?.objects.map((member) => member.opacity) ?? []),
+      };
+    })()`);
+    await window.webContents.executeJavaScript(`(() => {
+      const editor = window.ng.getComponent(document.querySelector('lae-root'));
+      const panel = window.ng.getComponent(document.querySelector('lae-clip-library-panel'));
+      panel.folderId = '${variantPhase.folderId}';
+      editor.changeDetector.detectChanges();
+    })()`);
+    await delay(100);
+    await fs.writeFile('/tmp/lae-clip-library-original-and-variant-electron.png', (await window.webContents.capturePage()).toPNG());
+    await window.webContents.executeJavaScript(`(() => {
+      const editor = window.ng.getComponent(document.querySelector('lae-root'));
+      editor.openMenu = 'clips';
+      editor.changeDetector.detectChanges();
+    })()`);
+    await delay(50);
+    await fs.writeFile('/tmp/lae-clip-menu-electron.png', (await window.webContents.capturePage()).toPNG());
+    await fs.writeFile('/tmp/lae-clip-library-composition-electron.png', (await window.webContents.capturePage()).toPNG());
+    assert.notEqual(variantPhase.sourceId, variantPhase.variantId);
+    assert.ok(variantPhase.alphaAfterOriginal.every((alpha) => alpha === 1), JSON.stringify(variantPhase));
+    assert.ok(variantPhase.allAlpha.every((alpha) => alpha === 1), JSON.stringify(variantPhase));
+    assert.ok(variantPhase.modelClipOpacities.every((opacity) => opacity === 1), JSON.stringify(variantPhase));
     await window.webContents.executeJavaScript(`(() => {
       const editor = window.ng.getComponent(document.querySelector('lae-root'));
       const panel = window.ng.getComponent(document.querySelector('lae-clip-library-panel'));
@@ -201,11 +384,27 @@ async function main() {
     await delay(50);
     await fs.writeFile(path.join(os.tmpdir(), 'lae-clip-library-menu-electron.png'), (await window.webContents.capturePage()).toPNG());
     await window.webContents.executeJavaScript(`(() => {
-      document.querySelectorAll('.clip-context-menu [role="menuitem"]')[6].click();
+      document.querySelectorAll('.clip-context-menu [role="menuitem"]')[8].click();
       window.ng.getComponent(document.querySelector('lae-root')).changeDetector.detectChanges();
     })()`);
     await delay(50);
     await fs.writeFile(path.join(os.tmpdir(), 'lae-clip-library-properties-electron.png'), (await window.webContents.capturePage()).toPNG());
+    await window.webContents.executeJavaScript(`(() => {
+      const editor = window.ng.getComponent(document.querySelector('lae-root'));
+      const object = editor.project.objects[0];
+      editor.updateMcpObject(object.id, { x: object.x + 17 });
+      return editor.onDesktopCloseRequest();
+    })()`);
+    await delay(50);
+    await fs.writeFile(path.join(os.tmpdir(), 'lae-clip-unsaved-close-electron.png'), (await window.webContents.capturePage()).toPNG());
+    const closeGuard = await window.webContents.executeJavaScript(`(async () => {
+      const editor = window.ng.getComponent(document.querySelector('lae-root'));
+      const wasDirty = editor.dirty;
+      const dialogVisible = !!document.querySelector('[aria-labelledby="unsaved-project-title"]');
+      await editor.resolveUnsavedTransition('cancel');
+      return { wasDirty, dialogVisible, dirtyAfterCancel: editor.dirty };
+    })()`);
+    assert.deepEqual(closeGuard, { wasDirty: true, dialogVisible: true, dirtyAfterCancel: true });
     const screenshot = await window.webContents.capturePage();
     await fs.writeFile(path.join(os.tmpdir(), 'lae-clip-library-electron.png'), screenshot.toPNG());
     process.stdout.write(

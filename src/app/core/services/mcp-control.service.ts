@@ -105,6 +105,10 @@ export interface McpEditorHost {
   exportMcpSelectionAsClip(objectIds?: string[]): Promise<unknown>;
   getMcpClipLibrary(query?: string, folderId?: string | null): Promise<unknown>;
   getMcpLibraryClipProperties(id: string): Promise<unknown>;
+  openMcpLibraryClipForEdit(id: string): Promise<unknown>;
+  openMcpLibraryClipAsComposition(id: string): Promise<unknown>;
+  saveMcpEditedLibraryClip(): Promise<unknown>;
+  saveMcpEditedLibraryClipAsNew(name: string, folderId: string | null): Promise<unknown>;
   addMcpCompositionToClipLibrary(): Promise<unknown>;
   addMcpSelectionToClipLibrary(objectIds?: string[]): Promise<unknown>;
   insertMcpLibraryClip(id: string): Promise<unknown>;
@@ -279,6 +283,21 @@ export class McpControlService {
         );
       case 'clip-library.properties':
         return host.getMcpLibraryClipProperties(requiredString(params, 'clipId'));
+      case 'clip-library.open-edit':
+        assertWrite(host, params);
+        return host.openMcpLibraryClipForEdit(requiredString(params, 'clipId'));
+      case 'clip-library.open-composition':
+        assertWrite(host, params);
+        return host.openMcpLibraryClipAsComposition(requiredString(params, 'clipId'));
+      case 'clip-library.update-edited':
+        assertWrite(host, params);
+        return host.saveMcpEditedLibraryClip();
+      case 'clip-library.save-edited-as-new':
+        assertWrite(host, params);
+        return host.saveMcpEditedLibraryClipAsNew(
+          requiredString(params, 'name'),
+          optionalNullableString(params, 'folderId') ?? null,
+        );
       case 'clip-library.add-composition':
         assertWrite(host, params);
         return host.addMcpCompositionToClipLibrary();

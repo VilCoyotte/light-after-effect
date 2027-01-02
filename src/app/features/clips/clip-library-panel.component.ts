@@ -26,6 +26,8 @@ export class ClipLibraryPanelComponent implements OnInit, OnDestroy {
   @Output() importClip = new EventEmitter<void>();
   @Output() insert = new EventEmitter<string>();
   @Output() exportClip = new EventEmitter<string>();
+  @Output() editClip = new EventEmitter<string>();
+  @Output() openAsComposition = new EventEmitter<string>();
   @Output() widthChange = new EventEmitter<number>();
   @Output() close = new EventEmitter<void>();
   readonly library = inject(ClipLibraryService);
@@ -200,6 +202,13 @@ export class ClipLibraryPanelComponent implements OnInit, OnDestroy {
   selectClip(id: string): void {
     this.selectedClipId = id;
   }
+  focusClip(id: string, folderId: string | null): void {
+    this.stopPreview();
+    this.closeClipMenu();
+    this.query = '';
+    this.folderId = folderId;
+    this.selectedClipId = id;
+  }
   openClipMenu(event: MouseEvent, id: string): void {
     event.preventDefault();
     event.stopPropagation();
@@ -207,8 +216,8 @@ export class ClipLibraryPanelComponent implements OnInit, OnDestroy {
     this.stopPreview();
     this.menuClipId = id;
     this.menuIndex = 0;
-    const width = 218;
-    const height = 360;
+    const width = 270;
+    const height = 430;
     this.menuPosition = {
       x: Math.max(8, Math.min(event.clientX, window.innerWidth - width - 8)),
       y: Math.max(8, Math.min(event.clientY, window.innerHeight - height - 8)),
@@ -227,7 +236,7 @@ export class ClipLibraryPanelComponent implements OnInit, OnDestroy {
     if (this.menuClipId) {
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); this.closeClipMenu(); }
       else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-        event.preventDefault(); this.menuIndex = (this.menuIndex + (event.key === 'ArrowDown' ? 1 : 7)) % 8;
+        event.preventDefault(); this.menuIndex = (this.menuIndex + (event.key === 'ArrowDown' ? 1 : 9)) % 10;
         document.querySelectorAll<HTMLElement>('.clip-context-menu [role="menuitem"]')[this.menuIndex]?.focus();
       }
       return;
@@ -249,6 +258,8 @@ export class ClipLibraryPanelComponent implements OnInit, OnDestroy {
     if (!id) return;
     if (action === 'insert') this.insert.emit(id);
     else if (action === 'preview') this.startPreview(id, true);
+    else if (action === 'edit') this.editClip.emit(id);
+    else if (action === 'open-composition') this.openAsComposition.emit(id);
     else if (action === 'rename' || action === 'move' || action === 'properties' || action === 'delete') this.openDialog(action, id);
     else if (action === 'export') this.exportClip.emit(id);
     else if (action === 'duplicate') void this.duplicateClip(id);

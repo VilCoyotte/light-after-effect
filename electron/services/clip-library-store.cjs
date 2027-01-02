@@ -80,7 +80,9 @@ class ClipLibraryStore {
       !Number.isFinite(write.duration) ||
       write.duration <= 0 ||
       typeof write.json !== 'string' ||
-      write.json.length > 50_000_000
+      write.json.length > 50_000_000 ||
+      (write.expectedUpdatedAt !== undefined && (!Number.isFinite(write.expectedUpdatedAt) || write.expectedUpdatedAt < 0)) ||
+      (write.invalidateThumbnail !== undefined && typeof write.invalidateThumbnail !== 'boolean')
     )
       throw new Error('Invalid clip.');
     const parsed = JSON.parse(write.json);
@@ -94,6 +96,11 @@ class ClipLibraryStore {
     )
       throw new Error('Invalid clip format.');
     const manifest = await this.manifest();
+    const existing = manifest.clips.find((clip) => clip.id === write.id);
+    if (write.expectedUpdatedAt !== undefined) {
+      if (!existing) throw new Error('clip.missing');
+      if (existing.updatedAt !== write.expectedUpdatedAt) throw new Error('clip.conflict');
+    }
     if (write.folderId && !manifest.folders.some((folder) => folder.id === safeId(write.folderId)))
       throw new Error('Folder missing.');
     const entry = {
@@ -101,14 +108,42 @@ class ClipLibraryStore {
       name: write.name,
       folderId: write.folderId,
       duration: write.duration,
-      updatedAt: Date.now(),
+      updatedAt: Math.max(Date.now(), (existing?.updatedAt ?? 0) + 1),
     };
     await fs.mkdir(path.dirname(this.contentPath(write.id)), { recursive: true });
-    const temporary = `${this.contentPath(write.id)}.${randomUUID()}.tmp`;
+    const target = this.contentPath(write.id);
+    const temporary = `${target}.${randomUUID()}.tmp`;
+    const backup = `${target}.${randomUUID()}.bak`;
+    let backedUp = false;
+    let installed = false;
+    let committed = false;
     await fs.writeFile(temporary, write.json, { flag: 'wx', mode: 0o600 });
-    await fs.rename(temporary, this.contentPath(write.id));
-    manifest.clips = [...manifest.clips.filter((clip) => clip.id !== write.id), entry];
-    await this.save(manifest);
+    try {
+      try {
+        await fs.rename(target, backup);
+        backedUp = true;
+      } catch (error) {
+        if (error?.code !== 'ENOENT') throw error;
+      }
+      try {
+        await fs.rename(temporary, target);
+        installed = true;
+        manifest.clips = [...manifest.clips.filter((clip) => clip.id !== write.id), entry];
+        await this.save(manifest);
+        committed = true;
+      } catch (error) {
+        if (installed) await fs.rm(target, { force: true });
+        if (backedUp) {
+          await fs.rename(backup, target);
+          backedUp = false;
+        }
+        throw error;
+      }
+      if (write.invalidateThumbnail) await fs.rm(this.thumbnailPath(write.id), { force: true }).catch(() => undefined);
+    } finally {
+      await fs.rm(temporary, { force: true }).catch(() => undefined);
+      if (backedUp && committed) await fs.rm(backup, { force: true }).catch(() => undefined);
+    }
     return entry;
   }
 
@@ -188,7 +223,7 @@ class ClipLibraryStore {
     if (folderId && !manifest.folders.some((folder) => folder.id === safeId(folderId)))
       throw new Error('Folder missing.');
     clip.folderId = folderId;
-    clip.updatedAt = Date.now();
+    clip.updatedAt = Math.max(Date.now(), clip.updatedAt + 1);
     await this.save(manifest);
   }
 

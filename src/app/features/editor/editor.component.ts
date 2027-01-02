@@ -3,6 +3,7 @@ import {
   ChangeDetectorRef,
   Component,
   ElementRef,
+  HostListener,
   inject,
   isDevMode,
   NgZone,
@@ -36,6 +37,7 @@ import {
   parseAnimatedClipFile,
   remapAnimatedClipIds,
   serializeAnimatedClipFile,
+  createProjectFromAnimatedClip,
   updateAnimatedClipDuration,
 } from '../../core/models/animated-clip';
 import { TutorialOverlayComponent } from '../tutorial/tutorial-overlay.component';
@@ -99,6 +101,7 @@ import { InspectorPanelComponent } from '../inspector/inspector-panel.component'
 import { TimelinePanelComponent } from '../timeline/timeline-panel.component';
 import { ClipLibraryPanelComponent } from '../clips/clip-library-panel.component';
 import { ClipLibraryService } from '../../core/services/clip-library.service';
+import type { ClipLibraryEntry } from '../../core/models/clip-library';
 import { ClipLibraryRenderService } from '../../core/services/clip-library-render.service';
 import {
   PerformanceDiagnostics,
@@ -221,6 +224,18 @@ type McpExportTask = {
   cancelRequested: boolean;
 };
 
+type LibraryClipEditContext = {
+  clipId: string;
+  name: string;
+  folderId: string | null;
+  expectedUpdatedAt: number;
+};
+
+type PendingProjectTransition = {
+  kind: 'new' | 'open' | 'showcase' | 'edit-library-clip' | 'open-clip-as-project' | 'close';
+  run: () => Promise<boolean>;
+};
+
 @Component({
   selector: 'lae-root',
   standalone: true,
@@ -243,6 +258,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   @ViewChild('imageInput', { static: true }) imageInputRef!: ElementRef<HTMLInputElement>;
   @ViewChild('timelineResizer', { static: true }) timelineResizerRef!: ElementRef<HTMLDivElement>;
   @ViewChild(TimelinePanelComponent) timelinePanel?: TimelinePanelComponent;
+  @ViewChild(ClipLibraryPanelComponent) clipLibraryPanel?: ClipLibraryPanelComponent;
   project: Project = createDemoProject();
   private readonly mcpControl = inject(McpControlService);
   readonly mcpBridge = inject(McpBridgeClient);
@@ -276,6 +292,18 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   editingGroupId: string | null = null;
   editingClipId: string | null = null;
   private clipEditingContext: { clipId: string; mainProjectSnapshot: string; mainTime: number } | null = null;
+  libraryClipEditingContext: LibraryClipEditContext | null = null;
+  unsavedTransitionDialogOpen = false;
+  unsavedTransitionError = '';
+  clipUpdateConfirmationOpen = false;
+  clipUpdateError = '';
+  clipUpdateProblem: 'missing' | 'conflict' | null = null;
+  clipVariantDialogOpen = false;
+  clipVariantName = '';
+  clipVariantFolderId: string | null = null;
+  clipVariantError = '';
+  private pendingProjectTransition: PendingProjectTransition | null = null;
+  private clipUpdateResumesTransition = false;
   groupRotationValue = 0;
   groupScaleValue = 100;
   get selectedId(): string | null {
@@ -406,6 +434,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private readonly projectFiles = inject(ProjectFileService);
   private readonly clipLibrary = inject(ClipLibraryService);
   private readonly clipLibraryRenderer = inject(ClipLibraryRenderService);
+  get clipLibraryFolders() {
+    return this.clipLibrary.snapshot().folders;
+  }
   readonly isDesktop = !!window.lae;
   clipLibraryVisible = localStorage.getItem('lae.clip-library.visible') !== 'false';
   clipLibraryWidth = Math.max(
@@ -423,6 +454,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   private resizeStart: { pointerY: number; height: number } | null = null;
   private readonly listenerController = new AbortController();
   private nativeMenuActionCleanup?: () => void;
+  private nativeCloseRequestCleanup?: () => void;
   private objectClipboard: { objects: SceneObject[]; actions: AnimationAction[] } | null = null;
   private fittedProjectSize = { width: 0, height: 0 };
   private readonly undoHistory: string[] = [];
@@ -691,9 +723,24 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   }
 
   async openShowcase(): Promise<boolean> {
+    this.finishTextEditing(true);
     if (this.tutorial.active()) this.exitTutorial();
-    if (this.dirty && !confirm(this.i18n.translate('project.unsaved'))) return false;
+    if (this.queueProjectTransition('showcase', () => this.openShowcaseNow())) return false;
+    return this.openShowcaseNow();
+  }
+
+  private async openShowcaseNow(): Promise<boolean> {
     this.setPointEditing(false);
+    this.renderer.setEditingGroup(null);
+    this.clearManualGuides();
+    this.objectClipboard = null;
+    this.selectedGeometryPointId = null;
+    this.pathSelectionTargetId = null;
+    this.textPathSelectionTargetId = null;
+    this.clipEditingContext = null;
+    this.editingClipId = null;
+    this.libraryClipEditingContext = null;
+    this.editingGroupId = null;
     this.project = this.localizedShowcase();
     this.projectSessionId = crypto.randomUUID();
     this.projectFileDestination = null;
@@ -714,6 +761,80 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
 
   createProjectFromStartup(): void {
     if (this.newProject()) this.tutorial.skipWelcome();
+  }
+
+  private queueProjectTransition(
+    kind: PendingProjectTransition['kind'],
+    run: () => Promise<boolean>,
+  ): boolean {
+    if (!this.dirty) return false;
+    this.pendingProjectTransition = { kind, run };
+    this.unsavedTransitionError = '';
+    this.unsavedTransitionDialogOpen = true;
+    this.changeDetector.detectChanges();
+    return true;
+  }
+
+  async resolveUnsavedTransition(choice: 'save' | 'discard' | 'cancel'): Promise<void> {
+    const pending = this.pendingProjectTransition;
+    if (!pending) return;
+    if (choice === 'cancel') {
+      this.pendingProjectTransition = null;
+      this.unsavedTransitionDialogOpen = false;
+      this.unsavedTransitionError = '';
+      if (pending.kind === 'close') await window.lae?.resolveCloseRequest(false);
+      return;
+    }
+    if (choice === 'save' && this.libraryClipEditingContext) {
+      this.unsavedTransitionDialogOpen = false;
+      this.clipUpdateResumesTransition = true;
+      this.openClipUpdateConfirmation();
+      return;
+    }
+    if (choice === 'save') {
+      this.finishTextEditing(true);
+      const saved = await this.save();
+      if (!saved) {
+        this.unsavedTransitionError = this.i18n.translate('project.saveBeforeContinueFailed');
+        return;
+      }
+    } else if (pending.kind === 'close') {
+      this.dirty = false;
+    }
+    this.pendingProjectTransition = null;
+    this.unsavedTransitionDialogOpen = false;
+    this.unsavedTransitionError = '';
+    const completed = await pending.run();
+    if (!completed && pending.kind === 'close') await window.lae?.resolveCloseRequest(false);
+  }
+
+  private async continuePendingTransition(): Promise<void> {
+    const pending = this.pendingProjectTransition;
+    this.pendingProjectTransition = null;
+    this.clipUpdateResumesTransition = false;
+    if (!pending) return;
+    const completed = await pending.run();
+    if (!completed && pending.kind === 'close') await window.lae?.resolveCloseRequest(false);
+  }
+
+  private async onDesktopCloseRequest(): Promise<void> {
+    this.finishTextEditing(true);
+    if (!this.dirty) {
+      await window.lae?.resolveCloseRequest(true);
+      return;
+    }
+    this.queueProjectTransition('close', async () => {
+      await window.lae?.resolveCloseRequest(true);
+      return true;
+    });
+  }
+
+  @HostListener('window:beforeunload', ['$event'])
+  onBrowserBeforeUnload(event: BeforeUnloadEvent): void {
+    this.finishTextEditing(true);
+    if (window.lae || !this.dirty) return;
+    event.preventDefault();
+    event.returnValue = '';
   }
 
   async openProjectFromStartup(): Promise<void> {
@@ -1531,6 +1652,9 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         default:
           console.warn('Unsupported native menu action.', action);
       }
+    });
+    this.nativeCloseRequestCleanup = window.lae?.onCloseRequest(() => {
+      void this.zone.run(() => this.onDesktopCloseRequest());
     });
     this.render();
     this.loopFrame();
@@ -9310,10 +9434,16 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   newProject(): boolean {
     this.finishTextEditing(true);
     if (this.tutorial.active()) this.exitTutorial();
-    if (this.dirty && !confirm(this.i18n.translate('project.unsaved'))) return false;
+    if (this.queueProjectTransition('new', async () => this.createBlankProjectNow())) return false;
+    return this.createBlankProjectNow();
+  }
+
+  private createBlankProjectNow(): boolean {
     this.setPointEditing(false);
+    this.renderer.setEditingGroup(null);
     this.objectClipboard = null;
     this.clipEditingContext = null;
+    this.libraryClipEditingContext = null;
     this.editingClipId = null;
     this.editingGroupId = null;
     this.selectedGeometryPointId = null;
@@ -9328,6 +9458,8 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
     this.animationMessage = null;
     this.time = 0;
     this.playing = false;
+    this.dirty = false;
+    this.clearHistoryForProject();
     this.clearManualGuides();
     this.changed();
     this.fit();
@@ -9336,7 +9468,11 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
   async open(): Promise<boolean> {
     this.finishTextEditing(true);
     if (this.tutorial.active()) this.exitTutorial();
-    if (this.dirty && !confirm(this.i18n.translate('project.unsaved'))) return false;
+    if (this.queueProjectTransition('open', () => this.openProjectNow())) return false;
+    return this.openProjectNow();
+  }
+
+  private async openProjectNow(): Promise<boolean> {
     try {
       const startingProjectId = this.projectSessionId;
       const startingRevision = this.projectRevision;
@@ -9347,6 +9483,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         return false;
       }
       this.setPointEditing(false);
+      this.renderer.setEditingGroup(null);
       this.selectedGeometryPointId = null;
       this.clearManualGuides();
       await this.renderer.prepareImages(opened.project);
@@ -9355,6 +9492,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
         return false;
       }
       this.clipEditingContext = null;
+      this.libraryClipEditingContext = null;
       this.editingClipId = null;
       this.editingGroupId = null;
       this.project = opened.project;
@@ -9368,6 +9506,7 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       this.selectedKeyframeId = null;
       this.selectedActionId = null;
       this.animationMessage = null;
+      this.playing = false;
       this.dirty = false;
       this.undoHistory.length = 0;
       this.redoHistory.length = 0;
@@ -9383,8 +9522,284 @@ export class EditorComponent implements AfterViewInit, OnDestroy {
       return false;
     }
   }
+
+  async editClipFromLibrary(id: string): Promise<boolean> {
+    this.finishTextEditing(true);
+    if (this.tutorial.active()) this.exitTutorial();
+    if (this.queueProjectTransition('edit-library-clip', () => this.openLibraryClipNow(id, true))) return false;
+    return this.openLibraryClipNow(id, true);
+  }
+
+  async openLibraryClipAsComposition(id: string): Promise<boolean> {
+    this.finishTextEditing(true);
+    if (this.tutorial.active()) this.exitTutorial();
+    if (this.queueProjectTransition('open-clip-as-project', () => this.openLibraryClipNow(id, false))) return false;
+    return this.openLibraryClipNow(id, false);
+  }
+
+  private async openLibraryClipNow(
+    id: string,
+    editSource: boolean,
+    showLibraryPanel = true,
+  ): Promise<boolean> {
+    try {
+      const before = await this.clipLibrary.refresh();
+      const entry = before.clips.find((clip) => clip.id === id);
+      if (!entry) throw new Error('clip.missing');
+      const content = { ...(await this.clipLibrary.readClip(id)), name: entry.name };
+      const after = await this.clipLibrary.refresh();
+      if (after.clips.find((clip) => clip.id === id)?.updatedAt !== entry.updatedAt)
+        throw new Error('clip.conflict');
+      const project = createProjectFromAnimatedClip(content);
+      await this.renderer.prepareImages(project);
+      const confirmed = await this.clipLibrary.refresh();
+      if (confirmed.clips.find((clip) => clip.id === id)?.updatedAt !== entry.updatedAt)
+        throw new Error('clip.conflict');
+      this.installReplacementProject(project, editSource ? {
+        clipId: entry.id,
+        name: entry.name,
+        folderId: entry.folderId,
+        expectedUpdatedAt: entry.updatedAt,
+      } : null);
+      if (showLibraryPanel) {
+        this.clipLibraryVisible = true;
+        this.changeDetector.detectChanges();
+        this.clipLibraryPanel?.focusClip(entry.id, entry.folderId);
+      }
+      return true;
+    } catch (error) {
+      const key = error instanceof Error && error.message === 'clip.missing'
+        ? 'clips.libraryClipMissing'
+        : error instanceof Error && error.message === 'clip.conflict'
+          ? 'clips.libraryClipConflict'
+          : 'clips.libraryClipOpenFailed';
+      this.setProjectFileFeedback(key);
+      return false;
+    }
+  }
+
+  private installReplacementProject(project: Project, editContext: LibraryClipEditContext | null): void {
+    this.setPointEditing(false);
+    this.clearManualGuides();
+    this.clipEditingContext = null;
+    this.editingClipId = null;
+    this.libraryClipEditingContext = editContext;
+    this.editingGroupId = null;
+    this.selectedGeometryPointId = null;
+    this.pathSelectionTargetId = null;
+    this.textPathSelectionTargetId = null;
+    this.objectClipboard = null;
+    this.releaseMcpPreviewSession();
+    this.project = project;
+    this.projectSessionId = crypto.randomUUID();
+    this.projectFileDestination = null;
+    this.projectFileNameHint = `${project.name}.json`;
+    this.projectRevision = 0;
+    this.selectedObjectIds = [];
+    this.selectedActionId = null;
+    this.selectedKeyframeId = null;
+    this.animationMessage = null;
+    this.time = 0;
+    this.playing = false;
+    this.dirty = false;
+    this.renderer.setEditingGroup(null);
+    this.clearHistoryForProject();
+    this.fit();
+    this.render();
+    this.changeDetector.detectChanges();
+  }
+
+  openClipUpdateConfirmation(): void {
+    if (!this.libraryClipEditingContext) return;
+    this.clipUpdateError = '';
+    this.clipUpdateProblem = null;
+    this.clipUpdateConfirmationOpen = true;
+  }
+
+  cancelClipUpdateConfirmation(): void {
+    this.clipUpdateConfirmationOpen = false;
+    this.clipUpdateError = '';
+    if (this.clipUpdateResumesTransition) {
+      this.pendingProjectTransition = null;
+      this.clipUpdateResumesTransition = false;
+    }
+  }
+
+  async confirmClipUpdate(): Promise<void> {
+    await this.persistEditedLibraryClip();
+  }
+
+  private async persistEditedLibraryClip(): Promise<ClipLibraryEntry | null> {
+    const context = this.libraryClipEditingContext;
+    if (!context) return null;
+    this.finishTextEditing(true);
+    let updated: ClipLibraryEntry;
+    try {
+      const content = createAnimatedClipContentFromProject(this.project, undefined, context.name);
+      updated = await this.clipLibrary.updateClipContent(context.clipId, content, context.expectedUpdatedAt);
+    } catch (error) {
+      this.clipUpdateProblem = error instanceof Error && error.message === 'clip.missing'
+        ? 'missing'
+        : error instanceof Error && error.message === 'clip.conflict'
+          ? 'conflict'
+          : null;
+      const messageKey = this.clipUpdateProblem === 'missing'
+        ? 'clips.libraryClipMissing'
+        : this.clipUpdateProblem === 'conflict'
+          ? 'clips.libraryClipConflict'
+          : 'clips.libraryClipUpdateFailed';
+      this.clipUpdateError = this.i18n.translate(messageKey);
+      this.changeDetector.detectChanges();
+      return null;
+    }
+    context.expectedUpdatedAt = updated.updatedAt;
+    this.dirty = false;
+    this.historySnapshot = this.serializeProject();
+    this.historySelectionSnapshot = [...this.selectedObjectIds];
+    this.clipLibraryRenderer.forgetClip(updated.id);
+    this.clipUpdateConfirmationOpen = false;
+    this.clipUpdateError = '';
+    this.clipUpdateProblem = null;
+    this.setProjectFileFeedback('clips.libraryClipUpdated');
+    try {
+      await this.generateLibraryThumbnail(updated.id);
+    } catch {
+      this.setProjectFileFeedback('clips.libraryClipUpdatedThumbnailFailed');
+    }
+    this.clipLibraryPanel?.focusClip(updated.id, updated.folderId);
+    this.changeDetector.detectChanges();
+    if (this.clipUpdateResumesTransition) await this.continuePendingTransition();
+    return updated;
+  }
+
+  async saveEditedClipAsNew(): Promise<void> {
+    const context = this.libraryClipEditingContext;
+    if (!context) return;
+    await this.clipLibrary.refresh();
+    const suffix = this.i18n.translate('clips.clipVariantSuffix');
+    this.clipVariantName = this.clipLibrary.suggestAvailableName(`${context.name} ${suffix}`, context.folderId);
+    this.clipVariantFolderId = context.folderId;
+    this.clipVariantError = '';
+    this.clipVariantDialogOpen = true;
+  }
+
+  cancelSaveEditedClipAsNew(): void {
+    this.clipVariantDialogOpen = false;
+    this.clipVariantError = '';
+    if (this.clipUpdateResumesTransition) {
+      this.pendingProjectTransition = null;
+      this.clipUpdateResumesTransition = false;
+    }
+  }
+
+  async confirmSaveEditedClipAsNew(): Promise<void> {
+    if (!this.libraryClipEditingContext) return;
+    try {
+      const name = this.clipVariantName.trim();
+      const content = createAnimatedClipContentFromProject(this.project, undefined, name);
+      const entry = await this.clipLibrary.addClip(content, name, this.clipVariantFolderId);
+      this.libraryClipEditingContext = {
+        clipId: entry.id,
+        name: entry.name,
+        folderId: entry.folderId,
+        expectedUpdatedAt: entry.updatedAt,
+      };
+      this.dirty = false;
+      this.historySnapshot = this.serializeProject();
+      this.historySelectionSnapshot = [...this.selectedObjectIds];
+      this.clipLibraryRenderer.forgetClip(entry.id);
+      this.clipVariantDialogOpen = false;
+      this.setProjectFileFeedback('clips.libraryClipVariantCreated');
+      try {
+        await this.generateLibraryThumbnail(entry.id);
+      } catch {
+        this.setProjectFileFeedback('clips.libraryClipVariantThumbnailFailed');
+      }
+      this.clipLibraryVisible = true;
+      this.changeDetector.detectChanges();
+      this.clipLibraryPanel?.focusClip(entry.id, entry.folderId);
+      if (this.clipUpdateResumesTransition) await this.continuePendingTransition();
+    } catch (error) {
+      const messageKey = error instanceof Error && error.message === 'clip.duplicate'
+        ? 'clips.libraryClipNameConflict'
+        : 'clips.libraryClipVariantFailed';
+      this.clipVariantError = this.i18n.translate(messageKey);
+      this.changeDetector.detectChanges();
+    }
+  }
+
+  async saveClipWorkAsProject(): Promise<boolean> {
+    const clipWorkWasDirty = this.dirty;
+    const saved = await this.saveAs();
+    if (saved && this.libraryClipEditingContext) this.dirty = clipWorkWasDirty;
+    return saved;
+  }
+
+  private async runMcpClipTransition(id: string, editSource: boolean): Promise<Record<string, unknown>> {
+    this.finishTextEditing(true);
+    if (this.dirty) throw new Error('LAE_UNSAVED_CHANGES: Save or discard the current work in the editor before opening a library clip through MCP.');
+    const opened = await this.openLibraryClipNow(id, editSource, false);
+    if (!opened) throw new Error(this.i18n.translate('clips.libraryClipOpenFailed'));
+    return {
+      clipId: id,
+      mode: editSource ? 'edit-library-clip' : 'new-composition',
+      name: this.project.name,
+      width: this.project.width,
+      height: this.project.height,
+      fps: this.project.fps,
+      duration: this.project.duration,
+      objectCount: this.project.objects.length,
+      animationCount: this.project.actions.length,
+    };
+  }
+
+  async openMcpLibraryClipForEdit(id: string): Promise<Record<string, unknown>> {
+    return this.runMcpClipTransition(id, true);
+  }
+
+  async openMcpLibraryClipAsComposition(id: string): Promise<Record<string, unknown>> {
+    return this.runMcpClipTransition(id, false);
+  }
+
+  async saveMcpEditedLibraryClip(): Promise<Record<string, unknown>> {
+    if (this.dirty && this.libraryClipEditingContext) {
+      const entry = await this.persistEditedLibraryClip();
+      if (!entry) throw new Error(this.clipUpdateError || 'Unable to update the edited library clip.');
+      return { status: 'updated', clipId: entry.id, updatedAt: entry.updatedAt };
+    }
+    throw new Error('No modified library clip is active.');
+  }
+
+  async saveMcpEditedLibraryClipAsNew(name: string, folderId: string | null): Promise<Record<string, unknown>> {
+    if (!this.libraryClipEditingContext) throw new Error('No library clip is being edited.');
+    this.finishTextEditing(true);
+    const content = createAnimatedClipContentFromProject(this.project, undefined, name);
+    const entry = await this.clipLibrary.addClip(content, name, folderId);
+    this.libraryClipEditingContext = { clipId: entry.id, name: entry.name, folderId: entry.folderId, expectedUpdatedAt: entry.updatedAt };
+    this.dirty = false;
+    this.historySnapshot = this.serializeProject();
+    this.historySelectionSnapshot = [...this.selectedObjectIds];
+    this.clipLibraryRenderer.forgetClip(entry.id);
+    let thumbnailReady = true;
+    try {
+      await this.generateLibraryThumbnail(entry.id);
+    } catch {
+      thumbnailReady = false;
+    }
+    return {
+      status: 'created',
+      clipId: entry.id,
+      name: entry.name,
+      folderId: entry.folderId,
+      thumbnailReady,
+    };
+  }
   async save(): Promise<boolean> {
     this.finishTextEditing(true);
+    if (this.libraryClipEditingContext) {
+      this.openClipUpdateConfirmation();
+      return false;
+    }
     return this.saveProjectToCurrentOrNewDestination(false);
   }
 

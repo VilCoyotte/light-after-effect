@@ -43,10 +43,10 @@
                 {{ 'project.open' | translate }} <kbd>Ctrl+O</kbd>
               </button>
               <button type="button" role="menuitem" (click)="closeMenu(); save()">
-                {{ 'project.save' | translate }} <kbd>Ctrl+S</kbd>
+                {{ (libraryClipEditingContext ? 'clips.saveEdited' : 'project.save') | translate }} <kbd>Ctrl+S</kbd>
               </button>
               <button type="button" role="menuitem" (click)="closeMenu(); saveAs()">
-                {{ 'project.saveAs' | translate }} <kbd>Ctrl+Shift+S</kbd>
+                {{ (libraryClipEditingContext ? 'clips.saveAsProject' : 'project.saveAs') | translate }} <kbd>Ctrl+Shift+S</kbd>
               </button>
               <hr />
               <button type="button" role="menuitem" (click)="closeMenu(); exportPng()">
@@ -417,6 +417,18 @@
               >
                 {{ 'clips.import' | translate }}
               </button>
+              <ng-container *ngIf="libraryClipEditingContext">
+                <hr />
+                <button type="button" role="menuitem" (click)="closeMenu(); openClipUpdateConfirmation()">
+                  {{ 'clips.saveEdited' | translate }}
+                </button>
+                <button type="button" role="menuitem" (click)="closeMenu(); saveEditedClipAsNew()">
+                  {{ 'clips.saveEditedAsNew' | translate }}
+                </button>
+                <button type="button" role="menuitem" (click)="closeMenu(); saveClipWorkAsProject()">
+                  {{ 'clips.saveAsProject' | translate }}
+                </button>
+              </ng-container>
               <hr *ngIf="isDesktop" />
               <div *ngIf="isDesktop" class="menu-section-label">
                 {{ 'library.settingsSection' | translate }}
@@ -634,7 +646,10 @@
         </div>
       </div>
     </nav>
-    <div class="project-name">{{ project.name }}{{ dirty ? ' •' : '' }}</div>
+    <div class="project-name">
+      {{ project.name }}{{ dirty ? ' •' : '' }}
+      <span *ngIf="libraryClipEditingContext" class="clip-editing-badge">{{ 'clips.editingBadge' | translate }}</span>
+    </div>
     <span class="project-file-feedback" role="status" aria-live="polite" *ngIf="projectFileFeedback">{{
       projectFileFeedback | translate
     }}</span>
@@ -901,6 +916,8 @@
       (importClip)="importClipToLibrary()"
       (insert)="insertLibraryClip($event)"
       (exportClip)="exportLibraryClip($event)"
+      (editClip)="editClipFromLibrary($event)"
+      (openAsComposition)="openLibraryClipAsComposition($event)"
       (close)="toggleClipLibrary()"
     />
     <section class="stage-area" (dragover)="allowLibraryDrop($event)" (drop)="dropLibraryClip($event)">
@@ -1603,6 +1620,50 @@
         <button type="button" class="primary" (click)="confirmTangentModeChange()">
           {{ 'common.continue' | translate }}
         </button>
+      </div>
+    </section>
+  </div>
+  <div *ngIf="unsavedTransitionDialogOpen" class="pivot-confirmation-backdrop" role="presentation">
+    <section class="pivot-confirmation clip-work-dialog" role="alertdialog" aria-modal="true" aria-labelledby="unsaved-project-title">
+      <h2 id="unsaved-project-title">{{ 'project.unsavedTitle' | translate }}</h2>
+      <p>{{ 'project.unsavedPrompt' | translate }}</p>
+      <p class="dialog-error" role="alert" *ngIf="unsavedTransitionError">{{ unsavedTransitionError }}</p>
+      <div class="pivot-confirmation-actions">
+        <button type="button" (click)="resolveUnsavedTransition('cancel')">{{ 'common.cancel' | translate }}</button>
+        <button type="button" (click)="resolveUnsavedTransition('discard')">{{ 'project.dontSave' | translate }}</button>
+        <button type="button" class="primary" (click)="resolveUnsavedTransition('save')">{{ 'project.save' | translate }}</button>
+      </div>
+    </section>
+  </div>
+  <div *ngIf="clipUpdateConfirmationOpen" class="pivot-confirmation-backdrop" role="presentation">
+    <section class="pivot-confirmation clip-work-dialog" role="dialog" aria-modal="true" aria-labelledby="clip-update-title">
+      <h2 id="clip-update-title">{{ 'clips.updateTitle' | translate }}</h2>
+      <p>{{ 'clips.updatePrompt' | translate: { name: libraryClipEditingContext?.name ?? '' } }}</p>
+      <p class="dialog-note">{{ 'clips.updateIndependentNote' | translate }}</p>
+      <p class="dialog-error" role="alert" *ngIf="clipUpdateError">{{ clipUpdateError }}</p>
+      <div class="pivot-confirmation-actions">
+        <button type="button" (click)="cancelClipUpdateConfirmation()">{{ 'common.cancel' | translate }}</button>
+        <button *ngIf="clipUpdateProblem" type="button" (click)="clipUpdateConfirmationOpen = false; saveEditedClipAsNew()">{{ 'clips.saveEditedAsNew' | translate }}</button>
+        <button type="button" class="primary" (click)="confirmClipUpdate()">{{ 'clips.updateAction' | translate }}</button>
+      </div>
+    </section>
+  </div>
+  <div *ngIf="clipVariantDialogOpen" class="pivot-confirmation-backdrop" role="presentation">
+    <section class="pivot-confirmation clip-work-dialog" role="dialog" aria-modal="true" aria-labelledby="clip-variant-title">
+      <h2 id="clip-variant-title">{{ 'clips.variantTitle' | translate }}</h2>
+      <label>{{ 'clips.variantName' | translate }}
+        <input type="text" [value]="clipVariantName" (input)="clipVariantName = $any($event.target).value" autofocus />
+      </label>
+      <label>{{ 'clips.variantFolder' | translate }}
+        <select [value]="clipVariantFolderId ?? ''" (change)="clipVariantFolderId = $any($event.target).value || null">
+          <option value="">{{ 'library.root' | translate }}</option>
+          <option *ngFor="let folder of clipLibraryFolders" [value]="folder.id">{{ folder.name }}</option>
+        </select>
+      </label>
+      <p class="dialog-error" role="alert" *ngIf="clipVariantError">{{ clipVariantError }}</p>
+      <div class="pivot-confirmation-actions">
+        <button type="button" (click)="cancelSaveEditedClipAsNew()">{{ 'common.cancel' | translate }}</button>
+        <button type="button" class="primary" [disabled]="!clipVariantName.trim()" (click)="confirmSaveEditedClipAsNew()">{{ 'clips.createVariant' | translate }}</button>
       </div>
     </section>
   </div>

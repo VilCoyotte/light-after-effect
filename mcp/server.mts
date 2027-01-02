@@ -383,6 +383,10 @@ server.registerTool(
           'lae_library_add_selection',
           'lae_library_insert_clip',
           'lae_library_get_clip',
+          'lae_library_edit_clip',
+          'lae_library_open_clip_as_composition',
+          'lae_library_update_edited_clip',
+          'lae_library_save_edited_clip_as_new',
           'lae_library_rename_clip',
           'lae_library_duplicate_clip',
           'lae_library_move_clip',
@@ -929,6 +933,38 @@ server.registerTool(
     }
   },
 );
+
+server.registerTool('lae_library_edit_clip', {
+  description: 'Open a personal library clip as an editable composition with an explicit update context. Rejects unsaved current work.',
+  inputSchema: z.object({ instanceId: z.string().optional(), expectedRevision: z.number().int().nonnegative().optional(), clipId: z.string() }),
+}, async (args) => {
+  try { return result(await appCommand('clip-library.open-edit', args, true)); }
+  catch (error) { return failure(error); }
+});
+
+server.registerTool('lae_library_open_clip_as_composition', {
+  description: 'Open independent editable contents from a library clip as an ordinary composition. Rejects unsaved current work.',
+  inputSchema: z.object({ instanceId: z.string().optional(), expectedRevision: z.number().int().nonnegative().optional(), clipId: z.string() }),
+}, async (args) => {
+  try { return result(await appCommand('clip-library.open-composition', args, true)); }
+  catch (error) { return failure(error); }
+});
+
+server.registerTool('lae_library_update_edited_clip', {
+  description: 'Explicitly update the currently edited library clip. The active clip revision is checked to prevent overwriting concurrent changes.',
+  inputSchema: z.object({ instanceId: z.string().optional(), expectedRevision: z.number().int().nonnegative().optional() }),
+}, async (args) => {
+  try { return result(await appCommand('clip-library.update-edited', args, true)); }
+  catch (error) { return failure(error); }
+});
+
+server.registerTool('lae_library_save_edited_clip_as_new', {
+  description: 'Save the currently edited clip contents as a separate library item and attach the editing session to the new item.',
+  inputSchema: z.object({ instanceId: z.string().optional(), expectedRevision: z.number().int().nonnegative().optional(), name: z.string().min(1).max(200), folderId: z.string().nullable().optional() }),
+}, async (args) => {
+  try { return result(await appCommand('clip-library.save-edited-as-new', args, true)); }
+  catch (error) { return failure(error); }
+});
 
 server.registerTool(
   'lae_library_create_folder',

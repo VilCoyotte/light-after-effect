@@ -1,7 +1,23 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+let closeRequestPending = false;
+const closeRequestListeners = new Set();
+ipcRenderer.on('app:close-requested', () => {
+  closeRequestPending = true;
+  for (const listener of closeRequestListeners) listener();
+});
+
 contextBridge.exposeInMainWorld('lae', {
   getSystemLanguages: () => ipcRenderer.invoke('app:system-languages'),
+  onCloseRequest: (listener) => {
+    closeRequestListeners.add(listener);
+    if (closeRequestPending) {
+      closeRequestPending = false;
+      listener();
+    }
+    return () => closeRequestListeners.delete(listener);
+  },
+  resolveCloseRequest: (allow) => ipcRenderer.invoke('app:close-response', allow),
   getPerformanceInfo: () => ipcRenderer.invoke('app:performance-info'),
   setLanguagePreference: (preference) => ipcRenderer.invoke('app:set-language-preference', preference),
   onMenuAction: (listener) => {

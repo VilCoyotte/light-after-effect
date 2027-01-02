@@ -7,6 +7,8 @@ import type {
 } from '../models/clip-library';
 
 export interface DesktopBridge {
+  onCloseRequest(listener: () => void): () => void;
+  resolveCloseRequest(allow: boolean): Promise<boolean>;
   clipLibraryList(): Promise<ClipLibrarySnapshot>;
   clipLibraryReadClip(id: string): Promise<string>;
   clipLibraryWriteClip(write: ClipLibraryWrite): Promise<ClipLibraryEntry>;

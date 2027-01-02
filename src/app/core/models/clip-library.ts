@@ -25,4 +25,6 @@ export interface ClipLibraryWrite {
   folderId: string | null;
   duration: number;
   json: string;
+  expectedUpdatedAt?: number;
+  invalidateThumbnail?: boolean;
 }

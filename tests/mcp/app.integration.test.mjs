@@ -721,6 +721,11 @@ test('MCP writes and output previews synchronize with the running Angular applic
     (await toolJson('lae_get_object', { objectId: orbitLabelId, time: 5 })).base.textPathTargetId,
     pathBatch.created.find((item) => item.alias === 'orbit-support').id,
   );
+  const clipForEditing = await toolJson('lae_library_add_selection', {
+    expectedRevision: (await toolJson('lae_get_project', {})).revision,
+    objectIds: [created.id],
+  });
+  assert.ok(clipForEditing.id);
   const reopenedClip = await toolJson('lae_get_clip', { clipId: clip.clipId });
   assert.equal(reopenedClip.duration, 3);
   assert.equal(reopenedClip.objects[0].x, 42);
@@ -730,6 +735,42 @@ test('MCP writes and output previews synchronize with the running Angular applic
     ),
     true,
   );
+  const openedForEditing = await toolJson('lae_library_edit_clip', {
+    expectedRevision: (await toolJson('lae_get_project', {})).revision,
+    clipId: clipForEditing.id,
+  });
+  assert.equal(openedForEditing.mode, 'edit-library-clip');
+  assert.equal(openedForEditing.objectCount, 1);
+  const clipEditState = await toolJson('lae_get_project', {});
+  assert.equal(clipEditState.width, 1920);
+  const editObjectId = await page.evaluate(
+    "window.ng.getComponent(document.querySelector('lae-root')).project.objects[0].id",
+  );
+  await toolJson('lae_update_object', {
+    expectedRevision: clipEditState.revision,
+    objectId: editObjectId,
+    changes: { x: 875 },
+  });
+  const savedEditedClip = await toolJson('lae_library_update_edited_clip', {
+    expectedRevision: (await toolJson('lae_get_project', {})).revision,
+  });
+  assert.equal(savedEditedClip.status, 'updated');
+  assert.equal(savedEditedClip.clipId, clipForEditing.id);
+  const updatedLibraryState = await toolJson('lae_get_project', {});
+  const variant = await toolJson('lae_library_save_edited_clip_as_new', {
+    expectedRevision: updatedLibraryState.revision,
+    name: 'MCP edited variant',
+    folderId: null,
+  });
+  assert.equal(variant.status, 'created');
+  assert.notEqual(variant.clipId, clipForEditing.id);
+  const openedAsComposition = await toolJson('lae_library_open_clip_as_composition', {
+    expectedRevision: (await toolJson('lae_get_project', {})).revision,
+    clipId: clipForEditing.id,
+  });
+  assert.equal(openedAsComposition.mode, 'new-composition');
+  assert.equal(openedAsComposition.objectCount, 1);
+  assert.equal((await toolJson('lae_get_project', {})).dirty, false);
   await toolJson('lae_create_project', { name: 'MCP Save Destination Reset', width: 800, height: 600 });
   const newProjectSave = await toolJson('lae_save_project', {});
   assert.equal(newProjectSave.status, 'destination-required');
@@ -742,6 +783,19 @@ test('MCP writes and output previews synchronize with the running Angular applic
     ),
     915,
   );
+  const uncommittedObject = await toolJson('lae_create_object', {
+    expectedRevision: (await toolJson('lae_get_project', {})).revision,
+    kind: 'circle',
+    name: 'Unsaved protected object',
+    properties: { x: 400, y: 300, width: 80, height: 80 },
+  });
+  assert.ok(uncommittedObject.id);
+  const protectedOpen = await mcp.callTool({
+    name: 'lae_library_edit_clip',
+    arguments: { clipId: clipForEditing.id },
+  });
+  assert.equal(protectedOpen.isError, true);
+  assert.match(protectedOpen.content?.[0]?.text ?? '', /LAE_UNSAVED_CHANGES/);
 });
 
 async function toolJson(name, args) {

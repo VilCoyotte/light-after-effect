@@ -26,6 +26,35 @@ export function serializeAnimatedClipFile(content: AnimatedClipContent): string 
   );
 }
 
+/** Reconstructs editable composition coordinates from the clip-centered coordinate system. */
+export function createProjectFromAnimatedClip(content: AnimatedClipContent): Project {
+  const project: Project = {
+    version: 5,
+    name: content.name,
+    width: content.width,
+    height: content.height,
+    fps: content.fps ?? 30,
+    duration: content.duration,
+    backgroundColor: null,
+    objects: structuredClone(content.objects),
+    actions: structuredClone(content.actions),
+  };
+  const rootIds = new Set(project.objects.filter((object) => !object.parentId).map((object) => object.id));
+  for (const object of project.objects) {
+    if (!rootIds.has(object.id)) continue;
+    object.x += project.width / 2;
+    object.y += project.height / 2;
+  }
+  for (const action of project.actions) {
+    if (action.kind !== 'move' || !rootIds.has(action.target)) continue;
+    action.keyframes = action.keyframes.map((keyframe) => ({
+      ...keyframe,
+      value: [keyframe.value[0] + project.width / 2, keyframe.value[1] + project.height / 2],
+    }));
+  }
+  return project;
+}
+
 /** Builds an export-only clip snapshot without changing the source project. */
 export function createAnimatedClipContentFromProject(
   project: Project,
@@ -95,6 +124,7 @@ export function createAnimatedClipContentFromProject(
     name,
     width: project.width,
     height: project.height,
+    fps: project.fps,
     duration: project.duration,
     objects,
     actions,
@@ -202,6 +232,7 @@ export function createAnimatedClipFromGroup(project: Project, groupId: string): 
     name: group.name,
     width: group.width,
     height: group.height,
+    fps: project.fps,
     duration,
     objects: clipObjects,
     actions: clipActions,
@@ -329,7 +360,7 @@ function parseProjectDataForClip(content: Record<string, unknown>): AnimatedClip
     name: 'Animated clip validation',
     width: 1,
     height: 1,
-    fps: 30,
+    fps: typeof content['fps'] === 'number' ? content['fps'] : 30,
     duration: 1,
     objects: [
       {

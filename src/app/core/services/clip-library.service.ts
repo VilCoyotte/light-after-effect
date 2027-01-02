@@ -80,13 +80,60 @@ export class ClipLibraryService {
     await this.refresh();
   }
 
+  async updateClipContent(
+    id: string,
+    content: AnimatedClipContent,
+    expectedUpdatedAt: number,
+  ): Promise<ClipLibraryEntry> {
+    await this.refresh();
+    const entry = this.requireClip(id);
+    if (entry.updatedAt !== expectedUpdatedAt) throw new Error('clip.conflict');
+    const namedContent = { ...structuredClone(content), name: entry.name };
+    const write: ClipLibraryWrite = {
+      id,
+      name: entry.name,
+      folderId: entry.folderId,
+      duration: namedContent.duration,
+      json: serializeAnimatedClipFile(namedContent),
+      expectedUpdatedAt,
+      invalidateThumbnail: true,
+    };
+    const updated = window.lae
+      ? await window.lae.clipLibraryWriteClip(write)
+      : await this.updateBrowserClipContent(write);
+    await this.refresh();
+    this.mutableThumbnails.update((items) => {
+      const next = { ...items };
+      delete next[id];
+      return next;
+    });
+    this.mutableThumbnailStates.update((items) => {
+      const next = { ...items };
+      delete next[id];
+      return next;
+    });
+    return updated;
+  }
+
+  suggestAvailableName(baseName: string, folderId: string | null): string {
+    const names = new Set(
+      this.mutableSnapshot().clips
+        .filter((clip) => clip.folderId === folderId)
+        .map((clip) => clip.name.toLocaleLowerCase()),
+    );
+    let name = baseName;
+    let index = 2;
+    while (names.has(name.toLocaleLowerCase())) name = `${baseName} ${index++}`;
+    return name;
+  }
+
   async moveClip(id: string, folderId: string | null): Promise<void> {
     this.requireClip(id);
     this.assertFolderExists(folderId);
     const entry = this.requireClip(id);
     this.assertClipNameAvailable(entry.name, folderId, id);
     if (window.lae) await window.lae.clipLibraryMoveClip(id, folderId);
-    else await this.updateBrowserClip(id, { folderId, updatedAt: Date.now() });
+    else await this.updateBrowserClip(id, { folderId, updatedAt: Math.max(Date.now(), entry.updatedAt + 1) });
     await this.refresh();
   }
 
@@ -351,18 +398,63 @@ export class ClipLibraryService {
   }
 
   private async writeBrowserClip(write: ClipLibraryWrite): Promise<ClipLibraryEntry> {
-    const entry: ClipLibraryEntry = {
-      id: write.id,
-      name: write.name,
-      folderId: write.folderId,
-      duration: write.duration,
-      updatedAt: Date.now(),
-    };
     const database = await this.database();
     const transaction = database.transaction(['clips', 'contents'], 'readwrite');
-    transaction.objectStore('clips').put(entry);
-    transaction.objectStore('contents').put({ id: write.id, json: write.json });
-    await this.waitForTransaction(transaction);
+    const completed = this.waitForTransaction(transaction);
+    let entry: ClipLibraryEntry | undefined;
+    const request = transaction.objectStore('clips').get(write.id);
+    request.onsuccess = () => {
+      const current = request.result as ClipLibraryEntry | undefined;
+      entry = {
+        id: write.id,
+        name: write.name,
+        folderId: write.folderId,
+        duration: write.duration,
+        updatedAt: Math.max(Date.now(), (current?.updatedAt ?? 0) + 1),
+      };
+      transaction.objectStore('clips').put(entry);
+      transaction.objectStore('contents').put({ id: write.id, json: write.json });
+    };
+    request.onerror = () => transaction.abort();
+    await completed;
+    if (!entry) throw new Error('storage.write-failed');
+    return entry;
+  }
+
+  private async updateBrowserClipContent(write: ClipLibraryWrite): Promise<ClipLibraryEntry> {
+    const database = await this.database();
+    const transaction = database.transaction(['clips', 'contents', 'thumbnails'], 'readwrite');
+    const completed = this.waitForTransaction(transaction);
+    let entry: ClipLibraryEntry | undefined;
+    let validationError: Error | undefined;
+    const request = transaction.objectStore('clips').get(write.id);
+    request.onsuccess = () => {
+      const current = request.result as ClipLibraryEntry | undefined;
+      if (!current) {
+        validationError = new Error('clip.missing');
+        transaction.abort();
+        return;
+      }
+      if (current.updatedAt !== write.expectedUpdatedAt) {
+        validationError = new Error('clip.conflict');
+        transaction.abort();
+        return;
+      }
+      entry = { ...current, duration: write.duration, updatedAt: Math.max(Date.now(), current.updatedAt + 1) };
+      transaction.objectStore('clips').put(entry);
+      transaction.objectStore('contents').put({ id: write.id, json: write.json });
+      if (write.invalidateThumbnail) transaction.objectStore('thumbnails').delete(write.id);
+    };
+    request.onerror = () => {
+      validationError = new Error('storage.read-failed');
+      transaction.abort();
+    };
+    try {
+      await completed;
+    } catch (error) {
+      throw validationError ?? error;
+    }
+    if (!entry) throw new Error('storage.write-failed');
     return entry;
   }
 

@@ -7,6 +7,26 @@ const { VideoExportService } = require('./video-export.cjs');
 const { ClipLibraryStore } = require('./clip-library-store.cjs');
 
 function registerDesktopIpc(window, languageApi) {
+  let closePending = false;
+  let closeAuthorized = false;
+  const closeHandler = (event) => {
+    if (closeAuthorized) return;
+    event.preventDefault();
+    if (!closePending) {
+      closePending = true;
+      window.webContents.send('app:close-requested');
+    }
+  };
+  window.on('close', closeHandler);
+  ipcMain.handle('app:close-response', (event, allow) => {
+    if (event.sender.id !== window.webContents.id || typeof allow !== 'boolean') return false;
+    closePending = false;
+    if (allow) {
+      closeAuthorized = true;
+      window.close();
+    }
+    return true;
+  });
   const projectDestinations = new Map();
   const createDestination = (ownerId, filePath, fileName, fingerprint) => {
     const destinationId = randomUUID();
@@ -304,6 +324,8 @@ function registerDesktopIpc(window, languageApi) {
     }
   });
   window.on('closed', () => {
+    window.removeListener('close', closeHandler);
+    ipcMain.removeHandler('app:close-response');
     projectDestinations.clear();
     void videoExport.cancel();
   });
